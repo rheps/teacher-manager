@@ -1304,6 +1304,32 @@ def _write_owned_settings(path: Path, candidate, keys) -> None:
     atomic_io.atomic_write_text(Path(path), _json.dumps(raw, ensure_ascii=False, indent=2) + "\n")
 
 
+def write_synced_settings(config_dir: Path, values: dict, absent=()) -> None:
+    """ACCT-SYNC-01: make the account's synced choices of settings.json what `values` says.
+
+    `values` are written as the program reads them (the AI fields through apply_ai_updates, like every
+    AI save). A name in `absent` is taken out of the file, so it follows the program's default again,
+    as it does on the PC the values came from. Every other key of the file stays as it is: the caller
+    passes only names of its own allow-list, never an API key, a path or a legacy field.
+    """
+    settings_path = paths.settings_path(Path(config_dir))
+    raw = _settings_json(settings_path) or {}
+    candidate = load_settings(settings_path)
+    ai_updates = {key: value for key, value in values.items() if key in AI_FIELDS and key not in AI_KEY_FIELDS}
+    for key, value in values.items():
+        if key not in AI_FIELDS and hasattr(candidate, key):
+            setattr(candidate, key, value)
+    apply_ai_updates(candidate, ai_updates)
+    for key in values:
+        if key not in AI_KEY_FIELDS and hasattr(candidate, key):
+            raw[key] = getattr(candidate, key)
+    for key in absent:
+        if key not in values:
+            raw.pop(key, None)
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_io.atomic_write_text(settings_path, _json.dumps(raw, ensure_ascii=False, indent=2) + "\n")
+
+
 def _write_settings_scope(path: Path, candidate, updates: dict) -> None:
     """Atomically change only requested setting fields, retaining future JSON values."""
 

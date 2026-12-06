@@ -50,7 +50,20 @@ _SAFE_READS = frozenset({"/v1/data/read", "/v1/data/check", "/v1/me", "/v1/me/de
                          "/v1/data/student-links/current", "/v1/data/students/contacts",
                          "/v1/data/student-links/current-all", "/v1/data/phone-handoff/status",
                          # CHAT-IMAGE-01: what the server holds for one notice request id; it sends nothing.
-                         "/v1/data/chat/notice-status"})
+                         "/v1/data/chat/notice-status",
+                         # Notices from any PC (D6): what the account's sends and [삭제] say of each note; it sends
+                         # and writes nothing.
+                         "/v1/data/chat/notice-note-status",
+                         # ACCT-SYNC-01: the account's saved settings document; it writes nothing.
+                         "/v1/data/account-settings/read",
+                         # Note records in Drive (note_restore): the list and one record; they write nothing.
+                         "/v1/data/brity-files/notes/list", "/v1/data/brity-files/notes/record",
+                         # What was registered for a note, for a PC that did not register it (§3.8): Google is not
+                         # asked and nothing is written.
+                         "/v1/data/registrations/note-actions"})
+# Routes whose good answer is bytes, not JSON (data_bytes). A range of one attachment of a note, streamed from the
+# teacher's own Drive through the server (§3.5, owner decision D4): a read, so the same range may be asked again.
+_BINARY_READS = frozenset({"/v1/data/brity-files/download"})
 # No screen offers the full disconnect in this release (SIGN-IN 'Revocation').
 _REFUSED_ROUTES = frozenset({"/v1/me/disconnect"})
 # Database writes (MAIN §6.2, §12 OBS-04): for the same requestId and body the server returns the
@@ -60,6 +73,10 @@ _REPLAYABLE_WRITES = frozenset({
     "/v1/data/attendance", "/v1/data/students", "/v1/data/holidays", "/v1/data/settings",
     "/v1/data/years/setup", "/v1/data/years/finish-setup", "/v1/data/ai/prepare", "/v1/data/ai/apply",
     "/v1/data/messages", "/v1/data/student-reports",
+    # ACCT-SYNC-01: one Firestore transaction with its request record, no Google call.
+    "/v1/data/account-settings",
+    # [삭제] of a notice follows the account (D6): one Firestore transaction with its request record, no Google call.
+    "/v1/data/chat/notice-skip",
 })
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{8,100}")
 _TRANSIENT_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
@@ -193,6 +210,42 @@ def _http_request(method, url, body, headers, timeout):
     return status, value
 
 
+class BinaryBody:
+    """The bytes of a good answer of a binary route, and its headers (names in lower case)."""
+
+    def __init__(self, data: bytes, headers: dict):
+        self.data = data
+        self.headers = headers
+
+
+def _http_request_bytes(method, url, body, headers, timeout):
+    """(status, BinaryBody for 200, else the error object or None). ServerNoAnswer when nothing readable came
+    back, and when the body ended before the length the answer itself named (a cut transfer is no answer)."""
+    data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        opener = urllib.request.build_opener(_NoRedirect, tls.FailoverHTTPSHandler())
+        with opener.open(request, timeout=timeout) as response:
+            raw = response.read(_MAX_ANSWER_BYTES + 1)
+            status = response.status
+            found = {str(name).lower(): str(value) for name, value in response.headers.items()}
+    except urllib.error.HTTPError as error:
+        try:
+            return error.code, _json_object(error.read(_MAX_ERROR_BYTES))
+        except (OSError, http.client.HTTPException):
+            return error.code, None
+    except (OSError, http.client.HTTPException):
+        raise ServerNoAnswer() from None
+    if len(raw) > _MAX_ANSWER_BYTES:
+        raise ServerNoAnswer()
+    if status != 200:
+        return status, _json_object(raw)
+    named = found.get("content-length", "")
+    if named.isdigit() and int(named) != len(raw):
+        raise ServerNoAnswer()   # the connection closed before the whole body came
+    return status, BinaryBody(raw, found)
+
+
 def _code(value) -> str:
     code = value.get("error") if isinstance(value, dict) else ""
     return code if isinstance(code, str) else ""
@@ -250,10 +303,12 @@ class ServerAnswer:
 class ServerSessionClient:
     """One session family in one account folder. A new folder gets a new client (LOGIN-28)."""
 
-    def __init__(self, base_url, store, *, request=None, sleeper=time.sleep, clock=time.time, app_version=""):
+    def __init__(self, base_url, store, *, request=None, sleeper=time.sleep, clock=time.time, app_version="",
+                 binary_request=None):
         self.base_url = checked_base_url(base_url)
         self._store = store
         self._transport = request or _http_request
+        self._binary_transport = binary_request or _http_request_bytes
         self._sleeper = sleeper
         self._clock = clock
         self._app_version = str(app_version or "")
@@ -370,16 +425,17 @@ class ServerSessionClient:
 
     # ----- one HTTP exchange ----------------------------------------------------------------
 
-    def _send(self, method, path, body, token, timeout):
+    def _send(self, method, path, body, token, timeout, binary=False):
         if not self.base_url:
             return 0, None
-        headers = {"Accept": "application/json"}
+        headers = {"Accept": "application/octet-stream, application/json" if binary else "application/json"}
         if body is not None:
             headers["Content-Type"] = "application/json"
         if token:
             headers["Authorization"] = "Bearer " + token
         try:
-            return self._transport(method, self.base_url + path, body, headers, timeout)
+            transport = self._binary_transport if binary else self._transport
+            return transport(method, self.base_url + path, body, headers, timeout)
         except ServerNoAnswer:
             return 0, None
 
@@ -455,7 +511,7 @@ class ServerSessionClient:
                 self._session = updated
             return None
 
-    def _authenticated(self, method, path, body, timeout, deadline=None) -> ServerAnswer:
+    def _authenticated(self, method, path, body, timeout, deadline=None, binary=False) -> ServerAnswer:
         """One send, with one refresh when the session is past its time or refused.
 
         With a deadline every wait, the refresh included, is its own limit or what is left of the
@@ -476,7 +532,7 @@ class ServerSessionClient:
         wait = _within(timeout, deadline)
         if wait is None:
             return ServerAnswer(0, None, sent=False)
-        status, value = self._send(method, path, body, session["sessionToken"], wait)
+        status, value = self._send(method, path, body, session["sessionToken"], wait, binary)
         if status == 401 and _code(value) == "SIGNIN_REQUIRED":
             # requireFamily refused it before any work, so sending it again repeats nothing.
             stopped = self._refresh(session, deadline)
@@ -489,7 +545,7 @@ class ServerSessionClient:
             wait = _within(timeout, deadline)
             if wait is None:
                 return ServerAnswer(0, None, sent=False)
-            status, value = self._send(method, path, body, session["sessionToken"], wait)
+            status, value = self._send(method, path, body, session["sessionToken"], wait, binary)
         return ServerAnswer(status, value)
 
     def me(self) -> ServerAnswer:
@@ -509,7 +565,8 @@ class ServerSessionClient:
             child_store = ServerSessionStore(self.folder)
             child_store.path = component_lock.prepare_direct_file_path(self.folder / ".server-helper-session.protected")
             child = ServerSessionClient(self.base_url, child_store, request=self._transport, sleeper=self._sleeper,
-                                        clock=self._clock, app_version=self._app_version)
+                                        clock=self._clock, app_version=self._app_version,
+                                        binary_request=self._binary_transport)
             saved = child._load_saved()
             if saved and saved.get("parentFamilyId") == parent["familyId"]:
                 child._session, child._loaded = saved, True
@@ -579,6 +636,27 @@ class ServerSessionClient:
                 break
         return ServerAnswer(answer.status, answer.body, unknown=method == "POST" and not safe_read and uncertain,
                             session_ended=answer.session_ended, sent=answer.sent)
+
+    def data_bytes(self, route, body=None, *, deadline=None) -> ServerAnswer:
+        """One read whose good answer is bytes (a route of _BINARY_READS): ServerAnswer whose body is a BinaryBody
+        for 200 and the server's error object otherwise. The same session, refresh and sign-out handling as
+        data_call, and the tries of a safe read (nothing is written by the route, so the same range may be asked
+        again): no answer, a cut transfer and 5xx are asked again within recovery.NETWORK_DELAYS. A 429 is not
+        asked again here: the caller stops and the teacher presses again (design §3.5)."""
+        refusal = _route_refusal(route, body)
+        if refusal is not None:
+            return refusal
+        if route not in _BINARY_READS:
+            return ServerAnswer(400, {"error": "ROUTE_NOT_ALLOWED"}, sent=False)
+        payload = body if body is not None else {}
+        answer = None
+        for delay in recovery.NETWORK_DELAYS:
+            if delay:
+                self._sleeper(delay)
+            answer = self._authenticated("POST", route, payload, READ_TIMEOUT_SECONDS, deadline, binary=True)
+            if answer.session_ended or answer.status == 429 or not self._worth_another_try(answer, True):
+                break
+        return answer
 
     @staticmethod
     def _worth_another_try(answer, safe_read) -> bool:

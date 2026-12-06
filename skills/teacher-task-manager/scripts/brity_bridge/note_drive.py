@@ -12,6 +12,7 @@ function returns quietly and records what went wrong. No note text, file name or
 """
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import re
@@ -919,6 +920,8 @@ def _sync(config_dir: Path, source_hash: str, parts: tuple, settings, mark: str 
              "rows": rows or saved.get("rows") or [], "files": files_out or saved.get("files") or []}
     if saved.get("format"):
         value["format"] = saved["format"]
+    if isinstance(saved.get("record"), dict):
+        value["record"] = saved["record"]   # the note's record in Drive: what this PC last wrote or took (below)
     for kind in ("original", "summary"):
         item = result.get(kind) if isinstance(result.get(kind), dict) else saved.get(kind)
         if isinstance(item, dict):
@@ -954,7 +957,376 @@ def _sync(config_dir: Path, source_hash: str, parts: tuple, settings, mark: str 
             marked = isinstance(getattr(got, "body", None), dict) and got.body.get("marked") is True
             if marked:
                 _save_record(config_dir, leaf_hash, {**(read_record(config_dir, leaf_hash) or {}), "merged_into": name})
+    # The note's record (tm-note.json) follows what was just put in the folder. Its own request, after the others:
+    # it names the links the answer above gave, and a large record must not share a body with the Docs.
+    if folder.get("status") == "ready" and record_feature(config_dir, client):
+        write_record(config_dir, source_hash, client, mark=mark, locked=True)
+        value = read_record(config_dir, source_hash) or value
     return value
+
+
+# ---------- the note's record in its Drive folder (tm-note.json): the note on another PC ----------
+# Design: docs/superpowers/specs/2026-12-06-account-settings-and-notes-sync-design.en.md §3.3, §3.9. The rule for
+# revisions and for captures.jsonl is written at the top of note_restore.py; this part builds and sends the record.
+#
+# The record is this PC's copy of the note as one JSON text: the message file (without this PC's paths and the
+# account address), the note's rows of captures.jsonl, its registration entry when that is settled, the links of
+# its Drive folder and its merge relations. What this PC last wrote or took is kept in the note's own
+# state/note-drive/<note>.json under "record" (never in the message file: the helper rewrites that file while it
+# works). Nothing of the record is logged: the note's first 12 letters, a revision number and a code only.
+RECORD_FEATURE = "brity-note-record"
+RECORD_READ_ROUTE = "/v1/data/brity-files/notes/record"
+RECORD_LIST_ROUTE = "/v1/data/brity-files/notes/list"
+RECORD_SCHEMA = 1
+RECORD_MAX_BYTES = 900_000          # the server takes 900 KB
+RECORD_READ_SECONDS = 40.0
+FEATURES_FRESH = 600.0              # how long one answer of /v1/me about the server's features is used
+_LOCAL_MESSAGE_FIELDS = ("attachment_dir", "local_attachment_names")   # this PC's folder and file names
+_LOCAL_DOCUMENT_FIELDS = ("account_owner",)                             # filled in by the PC that takes the record
+_TRIM_FIELDS = ("html", "formatted_body", "formatted_body_before")      # left out of a record over the limit
+# A registration entry whose every action has an answer that no helper will change by itself. "unknown" and
+# "needs-decision" wait for the teacher on the PC that holds the entry, and an action without a result is still
+# in that PC's queue: such an entry is not settled and does not travel.
+OUTBOX_SETTLED = frozenset({"created", "duplicate", "rejected", "refused", "not-registered"})
+_features: dict = {}
+_devices: dict = {}
+
+
+def device_id(config_dir) -> str:
+    """This PC's own id (the one its sign-in uses), "" when it cannot be read. It names the writer of a record."""
+    try:
+        from brity_bridge import account_sessions
+        from dashboard import server_session
+
+        root = str(account_sessions.root_config_dir(config_dir))
+        if root not in _devices:
+            _devices[root] = _text(server_session.load_device_id(root))
+        return _devices[root]
+    except Exception:  # noqa: BLE001 - a record without a device name is still a record
+        return ""
+
+
+def record_feature(config_dir, client) -> bool:
+    """Whether the server this PC talks to keeps note records (its feature list in /v1/me). Without the feature,
+    or when the list could not be read, no record route is called and everything is as before it existed."""
+    key = (str(config_dir), _text(getattr(client, "email", "")))
+    now = time.monotonic()
+    known = _features.get(key)
+    if known and now - known[0] < FEATURES_FRESH:
+        return known[1]
+    try:
+        answer = client.data_call("/v1/me", deadline=time.monotonic() + 20.0)
+        body = getattr(answer, "body", None)
+        if getattr(answer, "status", 0) != 200 or not isinstance(body, dict) or not isinstance(body.get("features"), list):
+            return False   # not known: asked again at the next sync
+        found = RECORD_FEATURE in body["features"]
+    except Exception:  # noqa: BLE001
+        return False
+    _features[key] = (now, found)
+    return found
+
+
+def record_state(config_dir, source_hash: str) -> dict:
+    """What this PC last wrote or took of the note's record ({} when neither): rev, digest (this PC's content
+    then), remote (the digest inside the record in Drive then), writer, at, modified, origin, adopted, adopting,
+    outbox, sizes, trimmed, updated."""
+    found = (read_record(config_dir, source_hash) or {}).get("record")
+    return dict(found) if isinstance(found, dict) else {}
+
+
+def _save_record_state(config_dir, source_hash: str, state: dict) -> None:
+    _save_record(config_dir, source_hash, {**(read_record(config_dir, source_hash) or {}), "record": state})
+
+
+def row_identity(row: dict) -> str:
+    """One saved row, whatever PC holds it: its content without the mark of where it came from."""
+    plain = {key: value for key, value in row.items() if key != "synced"}
+    return hashlib.sha256(json.dumps(plain, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def record_rows(rows) -> list[dict]:
+    """The note's rows as a record carries them: without the mark, in the order of their own time (equal times by
+    content), so two PCs that hold the same rows make the same list."""
+    plain = [{key: value for key, value in row.items() if key != "synced"} for row in rows or () if isinstance(row, dict)]
+    return sorted(plain, key=lambda row: (_text(row.get("when")), json.dumps(row, ensure_ascii=False, sort_keys=True)))
+
+
+def record_message(document: dict) -> dict:
+    """The message file as it travels: without this PC's folder and file names and without the account address."""
+    out = {key: value for key, value in document.items() if key not in _LOCAL_DOCUMENT_FIELDS}
+    message = document.get("message")
+    if isinstance(message, dict):
+        out["message"] = {key: value for key, value in message.items() if key not in _LOCAL_MESSAGE_FIELDS}
+    return out
+
+
+def outbox_part(config_dir, source_hash: str, state: dict) -> dict:
+    """The registration entry of this note for the record: the entry of this PC when every action is settled
+    (without the account address and the subject key), {"settled": False} while it is not, and for a note this PC
+    has no entry of, what the record it took said (kept as it came)."""
+    from brity_bridge import outbox
+
+    try:
+        entry = outbox.read_entry(config_dir, source_hash)
+    except Exception:  # noqa: BLE001 - an entry that cannot be read is not settled
+        return {"settled": False}
+    if entry is None:
+        kept = state.get("outbox")
+        # "entry": "none" says this PC holds no registration entry for the note at all (nothing waits in its queue),
+        # which {"settled": False} alone does not tell another PC (note_restore.register_gate).
+        return dict(kept) if isinstance(kept, dict) and isinstance(kept.get("settled"), bool) else {"settled": False, "entry": "none"}
+    try:
+        results = {_text(row.get("actionKey")): row for row in entry.get("results") or () if isinstance(row, dict)}
+        actions = [action for action in entry.get("actions") or () if isinstance(action, dict)]
+        settled = entry.get("choice") == "skip" or all(
+            _text((results.get(_text(action.get("actionKey"))) or {}).get("status")) in OUTBOX_SETTLED for action in actions)
+    except Exception:  # noqa: BLE001
+        return {"settled": False}
+    if not settled:
+        return {"settled": False}
+    return {"settled": True, **{key: entry.get(key) for key in ("requestId", "schoolYear", "capture", "actions", "results", "choice")}}
+
+
+def _file_size(document: dict, name: str) -> int:
+    message = document.get("message") if isinstance(document.get("message"), dict) else {}
+    folder = _text(message.get("attachment_dir"))
+    try:
+        path = Path(folder) / Path(name).name
+        return path.stat().st_size if folder and path.is_file() else 0
+    except (OSError, ValueError):
+        return 0
+
+
+def drive_part(document: dict, saved: dict, state: dict) -> dict:
+    """The links of the note's folder as this PC's last sync (or the record it took) left them, and each file in
+    Drive with the key its upload used and its size in bytes (what a download needs; the size of a file that is
+    not on this PC any more is the one known before)."""
+    sizes = state.get("sizes") if isinstance(state.get("sizes"), dict) else {}
+    part: dict = {"state": _text(saved.get("state"))}
+    if isinstance(saved.get("format"), int):
+        part["format"] = saved["format"]   # DRIVE-DOC-SAME-01: the format its Docs were last written in
+    for kind in ("folder", "original", "summary"):
+        item = saved.get(kind)
+        if isinstance(item, dict):
+            part[kind] = {key: item.get(key) for key in ("status", "url", "name") if item.get(key)}
+    status = {_text(row.get("key")): _text(row.get("status")) for row in saved.get("files") or () if isinstance(row, dict)}
+    files, seen = [], set()
+    for row in drive_attachments.clean_rows(saved.get("rows")) or ():
+        key = row.get("key")
+        if not key or key in seen or row.get("state") not in drive_attachments.LINKED_STATES:
+            continue
+        seen.add(key)
+        size = _file_size(document, row["name"]) or (sizes.get(key) if isinstance(sizes.get(key), int) else 0)
+        files.append({"name": row["name"], "key": key, "size": size, "url": _text(row.get("file_url")),
+                      "state": row["state"], "title": _text(row.get("title")), "mime_type": _text(row.get("mime_type")),
+                      "status": status.get(key, "")})
+    part["files"] = files
+    return part
+
+
+def record_content(config_dir, source_hash: str, document: dict | None = None, rows=None) -> dict | None:
+    """Everything of the record that is the note itself (no revision, no writer). None when this PC holds no
+    readable message for the note. `rows`: the note's saved rows when the caller read the file already."""
+    from brity_bridge import capture_store, note_merge
+
+    config_dir = Path(config_dir)
+    state_dir = paths.bridge_state_dir(config_dir)
+    document = document if document is not None else message_archive.load(state_dir, source_hash)
+    if not isinstance(document, dict) or not isinstance(document.get("message"), dict):
+        return None
+    saved = read_record(config_dir, source_hash) or {}
+    state = saved.get("record") if isinstance(saved.get("record"), dict) else {}
+    rows = rows if rows is not None else capture_store.note_rows(state_dir, source_hash)
+    return {
+        "message": record_message(document),
+        "rows": record_rows(rows),
+        "outbox": outbox_part(config_dir, source_hash, state),
+        "drive": drive_part(document, saved, state),
+        "merge": {"leaves": [_text(leaf.get("source_hash")) for leaf in note_merge.leaves(document)],
+                  "merged_into": _text(saved.get("merged_into"))},
+    }
+
+
+def content_digest(content: dict) -> str:
+    return hashlib.sha256(json.dumps(content, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def _iso_now() -> str:
+    from datetime import timedelta, timezone
+
+    return datetime.now(timezone(timedelta(hours=9))).isoformat(timespec="seconds")
+
+
+def record_json(source_hash: str, rev: int, content: dict, digest: str, writer: dict, origin: dict,
+                trimmed: bool = False) -> tuple[str, bool]:
+    """(the record as the text that is sent, whether the body's formatting was left out to fit). "" when the note
+    does not fit even then (it is not sent). A record this PC took trimmed stays marked trimmed (`trimmed`)."""
+    def text_of(body: dict, cut: bool) -> str:
+        return json.dumps({"schema": RECORD_SCHEMA, "rev": rev, "note": source_hash, "writer": writer, "origin": origin,
+                           "digest": digest, **body, **({"trimmed": True} if cut else {})}, ensure_ascii=False, separators=(",", ":"))
+
+    made = text_of(content, trimmed)
+    if len(made.encode("utf-8")) <= RECORD_MAX_BYTES:
+        return made, trimmed
+    message = dict(content["message"])
+    message["message"] = {key: value for key, value in (message.get("message") or {}).items() if key not in _TRIM_FIELDS}
+    made = text_of({**content, "message": message}, True)
+    return (made, True) if len(made.encode("utf-8")) <= RECORD_MAX_BYTES else ("", True)
+
+
+def check_record(text, source_hash: str) -> tuple[dict | None, str]:
+    """(the record, "") when `text` is a record of this note this version can take, else (None, why): "invalid"
+    (not a record of this note, or a part has the wrong shape) or "schema" (written by a newer version)."""
+    try:
+        value = json.loads(text) if isinstance(text, str) else None
+    except ValueError:
+        return None, "invalid"
+    if not isinstance(value, dict) or value.get("note") != source_hash:
+        return None, "invalid"
+    schema = value.get("schema")
+    if not isinstance(schema, int) or isinstance(schema, bool) or schema < 1:
+        return None, "invalid"
+    if schema > RECORD_SCHEMA:
+        return None, "schema"
+    rev, document, rows = value.get("rev"), value.get("message"), value.get("rows")
+    if not isinstance(rev, int) or isinstance(rev, bool) or rev < 1:
+        return None, "invalid"
+    if (not isinstance(document, dict) or document.get("source_hash") != source_hash
+            or not isinstance(document.get("message"), dict) or not isinstance(document["message"].get("plain_text", ""), str)
+            or not isinstance(document.get("runs", []), list)):
+        return None, "invalid"
+    if not isinstance(rows, list) or len(rows) > 2000 or not all(
+            isinstance(row, dict) and row.get("source_hash") == source_hash and isinstance(row.get("when"), str) for row in rows):
+        return None, "invalid"
+    for key in ("outbox", "drive", "merge", "writer", "origin"):
+        if not isinstance(value.get(key, {}), dict):
+            return None, "invalid"
+    if not isinstance(value.get("outbox", {}).get("settled", False), bool):
+        return None, "invalid"
+    return value, ""
+
+
+def read_remote(client, source_hash: str) -> dict:
+    """One read of the note's record from the server: {"state": "ok", "rev", "modified", "record"} |
+    {"state": "absent"} | {"state": "skip", "code"} (a record this version cannot take) | {"state": "stop", "code"}
+    (not answered, deferred or refused: nothing is known, which is never "absent")."""
+    try:
+        answer = client.data_call(RECORD_READ_ROUTE, {"note": source_hash}, deadline=time.monotonic() + RECORD_READ_SECONDS)
+    except Exception:  # noqa: BLE001
+        return {"state": "stop", "code": "not-answered"}
+    status, body = getattr(answer, "status", 0), getattr(answer, "body", None)
+    if status != 200 or not isinstance(body, dict):
+        code = _text(body.get("error")) if isinstance(body, dict) else ""
+        return {"state": "stop", "code": (code or f"http-{status}")[:40]}
+    if body.get("status") == "absent":
+        return {"state": "absent"}
+    if body.get("status") != "ok":
+        code = _text(body.get("code"))[:40]
+        if code in ("NOTE_RECORD_TOO_LARGE", "NOTE_RECORD_INVALID"):
+            return {"state": "skip", "code": code}
+        return {"state": "stop", "code": code or "not-ok"}
+    record, why = check_record(body.get("record"), source_hash)
+    if record is None:
+        return {"state": "skip", "code": why}
+    return {"state": "ok", "rev": record["rev"], "modified": _text(body.get("modifiedTime"))[:40], "record": record}
+
+
+def write_record(config_dir, source_hash: str, client, *, server: dict | None = None, mark: str = "",
+                 locked: bool = False, rows=None) -> str:
+    """Write this PC's copy of the note as the record in its Drive folder, when it differs from what this PC last
+    wrote or took. Returns "same" (nothing sent), "written", "skip:<code>" (this note is left alone) or
+    "stop:<code>" (the server did not take or answer it: the copy stays unwritten until the next sync or pass).
+    Never raises. `server`: what a list just told of the record in Drive ({"rev": n, "modified": "..."}; rev 0 when
+    the list did not hold the note); without it the record is read first, so a revision another PC wrote meanwhile
+    is seen. `locked`: the caller holds this note's lock."""
+    try:
+        if locked:
+            return _write_record(Path(config_dir), source_hash, client, server, mark, rows)
+        with _lock_of(f"{config_dir}|{source_hash}"):
+            return _write_record(Path(config_dir), source_hash, client, server, mark, rows)
+    except Exception as error:  # noqa: BLE001 - a record never stops anything else
+        _log(config_dir, False, source_hash, f"{mark}record error={type(error).__name__}")
+        return "stop:error"
+
+
+def _write_record(config_dir: Path, source_hash: str, client, server, mark: str, rows) -> str:
+    from brity_bridge import pipeline
+
+    saved = read_record(config_dir, source_hash) or {}
+    folder = saved.get("folder")
+    if not isinstance(folder, dict) or folder.get("status") != "ready":
+        return "skip:no-folder"
+    state = dict(saved.get("record")) if isinstance(saved.get("record"), dict) else {}
+    if state.get("adopting"):
+        return "skip:adopting"   # a record this PC began to take is taken to its end first (note_restore)
+    document = message_archive.load(paths.bridge_state_dir(config_dir), source_hash)
+    content = record_content(config_dir, source_hash, document, rows)
+    if content is None:
+        return "skip:unreadable"
+    digest = content_digest(content)
+    known = state.get("rev") if isinstance(state.get("rev"), int) else 0
+    listed = server.get("rev") if isinstance(server, dict) and isinstance(server.get("rev"), int) else None
+    if known and state.get("digest") == digest and not (listed is not None and listed < known):
+        return "same"   # (a list that shows an older revision than this PC wrote: this PC's copy is written again)
+    if digest in (state.get("too_large"), state.get("absent_for")):
+        return "same"   # this very content was refused for its size, or its folder was gone: not sent again
+    foreign = False
+    if server is None:
+        got = read_remote(client, source_hash)
+        if got["state"] == "stop":
+            _log(config_dir, False, source_hash, f"{mark}record not-written read={got['code']}")
+            return f"stop:{got['code']}"
+        server_rev = got.get("rev", 0) if got["state"] == "ok" else 0
+        if got["state"] == "ok":
+            foreign = server_rev > known or (server_rev == known and _text(got["record"].get("digest")) != _text(state.get("remote")))
+        elif got["state"] == "skip":
+            server_rev, foreign = known, True   # a record this version cannot read: this PC's copy goes over it
+    else:
+        server_rev = server.get("rev") if isinstance(server.get("rev"), int) else 0
+        foreign = server_rev > known or bool(known and server_rev == known and state.get("modified")
+                                             and _text(server.get("modified")) != _text(state.get("modified")))
+    rev = max(server_rev, known) + 1
+    device = device_id(config_dir)
+    try:
+        from dashboard import version
+
+        app = _text(version.APP_VERSION)
+    except Exception:  # noqa: BLE001
+        app = ""
+    writer = {"device": device, "at": _iso_now(), "app": app}
+    origin = state.get("origin") if isinstance(state.get("origin"), dict) and state["origin"] else {
+        "device": device, "at": _text((document.get("message") or {}).get("first_seen"))}
+    text, trimmed = record_json(source_hash, rev, content, digest, writer, origin, state.get("trimmed") is True)
+    if not text:
+        _save_record_state(config_dir, source_hash, {**state, "too_large": digest})
+        _log(config_dir, False, source_hash, f"{mark}record skip=too-large")
+        return "skip:too-large"
+    note = pipeline._drive_note(config_dir, SimpleNamespace(source_hash=source_hash))
+    body = {"note": {key: value for key, value in note.items() if key not in ("files", "folder")},
+            "folderName": _text(folder.get("name")) or _text(note.get("folder")) or source_hash[:12],
+            "create": False, "record": {"json": text, "rev": rev}}
+    answer = _call(client, body)
+    status = getattr(answer, "status", 0) if answer is not None else 0
+    got = getattr(answer, "body", None) if answer is not None else None
+    part = got.get("record") if isinstance(got, dict) and isinstance(got.get("record"), dict) else {}
+    if status == 200 and part.get("status") == "ready":
+        sizes = {row["key"]: row["size"] for row in content["drive"]["files"] if row.get("size")}
+        fresh = {key: value for key, value in state.items() if key not in ("too_large", "absent_for", "modified")}
+        _save_record_state(config_dir, source_hash, {**fresh, "rev": rev, "digest": digest, "remote": digest, "writer": device,
+                                                     "at": writer["at"], "origin": origin, "sizes": sizes,
+                                                     **({"trimmed": True} if trimmed else {})})
+        _log(config_dir, True, source_hash, f"{mark}record written rev={rev}" + (" conflict kept=local" if foreign else ""))
+        return "written"
+    folder_answer = got.get("folder") if isinstance(got, dict) and isinstance(got.get("folder"), dict) else {}
+    if status == 200 and folder_answer.get("status") == "absent":
+        # The folder is not in Drive any more (the teacher removed it): no record is made for it, and this content
+        # is not offered again.
+        _save_record_state(config_dir, source_hash, {**state, "absent_for": digest})
+        _log(config_dir, True, source_hash, f"{mark}record skip=folder-absent")
+        return "skip:folder-absent"
+    code = _text(part.get("code") or folder_answer.get("code") or (got.get("error") if isinstance(got, dict) else ""))[:40]
+    _log(config_dir, False, source_hash, f"{mark}record not-written code={code or '-'} http={status}")
+    return f"stop:{code or f'http-{status}'}"
 
 
 # Only the helper process talks to the server for a note folder. The message window (another process) that saved an
@@ -1027,6 +1399,9 @@ BACKFILL_TEXTS = {
     "queued": "Google Drive 폴더가 없는 쪽지의 폴더를 차례로 만드는 중이에요. 이 쪽지는 차례를 기다리고 있어요.",
 }
 _FILLED_STATES = frozenset({"ready", "partial"})
+# One pass at a time in this helper: this one and the record pass (note_restore) share the server's limit of note
+# requests a minute, and each paces itself for that limit alone.
+PASS_LOCK = threading.Lock()
 
 
 def backfill_path(config_dir) -> Path:
@@ -1287,7 +1662,8 @@ def backfill_loop(config_dir_of, stop, idle=None) -> None:
             if session.get("phase") != "active" or token in seen or (idle is not None and not idle()):
                 continue
             seen.add(token)
-            backfill_pass(config_dir, token, stop, idle)
+            with PASS_LOCK:
+                backfill_pass(config_dir, token, stop, idle)
         except Exception:  # noqa: BLE001 - not signed in or its files are busy: looked at again later
             continue
 

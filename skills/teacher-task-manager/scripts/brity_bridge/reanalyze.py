@@ -83,6 +83,22 @@ def _read_again(config_dir: Path, source_hash: str, document: dict, download_dir
         facts = [{"name": row.get("name", ""), "steps": row.get("steps", "")} for row in found["files"]
                  if row.get("state") in UNREAD_STATES]
         return {"plain_text": plain, "files": files, "unread_facts": facts}
+    from brity_bridge import note_files
+
+    message = document.get("message") or {}
+    if note_files.is_note_folder(config_dir, source_hash, message.get("attachment_dir")):
+        # A note taken from another PC whose files were fetched from its Drive folder (note_files): each file is
+        # read on its own, so a file that could not be brought here is listed as not read and the rest is read
+        # (the press's rebuild would stop at the first file that is not on this PC).
+        leaf = {"source_hash": source_hash}
+        found = note_merge.reread_attachments([leaf], {source_hash: document}, "", mark_origin=False)
+        main = str(message.get("plain_text") or "").partition(note_merge._ATTACHMENT_SPLIT)[0]
+        plain = main + "".join("\n\n" + block.rstrip("\n") for block in found["blocks"])
+        files = [{"name": row.get("name", ""), "state": row.get("state", ""), "method": row.get("method", ""),
+                  "ms": int(row.get("ms") or 0)} for row in found["files"]]
+        facts = [{"name": row.get("name", ""), "steps": row.get("steps", "")} for row in found["files"]
+                 if row.get("state") in UNREAD_STATES]
+        return {"plain_text": plain, "files": files, "unread_facts": facts}
     record, _note = reregister.rebuild(config_dir, source_hash, Path(download_dir or ""))
     local = list(record.local_attachment_names)
     reads = list(record.attachment_reads)
@@ -94,6 +110,43 @@ def _read_again(config_dir: Path, source_hash: str, document: dict, download_dir
         files.append({"name": name, "state": "unread" if name in unread else "read", "method": str(method or ""), "ms": int(ms or 0)})
     facts = [{"name": name, "steps": steps[index] if index < len(steps) else ""} for index, name in enumerate(local) if name in unread]
     return {"plain_text": record.plain_text, "files": files, "unread_facts": facts}
+
+
+def _prepare(config_dir: Path, source_hash: str, progress=None) -> dict:
+    """{"stop": sentence} when this press ends here, else {"lines": [...]} of what is told with the result."""
+    from brity_bridge import note_drive, note_files, note_restore
+
+    lines: list[str] = []
+    try:
+        hashes = note_files.notes_of(config_dir, source_hash) or [source_hash]
+        checked = [note for note in dict.fromkeys([source_hash, *hashes])
+                   if isinstance(note_drive.record_state(config_dir, note).get("rev"), int)]
+        if checked and progress is not None:
+            progress(note_files.text("NOTE_CHECKING_LINE"))
+        taken = False
+        for note in checked:
+            answer = note_restore.check_before_change(config_dir, note)
+            if not answer.get("ok"):
+                _log(config_dir, False, source_hash, f"refused=record-check code={str(answer.get('code') or '-')[:40]}")
+                return {"stop": note_files.text("NOTE_CHECK_FAILED")}
+            taken = taken or bool(answer.get("adopted"))
+        if taken:
+            lines.append(note_files.text("NOTE_UPDATED_FROM_OTHER"))
+        if not note_files.needs_fetch(config_dir, [source_hash]):
+            return {"lines": lines}
+        note = (lambda done, total: progress(note_files.text("NOTE_FILES_FETCHING", done=done, total=total))) if progress is not None else None
+        result = note_files.fetch(config_dir, [source_hash], progress=note)
+        _log(config_dir, result["state"] in ("ready", "none"), source_hash,
+             f"fetch state={result['state']} files={result['done']}/{result['total']} code={result['code'] or '-'}")
+        if result["state"] == "stopped" and result["code"] != "NOTE_FILES_NOT_SUPPORTED":
+            return {"stop": note_files.text(result["code"]) or note_files.text("NOTE_FILES_STOPPED")}
+        if result["state"] == "stopped":
+            lines.append(note_files.text(result["code"]))   # this server has no download: the saved text is used
+        lines.extend(note_files.failed_lines(result))
+        return {"lines": lines}
+    except Exception as error:  # noqa: BLE001 - nothing was changed: the press ends and can be pressed again
+        _log(config_dir, False, source_hash, f"refused=prepare error={type(error).__name__}")
+        return {"stop": note_files.text("NOTE_CHECK_FAILED")}
 
 
 def run(config_dir, source_hash: str, settings, still_current=None, progress=None) -> tuple[bool, str]:
@@ -108,6 +161,19 @@ def run(config_dir, source_hash: str, settings, still_current=None, progress=Non
     lines = []
     read_ok = False
     short = False
+    # Spec §3.9, §3.5 (W12): a note that has a record in Drive may have been changed on another PC, and a note
+    # taken from another PC has no file here. Before anything is changed the record is read once and a newer one
+    # is taken; then the files this PC lacks are fetched from the note's Drive folder (note_files). A check that
+    # could not be read or a fetch that stopped ends this press with its sentence: nothing was changed, and the
+    # next press goes on where the fetch stopped. A file that is gone, too large or changed is that file's own
+    # answer; it is told below as not read and the rest goes on (C11).
+    fetched = _prepare(config_dir, source_hash, progress)
+    if fetched.get("stop"):
+        return False, fetched["stop"]
+    lines.extend(fetched["lines"])
+    document = message_archive.load(state_dir, source_hash)
+    if not isinstance(document, dict) or not isinstance(document.get("message"), dict):
+        return False, reregister.UNSAVED_TEXT
     with_files = has_files(document)
     if with_files and progress is not None:
         progress("첨부 읽는 중")

@@ -392,6 +392,12 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .banner.year-missing > span, .banner.finish-failure > span { flex:1 1 auto; min-width:0; }
 .banner.year-missing > button, .banner.finish-failure > button { flex:none; margin-left:auto; }
 .banner.finish-failure { margin:18px 0 0; }
+/* ACCT-SYNC-01: the saved-settings line of setup step 3 (its 다시 확인 link at the right end) and Home's one-time notice (✕ at the right end). */
+.banner.sync-line, .banner.sync-notice { align-items:center; }
+.banner.sync-line > span, .banner.sync-notice > span { flex:1 1 auto; min-width:0; word-break:keep-all; overflow-wrap:anywhere; }
+.banner.sync-line > .text-link { flex:none; margin-left:auto; min-height:30px; padding:0 10px; }
+.banner.sync-notice > .x { flex:none; margin-left:auto; border:0; background:none; color:var(--tm-faint); font-family:inherit; font-weight:700; font-size:13px; cursor:pointer; }
+#sync-line:empty { display:none; }
 .banner.muted { background:var(--tm-white); box-shadow:inset 0 0 0 1px var(--tm-line); color:var(--tm-sub); }
 /* NOTICE-GROUND-01: inside a white card or dialog a muted banner keeps the grey fill. */
 .panel .banner.muted, .tile .banner.muted { background:var(--tm-fill); box-shadow:none; }
@@ -448,6 +454,8 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .home-notes-head .tt { display:block; margin:1px 0 4px; }
 .home-notes-head .ds { font-size:13px; color:var(--tm-faint); }
 .home-notes .panel.cap-board { border:0; border-top:1px solid var(--tm-line); border-radius:0; }
+/* NOTE-SYNC-01 (W6): the grey line while notes of another computer are brought in; grey on the white card (NOTICE-GROUND-01). */
+.home-notes > .banner.cap-restoring { margin:0 18px 12px; background:var(--tm-fill); box-shadow:none; word-break:keep-all; overflow-wrap:anywhere; }
 .tile .tt { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:1px 0 4px; }
 .tile .tt .badge { margin-left:auto; }
 .tile .tt .badge + .badge { margin-left:0; }
@@ -661,6 +669,10 @@ div.cap-line.mg-line[data-action]:hover { background:var(--tm-fill); }
 .cap-head-notes { display:flex; flex-direction:column; gap:4px; margin:0 0 10px; }
 .cap-head-note { margin:0; font-size:13px; line-height:1.5; color:var(--tm-sub); white-space:normal; word-break:keep-all; overflow-wrap:anywhere; }
 .cap-head-note.warn { color:var(--tm-amber-text); }
+/* NOTE-SYNC-01 (W6): the 등록내역 card's lines for a note another computer registered, with the ↻ that reads the server at the right end. */
+.cap-head-notes.cap-note-sync { flex-direction:row; align-items:flex-start; gap:var(--tm-space-2); }
+.cap-note-sync > .tx { flex:1; min-width:0; display:flex; flex-direction:column; gap:4px; padding-top:5px; }
+.cap-note-sync > .win-refresh { flex:none; }
 .cap-outline-body { margin:0; padding:0 0 4px; }
 .cap-outline-empty { margin:6px 2px 0; }
 .cap-file { margin:14px 0 6px; font-size:13px; font-weight:600; color:var(--tm-ink2); overflow-wrap:anywhere; }

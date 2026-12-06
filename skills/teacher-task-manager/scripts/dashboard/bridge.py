@@ -46,6 +46,7 @@ from brity_bridge import (
     status_log,
 )
 from brity_bridge.settings import load_settings
+from dashboard import account_settings_sync
 from dashboard import attendance_ai
 from dashboard import engine
 from dashboard import external_url
@@ -579,6 +580,9 @@ _SESSION_READS = _SESSION_EMPTY_READS | frozenset({
     # NOTE-MERGE-01: the plan reads this PC's records; the request is one small file and a window message,
     # as for capture_reregister (the helper does the removing and registering under its own work lock).
     "capture_merge_plan", "capture_merge",
+    # W13: reads the note's record and what is registered for it on the server; this PC's copy may take a newer
+    # record. Nothing is registered or removed.
+    "capture_note_check",
     "home_checks", "attendance_chat_status", "attendance_chat_spaces",
     "list_calendars", "list_tasklists", "google_target_statuses", "verify_google_target_candidate",
     "verify_gemini_key", "ai_check_key", "ai_cli_check", "ai_state",
@@ -597,6 +601,9 @@ _SESSION_READS = _SESSION_EMPTY_READS | frozenset({
     # SENT-LOG-GROUP-01: the pictures of a notice send, kept on this PC only (files of their own under
     # brity-bridge/notice-sent-img; never uploaded, never logged).
     "notice_images_save", "notice_images_list", "notice_images_read", "notice_images_prune",
+    # ACCT-SYNC-01: the state of the account-settings pass (memory and one small file of its own), the
+    # start of one real read, and the one-time notice put away. The pass itself is fenced by the account token.
+    "account_settings_status", "account_settings_retry", "account_settings_notice_seen",
 })
 
 
@@ -996,6 +1003,8 @@ class BridgeDeps:
     error_report_poster: object = None        # (url, body) -> HTTP 상태 코드
     error_report_flush_runner: object = None  # fn -> None; 기본은 데몬 스레드
     windows_version: object = None            # () -> str
+    # ACCT-SYNC-01: fn -> None runs one account-settings pass; the default is a daemon thread.
+    settings_sync_runner: object = None
     voice_typing_presser: object = None       # () -> {"sent": bool, ...} (VOICE-WINH-01)
 
 
@@ -1034,6 +1043,15 @@ class Api:
         # CHAT-IMAGE-01: the request ids of notice sends this program is running now.
         self._notice_lock = threading.Lock()
         self._notice_sends: list[str] = []
+        # ACCT-SYNC-01: one pass at a time; a request made while one runs starts one more after it.
+        self._settings_sync_lock = threading.Lock()
+        self._settings_sync_running = False
+        self._settings_sync_again = False
+        # {"token": (account, generation), "state": ..., "started": a pass was asked for this token,
+        #  "read_wanted": the next pass begins with a real read}
+        self._settings_sync_status: dict = {}
+        # `features` of the last /v1/me answer (a property of the server); None until one came.
+        self._server_features = None
 
     @property
     def _config_dir(self):
@@ -1247,6 +1265,13 @@ class Api:
         elif session.get("managed") and not state["completed"]:
             state["step"] = max(3, state["step"])
             state["max_step"] = max(3, state.get("max_step", 1))
+            if state.get("draft") == self._fresh_state()["draft"] and account_settings_sync.status_view(self._config_dir)["restore_failed"]:
+                # ACCT-SYNC-01: a restore wrote some of the account's saved values here and could not
+                # finish. The wizard shows them (nothing typed here yet); the state file is not rewritten.
+                try:
+                    state = {**state, "draft": self._saved_values_draft()}
+                except Exception:  # noqa: BLE001 - unreadable files: the empty draft is shown
+                    pass
         elif self._year_missing_for_homeroom(session):
             # MAIN §7.14: ACCT-01 reuses a finished folder, which would open Home with no year.
             # Owner 2026-12-02: one answer of the server does not replace Home with the wizard. Home
@@ -1257,6 +1282,9 @@ class Api:
         # 켤 때 못 보낸 오류 보고가 남아 있으면 이 기회에 다시 보낸다(화면을 막지 않음).
         if not inactive:
             self._start_error_report_flush()
+            # ACCT-SYNC-01: the first pass of this account in this run (one read; never repeated here).
+            # Before the first /v1/me answer of this run it is only announced: google_status starts it.
+            self._settings_sync_kick(first_only=True, announce_only=self._session_identity_available is None)
         if not inactive and not state["completed"]:
             # HOTKEY-OUT-01: the boxes are saved when changed, so the wizard shows the saved values
             # and not the defaults of an older draft. The state file is not rewritten here.
@@ -1284,6 +1312,9 @@ class Api:
             "features": {
                 "attendance_ui_enabled": engine.attendance_ui_enabled(),
             },
+            # ACCT-SYNC-01: "checking" on a wizard answer means the account's saved settings are being
+            # read; the screen waits (account_settings_status) and asks get_app_info again.
+            "account_settings": self._account_settings_view(session, inactive),
         }
 
     def _saved_session_answers_for(self, session) -> bool:
@@ -1557,6 +1588,11 @@ class Api:
     def finish_setup(self):
         if not self._server_session_usable(account_sessions.read_state(self._account_root)):
             raise ScreenSafeError("Google 계정으로 먼저 로그인해 주세요.")
+        self._mark_setup_finished()
+        self._settings_saved(account_settings_sync.SETUP)
+        return True
+
+    def _mark_setup_finished(self) -> None:
         state = self._load_state()
         state["version"] = SETUP_STATE_VERSION
         state["completed"] = True
@@ -1565,7 +1601,6 @@ class Api:
         state["draft"] = self._fresh_state()["draft"]
         self._write_state(state)  # draft(키 포함)를 비운 채 기록
         self._year_setup_asked = ""
-        return True
 
 
     # ----- 조회·검증 -----
@@ -1747,6 +1782,7 @@ class Api:
             # Only a refused resume token is a logout. A failed /v1/me is not (LOGIN-32).
             return _signed_out_identity(str((answer.body or {}).get("error") or "SIGNIN_REQUIRED"))
         if answer.status == 200 and isinstance(answer.body, dict) and answer.body.get("subjectKey") == client.subject_key:
+            self._remember_features(answer.body)
             return _signed_in_identity(client.email, answer.body)
         return _identity_unread(server_unreachable=answer.status == 0 or answer.status >= 500)
 
@@ -1792,6 +1828,8 @@ class Api:
                     session = account_sessions.read_state(self._account_root)
                 identity = _signed_in_identity(answer["email"], answer)
                 self._remember_year(identity)
+                # ACCT-SYNC-01: the account's saved settings are read once for this sign-in.
+                self._settings_sync_kick(first_only=True)
                 return self._status_payload(identity, session)
             except account_sessions.AccountSessionBusy as error:
                 self._local_settings_error = str(error)
@@ -1862,6 +1900,10 @@ class Api:
             # failure cannot hide or relabel a newer account's configuration.
             self._local_settings_error = local_settings_error
             self._local_settings_error_token = expected
+        if session.get("phase") == "active":
+            # ACCT-SYNC-01: the first pass of this account in this run, also after a check that did not
+            # reach the server (the pass then ends as "unknown", never as "no saved settings").
+            self._settings_sync_kick(first_only=True)
         return self._status_payload(identity, session, local_settings_error)
 
 
@@ -2062,12 +2104,16 @@ class Api:
 
     @guarded
     def ai_cli_set_auto_update(self, enabled):
-        return engine.set_ai_cli_auto_update(self._config_dir, enabled)
+        result = engine.set_ai_cli_auto_update(self._config_dir, enabled)
+        self._settings_saved("bridge")
+        return result
 
     @guarded
     def hotkey_outputs_set(self, updates):
         # HOTKEY-OUT-01: saved when a box is changed, read back, no helper restart.
-        return engine.set_hotkey_outputs(self._config_dir, dict(updates or {}))
+        result = engine.set_hotkey_outputs(self._config_dir, dict(updates or {}))
+        self._settings_saved("bridge")
+        return result
 
     @guarded
     def ai_state(self):
@@ -2131,7 +2177,15 @@ class Api:
         with self._reregister_lock:
             view = capture_view.reregister_state(self._config_dir, source_hash)
             if not view.get("available"):
-                return {"state": "refused", "message": view.get("reason") or reregister.REASON_UNKNOWN}
+                return {"state": "refused", "message": view.get("reason") or reregister.REASON_UNKNOWN,
+                        "code": view.get("reason_code") or ""}
+            # W13: a note whose registration another PC made is asked for only after the server told what is
+            # registered for it (note_restore.register_gate). A read that fails never lets the request through.
+            code = self._note_gate_refusal([source_hash])
+            if code:
+                from brity_bridge import note_files
+
+                return {"state": "refused", "message": note_files.text(code), "code": code}
             reregister.ask(self._config_dir, source_hash, getattr(self._session_context, "observed", None))
             sender = self._deps.helper_reregister_sender
             if not engine.post_helper_reregister(sender=sender):
@@ -2176,8 +2230,10 @@ class Api:
         picked = [str(item or "") for item in (source_hashes if isinstance(source_hashes, list) else [])][:60]
 
         def read():
-            planned = note_merge.plan(self._config_dir, picked)
-            return {key: planned.get(key) for key in ("ok", "reason", "source_hash", "count", "picks")}
+            # W13: for a picked note whose registration another PC made, the plan reads the server once
+            # (reason_code names the catalogue's sentence when that read refuses the merge).
+            planned = note_merge.plan(self._config_dir, picked, self._note_gate_client(picked))
+            return {key: planned.get(key) for key in ("ok", "reason", "reason_code", "source_hash", "count", "picks")}
 
         return self._local_read("capture_merge_plan", "통합할 쪽지를 확인하지 못했어요.", read)
 
@@ -2185,9 +2241,10 @@ class Api:
     def capture_merge(self, source_hashes):
         picked = [str(item or "") for item in (source_hashes if isinstance(source_hashes, list) else [])][:60]
         with self._reregister_lock:
-            planned = note_merge.plan(self._config_dir, picked)
+            planned = note_merge.plan(self._config_dir, picked, self._note_gate_client(picked))
             if not planned["ok"]:
-                return {"state": "refused", "message": planned["reason"], "source_hash": ""}
+                return {"state": "refused", "message": planned["reason"], "code": planned.get("reason_code") or "",
+                        "source_hash": ""}
             merged = planned["source_hash"]
             if reregister.processing(self._config_dir, merged):
                 return {"state": "refused", "message": note_merge.BUSY, "source_hash": merged}
@@ -2203,6 +2260,48 @@ class Api:
         except (OSError, ValueError):
             pass
         return {"state": "queued", "message": "", "source_hash": merged, "count": planned["count"]}
+
+    # W13 (owner 2026-12-06, N1): a note whose registration another PC of the account made. The server is read
+    # for what is registered for it before [AI로 처음부터 다시 등록] or [통합] is let through.
+    def _note_gate_client(self, hashes):
+        """This app's own server client when one of the notes needs the server's read, else None (no request)."""
+        from brity_bridge import note_restore
+
+        try:
+            if not any(note_restore.elsewhere(self._config_dir, str(note)) for note in hashes):
+                return None
+            return self._server_session_client()
+        except Exception:  # noqa: BLE001 - the read itself then answers NOTE_CHECK_FAILED
+            return None
+
+    def _note_gate_refusal(self, hashes) -> str:
+        from brity_bridge import note_restore
+
+        try:
+            if not any(note_restore.elsewhere(self._config_dir, str(note)) for note in hashes):
+                return ""
+            return note_restore.gate_refusal(self._config_dir, hashes, self._note_gate_client(hashes))
+        except Exception:  # noqa: BLE001 - not known: not let through (C6)
+            return note_restore.CODE_CHECK_FAILED
+
+    # What the message window asks when it opens a note whose registration another PC made (detail.synced.gate
+    # state "unchecked"): one read of the server. {"state": "here" | "ok" | "off", "code", "text"}; the detail read
+    # after it shows the same answer for five minutes. The buttons' own presses read the server again.
+    @guarded
+    def capture_note_check(self, source_hash):
+        from brity_bridge import note_files, note_restore
+
+        source_hash = str(source_hash or "")
+        try:
+            if not note_restore.elsewhere(self._config_dir, source_hash):
+                return {"state": "here", "code": "", "text": ""}
+            gate = note_restore.register_gate(self._config_dir, [source_hash], self._note_gate_client([source_hash])).get(source_hash)
+        except Exception:  # noqa: BLE001
+            gate = None
+        if not isinstance(gate, dict):
+            gate = {"state": "off", "code": note_restore.CODE_CHECK_FAILED}
+        code = str(gate.get("code") or "") if gate.get("state") == "off" else ""
+        return {"state": str(gate.get("state") or "off"), "code": code, "text": note_files.text(code) if code else ""}
 
     # The outline summary of one saved note (SUMMARY-OUTLINE-01). It is made only by this button
     # press: one generation request on a background thread, the checked outline saved in the
@@ -2554,6 +2653,240 @@ class Api:
             _AI_INPUT_LABELS.pop(token, None)
 
 
+    # ----- ACCT-SYNC-01: account settings follow the Google account (account_settings_sync.py) -----
+
+    def _remember_features(self, me) -> None:
+        features = me.get("features") if isinstance(me, dict) else None
+        self._server_features = frozenset(item for item in features if isinstance(item, str)) if isinstance(features, list) else frozenset()
+
+    def _settings_saved(self, *sections) -> None:
+        """A local save of these sections succeeded. Marks them in the folder and asks for one pass.
+        Nothing here may fail or delay the save that called it."""
+        try:
+            account_settings_sync.mark_dirty(self._config_dir, sections)
+        except Exception:  # noqa: BLE001
+            pass
+        self._settings_sync_kick()
+
+    def _settings_sync_kick(self, *, force_read=False, first_only=False, announce_only=False) -> None:
+        """Ask for one pass for the active account, off this thread. Never raises.
+
+        `first_only` (start, sign-in): only when no pass was asked for this account and generation in
+        this run; that pass begins with the one read. `force_read` ([다시 확인]): the pass begins with a
+        real read (C3). A plain call (after a save) only uploads; it reads when the server says STALE,
+        or on a finished folder that never applied a version. "checking" is shown only for a read.
+        """
+        try:
+            state = account_sessions.read_state(self._account_root)
+            token = (state["account"], state["generation"])
+            if state.get("phase") != "active" or not token[0]:
+                return
+            with self._settings_sync_lock:
+                status = self._settings_sync_status
+                if status.get("token") != token:
+                    status = self._settings_sync_status = {"token": token, "state": "off", "started": False, "read_wanted": False}
+                if first_only and status["started"]:
+                    return
+                if first_only or force_read:
+                    status["state"] = "checking"
+                    status["read_wanted"] = True
+                if announce_only:
+                    return
+                status["started"] = True
+                if self._settings_sync_running:
+                    self._settings_sync_again = True
+                    return
+                self._settings_sync_running = True
+            runner = self._deps.settings_sync_runner or (
+                lambda work: threading.Thread(target=work, name="account-settings-sync", daemon=True).start())
+            try:
+                runner(self._settings_sync_work)
+            except Exception:  # noqa: BLE001
+                with self._settings_sync_lock:
+                    self._settings_sync_running = False
+        except Exception:  # noqa: BLE001 - a start, a sign-in or a save never fails for this
+            pass
+
+    def _settings_sync_work(self) -> None:
+        while True:
+            try:
+                self._settings_sync_once()
+            except Exception:  # noqa: BLE001 - the pass is best effort; its state file keeps what is unsent
+                pass
+            with self._settings_sync_lock:
+                if not self._settings_sync_again:
+                    self._settings_sync_running = False
+                    return
+                self._settings_sync_again = False
+
+    def _settings_sync_once(self) -> None:
+        """One pass for the account that is active now. Its folder, its session client and its token are
+        taken once; every call and every local write checks the token again (ACCT-01), so a sign-in
+        change drops the pass: nothing of account A is sent, read into or written under account B."""
+        state = account_sessions.read_state(self._account_root)
+        token = (state["account"], state["generation"])
+        if state.get("phase") != "active" or not token[0]:
+            return
+        with self._settings_sync_lock:
+            status = self._settings_sync_status
+            if status.get("token") != token:
+                return  # asked under another account; that account's marks wait in its own folder
+            need_read, status["read_wanted"] = status["read_wanted"], False
+
+        def settle(name):
+            with self._settings_sync_lock:
+                current_status = self._settings_sync_status
+                if current_status.get("token") != token:
+                    return
+                if name:
+                    # A newer request for a read keeps "checking" until its own pass ends.
+                    if not current_status["read_wanted"]:
+                        current_status["state"] = name
+                elif need_read and current_status["state"] == "checking" and not current_status["read_wanted"]:
+                    current_status["state"] = "unknown"
+
+        def current() -> bool:
+            try:
+                return account_sessions.token(self._account_root) == token
+            except account_sessions.AccountSessionError:
+                return False
+
+        try:
+            config_dir = account_sessions.active_config_dir(self._account_root, state)
+            if not self._server_session_usable(state):
+                return settle("off")
+            client = self._server_session_client()
+            if client.folder != server_session.open_store(config_dir).path.parent or client.email.strip().casefold() != token[0]:
+                return
+            if self._server_features is None:
+                # No /v1/me answer in this run yet (the start check did not reach the server): one try (OBS-04).
+                if not current():
+                    return
+                answer = client.me()
+                if not current():
+                    return
+                if answer.status != 200 or not isinstance(answer.body, dict) or answer.body.get("subjectKey") != client.subject_key:
+                    return settle("unknown" if need_read else "")
+                self._remember_features(answer.body)
+            if account_settings_sync.FEATURE not in self._server_features:
+                return settle("off")  # an older server: the routes are never called
+
+            api = self
+
+            class Env:
+                @staticmethod
+                def call(route, body, deadline=None):
+                    if not current():
+                        raise account_settings_sync.Dropped()
+                    reply = client.data_call(route, body, deadline=deadline).reply()
+                    if not current():
+                        raise account_settings_sync.Dropped()
+                    return reply
+
+                @staticmethod
+                def completed():
+                    return bool(api._load_state().get("completed"))
+
+                @staticmethod
+                @contextmanager
+                def local_write():
+                    try:
+                        lock = account_sessions.work(api._account_root, expected_token=token, timeout=api._session_timeout())
+                        lock.__enter__()
+                    except (account_sessions.AccountSessionBusy, account_sessions.AccountSessionStorageError):
+                        raise
+                    except account_sessions.AccountSessionError as error:
+                        raise account_settings_sync.Dropped() from error
+                    try:
+                        yield
+                    finally:
+                        lock.__exit__(None, None, None)
+
+                @staticmethod
+                def finish_restore():
+                    api._mark_setup_finished()
+
+                @staticmethod
+                def after_restore():
+                    api._after_settings_restore(config_dir)
+
+                @staticmethod
+                def log(text):
+                    account_settings_sync.log_line(config_dir, text)
+
+            previous = getattr(self._session_context, "config_dir", None)
+            self._session_context.config_dir = config_dir  # this thread reads and writes this folder only
+            try:
+                run = account_settings_sync.Pass(config_dir, Env, need_read=need_read)
+                try:
+                    name = run.run()
+                except account_settings_sync.Dropped:
+                    return
+                settle(name)
+            finally:
+                self._session_context.config_dir = previous
+        except Exception:  # noqa: BLE001 - a pass that broke is not "no saved settings" (C6)
+            settle("unknown" if need_read else "")
+
+    def _after_settings_restore(self, config_dir) -> None:
+        """What [모두 저장] does after its files on a new PC: the helper runs with the restored values.
+        Windows autostart is turned on only on a PC where no other account finished a setup (there the
+        teacher's own choice stands); it is never turned off here."""
+        deps = self._deps.apply_deps or engine.ApplyDeps()
+        try:
+            checker = self._deps.autostart_checker or engine.autostart_enabled
+            if not checker() and not self._other_finished_folder(config_dir):
+                deps.enable_autostart()
+        except Exception:  # noqa: BLE001 - Home's own row says whether autostart is on
+            pass
+        if deps.stop_helper():
+            deps.start_helper()
+
+    def _other_finished_folder(self, config_dir) -> bool:
+        folders = [self._account_root]
+        try:
+            folders += [item for item in (self._account_root / account_sessions.CURRENT_DIR).iterdir() if item.is_dir()]
+        except OSError:
+            pass
+        for folder in folders:
+            if folder == Path(config_dir):
+                continue
+            try:
+                saved = json.loads((folder / SETUP_STATE_NAME).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(saved, dict) and saved.get("completed") is True:
+                return True
+        return False
+
+    def _account_settings_view(self, session, inactive=False) -> dict:
+        """state: off (signed out, older server, or a document shape this program does not know) |
+        checking | none | restored | adopted | synced | unknown | failed. `notice` stays until
+        account_settings_notice_seen. A failed or unknown read is never shown as "none" (C6, C8)."""
+        token = (session.get("account"), session.get("generation"))
+        with self._settings_sync_lock:
+            status = dict(self._settings_sync_status)
+        active = session.get("phase") == "active" and not inactive and status.get("token") == token
+        view = account_settings_sync.status_view(self._config_dir) if session.get("phase") == "active" and not inactive else {
+            "notice": None, "blocked": [], "pending": False, "restore_failed": False}
+        return {"state": status["state"] if active else "off", **view}
+
+    @guarded
+    def account_settings_status(self):
+        session = account_sessions.read_state(self._account_root)
+        return self._account_settings_view(session)
+
+    @guarded
+    def account_settings_retry(self):
+        """[다시 확인]: starts one real read of the account's saved settings (C3). Returns the status."""
+        self._settings_sync_kick(force_read=True)
+        return self._account_settings_view(account_sessions.read_state(self._account_root))
+
+    @guarded
+    def account_settings_notice_seen(self):
+        account_settings_sync.notice_seen(self._config_dir)
+        return self._account_settings_view(account_sessions.read_state(self._account_root))
+
     def _attendance_remote_lock_options(self):
         timeout = self._deps.attendance_remote_work_timeout_seconds
         if timeout is None:
@@ -2576,9 +2909,13 @@ class Api:
 
     @guarded
     def apply_all(self, profile, grid, bridge_updates):
-        results = engine.apply_all(
-            self._config_dir, dict(profile), list(grid), dict(bridge_updates), deps=self._deps.apply_deps
-        )
+        try:
+            results = engine.apply_all(
+                self._config_dir, dict(profile), list(grid), dict(bridge_updates), deps=self._deps.apply_deps
+            )
+        finally:
+            # Also after a save that stopped halfway: what it wrote is a local save (marked, not yet sent).
+            self._settings_saved(*account_settings_sync.SECTIONS)
         return [
             {"key": r.key, "label": r.label, "status": r.status, "detail": r.detail} for r in results
         ]
@@ -2586,27 +2923,38 @@ class Api:
 
     @guarded
     def save_identity(self, updates):
-        return engine.save_identity(self._config_dir, dict(updates))
+        result = engine.save_identity(self._config_dir, dict(updates))
+        self._settings_saved("profile")
+        return result
 
     @guarded
     def save_timetable(self, grid):
-        return engine.save_timetable(self._config_dir, list(grid))
+        result = engine.save_timetable(self._config_dir, list(grid))
+        self._settings_saved("grid")
+        return result
 
     @guarded
     def save_calendars(self, updates):
-        return engine.save_calendars(self._config_dir, dict(updates))
+        result = engine.save_calendars(self._config_dir, dict(updates))
+        self._settings_saved("profile")
+        return result
 
     @guarded
     def save_tasks(self, updates):
-        return engine.save_tasks(self._config_dir, dict(updates))
+        result = engine.save_tasks(self._config_dir, dict(updates))
+        self._settings_saved("profile")
+        return result
 
     @guarded
     def save_gemini(self, updates):
-        return engine.save_gemini(
+        result = engine.save_gemini(
             self._config_dir,
             dict(updates),
             push_key=self._deps.gemini_key_pusher,
         )
+        # The section is built from an allow-list: the key saved with it never leaves this PC (D11).
+        self._settings_saved("bridge")
+        return result
 
     @guarded
     def get_messenger_settings(self):
@@ -2664,6 +3012,11 @@ class Api:
 
     @guarded
     def save_messenger(self, updates):
+        result = self._save_messenger(updates)
+        self._settings_saved("bridge")
+        return result
+
+    def _save_messenger(self, updates):
         return engine.save_messenger_settings(
             self._config_dir,
             dict(updates),
@@ -2950,12 +3303,15 @@ class Api:
 
     @guarded
     def notice_finish(self, keys=None, reader="", request_id="", outcome="", counts=None, students=None):
-        """CHAT-IMAGE-01: after the answer of a notice send, what is known of it (students: per student, 개인톡)."""
+        """CHAT-IMAGE-01: after the answer of a notice send, what is known of it (students: per student, 개인톡).
+        outcome "server" (notices from any PC, D6): the server's record says the note went under request_id; this
+        PC's open entries take that over and nothing of this PC's own record is loosened."""
         return capture_view.notice_finish(self._config_dir, keys, reader, request_id, outcome, counts, students)
 
     @guarded
     def notice_skip(self, key="", reader="", students=None):
-        """NOTICE-TAB-01 [삭제]: one note's notice is taken off today's list for one reader (this PC's record only)."""
+        """NOTICE-TAB-01 [삭제]: one note's notice is taken off today's list for one reader. This PC's record is
+        written here; the answer's "send" is what the window then tells the server (the skip follows the account, D6)."""
         return capture_view.notice_skip(self._config_dir, key, reader, students)
 
     @guarded
@@ -2977,7 +3333,8 @@ class Api:
 
     @guarded
     def notice_images_read(self, request_id=""):
-        """SENT-LOG-GROUP-01: the saved pictures of one send, for the view of what was sent."""
+        """SENT-LOG-GROUP-01: the saved pictures of one send, for the view of what was sent. Without pictures the
+        answer says whether this PC's records show the send was made elsewhere ("origin")."""
         try:
             return capture_view.notice_images_read(self._config_dir, request_id)
         except Exception:  # noqa: BLE001 - the view says no picture is saved on this PC

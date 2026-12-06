@@ -27,6 +27,7 @@ const S = {
   toast: null,
   applyResults: null,
   firstHomeNotice: false,     // 마법사 직후 홈에 한 번 보여주는 사용법 안내 띠
+  syncNotice: null,           // ACCT-SYNC-01: {kind: restored|adopted, seenSent, hidden} — 홈에 한 번 보이는 안내
   updateInfo: null,           // get_update_info 결과 (새 버전 있을 때만 채움)
   updateCheck: null,          // 업데이트 확인 결과 (null | "latest" | "available" | "failed")
   updating: false,            // 지금 업데이트 진행 중 (중복 클릭·재실행 방지)
@@ -40,6 +41,7 @@ const S = {
   doneShown: "",             // 결과 카드를 이미 보여준 run_id
   caps: null,                // capture_board_page 목록 — 메시지 한 건이 한 줄 (null=미로딩)
   capsPage: 1,
+  capsRestore: false,        // NOTE-SYNC-01: 다른 컴퓨터에서 처리한 쪽지를 가져오는 중 (board page의 restore.state === "running")
   capPicks: new Set(),       // NOTE-MERGE-01: 통합하려고 고른 쪽지의 source_hash — 쪽을 넘겨도 남는다
   mergeAsk: null,            // 통합 확인 창 {hashes, plan}
   capsTotalPages: 0,
@@ -276,6 +278,7 @@ function clearAccountScreen() {
   S.devices = null;
   S.finishFailure = null;
   yearSetupRun = null;
+  forgetAccountSettingsScreen();  // ACCT-SYNC-01: the notice and the read status belong to one account
   // The window closes through this handling (SCREENS, `Account changed`).
   leaveAttendanceWindow();
   attendanceSessionEnded = false;
@@ -286,7 +289,7 @@ function reloadAccountProfile() {
   if (accountProfileReloadPromise) return accountProfileReloadPromise;
   const epoch = accountUiEpoch;
   accountProfileReloadPromise = (async () => {
-    const info = await call("get_app_info");
+    let info = await call("get_app_info");
     if (epoch !== accountUiEpoch) return false;
     // Owner 2026-12-02: the screen is not replaced under an open card window. The window closes
     // first through the same door as ✕ (closeWindow -> flushEditSave), so a waiting save ends
@@ -299,6 +302,10 @@ function reloadAccountProfile() {
       if (epoch !== accountUiEpoch) return false;
       if (closed !== true || ["edit", "about", "message"].includes(S.mode)) return false;
     }
+    // ACCT-SYNC-01: after a sign-in the account's saved settings are being read. The wizard is not
+    // drawn meanwhile; a restore answers Home (appInfoAfterSettingsCheck).
+    info = await appInfoAfterSettingsCheck(info, () => epoch === accountUiEpoch);
+    if (epoch !== accountUiEpoch) return false;
     adoptAppInfo(info);
     // ACCT-01: the reread folder belongs to the account now signed in (its own finished
     // folder or a new empty one), so its saved Calendar/Tasks choices are not the previous account's.
@@ -1163,6 +1170,47 @@ function setAttendanceGateBanner(message = attendanceWizardGateMessage()) {
   S.banner = { kind: attendanceWizardGateTone(), text: message, topic: "attendance-gate" };
   render();
 }
+// Step 3 shows the class fields the server holds for this account (a second PC, MAIN §7.14).
+// One forced read, shared when one runs (OBS-05). A failed read, another account's answer or a
+// screen that moved on fills nothing (C6, C8). `untouched` is asked after the read, before filling.
+async function fillClassIdentityFromServer(current, untouched = () => true) {
+  if (!attendanceUiEnabled() || !isGoogleReady(S.google)) return false;
+  const context = googleListContext();
+  await loadClassYear(true);
+  if (!current() || context !== googleListContext()) return false;
+  const currentYear = currentClassYear();
+  const doc = currentYear?.phase === "ready" ? currentYear.answer?.yearDoc : null;
+  if (!doc || !untouched()) return false;
+  const run = yearSetupRun?.context === context ? yearSetupRun : null;
+  // A fresh second-PC opening displays the server. Back navigation keeps an edited draft.
+  if (run && run.fields !== JSON.stringify(classFieldsFromProfile())) return false;
+  const before = JSON.stringify(classFieldsFromProfile());
+  hydrateClassIdentity(doc);
+  yearSetupRun = { context, year: currentYear.answer.year, version: doc.version, fields: JSON.stringify(classFieldsFromProfile()) };
+  return before !== yearSetupRun.fields;
+}
+// Sign-in at step 2 and a start that opens at step 3 draw step 3 without goStepAsync. The screen
+// is drawn first; the server's class fields arrive after it. What the teacher typed meanwhile wins.
+async function fillAdoptedIdentityStep() {
+  await Promise.resolve();  // the caller draws the adopted screen first
+  if (S.mode !== "wizard" || S.step !== 3) return;
+  const owner = screenKey(), epoch = accountUiEpoch, adopted = JSON.stringify(classFieldsFromProfile());
+  const current = () => owner === screenKey() && epoch === accountUiEpoch;
+  const changed = await fillClassIdentityFromServer(current, () => {
+    if (document.querySelector('[name="선생님이름"]')) syncProfileFields();
+    return adopted === JSON.stringify(classFieldsFromProfile());
+  });
+  if (!changed || !current()) return;
+  const active = document.activeElement, name = active?.name && active.type !== "radio" ? active.name : "";
+  const caret = name ? [active.selectionStart, active.selectionEnd] : null;
+  render();
+  const again = name ? document.querySelector(`[name="${name}"]`) : null;
+  if (again && !again.disabled) {
+    again.focus();
+    try { again.setSelectionRange(caret[0], caret[1]); } catch (_) { /* not a text field */ }
+  }
+  saveDraft().catch(reportBackgroundFailure);
+}
 async function goStepAsync(n, firstConnectTab = false) {
   const owner = screenKey(), epoch = accountUiEpoch;
   const current = () => owner === screenKey() && epoch === accountUiEpoch;
@@ -1177,20 +1225,9 @@ async function goStepAsync(n, firstConnectTab = false) {
   await stopHotkeyRecording();
   if (!current()) return;
   S.banner = null;
-  if (target === 3 && attendanceUiEnabled() && isGoogleReady(S.google)) {
-    await loadClassYear(true);
+  if (target === 3) {
+    await fillClassIdentityFromServer(current);
     if (!current()) return;
-    const currentYear = currentClassYear();
-    const doc = currentYear?.phase === "ready" ? currentYear.answer?.yearDoc : null;
-    if (doc) {
-      const context = googleListContext();
-      const run = yearSetupRun?.context === context ? yearSetupRun : null;
-      // A fresh second-PC opening displays the server. Back navigation keeps an edited draft.
-      if (!run || run.fields === JSON.stringify(classFieldsFromProfile())) {
-        hydrateClassIdentity(doc);
-        yearSetupRun = { context, year: currentYear.answer.year, version: doc.version, fields: JSON.stringify(classFieldsFromProfile()) };
-      }
-    }
   }
   // Entering step 8 from an earlier step opens its first tab, AI 연결 (CONNECT-AI-TAB-01).
   if (firstConnectTab && target === 8) S.connectTab = "ai";
@@ -1385,6 +1422,8 @@ async function pollLoginOnce(request) {
         accountProfileNeedsReload = true;
         await reloadAccountProfile();
       }
+      // ACCT-SYNC-01: this sign-in started one read of the account's saved settings (Home, 설정).
+      watchAccountSettings();
       if (!(await resumeInterruptedGoogleScreen(request))) showToast("Google 계정으로 로그인했어요");
       refreshChecks().catch(reportBackgroundFailure);
       googleRecoveryNeeded = true;
@@ -1626,6 +1665,7 @@ function stepIdentity() {
   return `
     <h1>선생님을 알려주세요</h1>
     <p class="sub">캘린더 제목과 안내 문구에 쓰여요</p>
+    ${syncWizardLineHtml()}
     ${classUnavailable ? `<p class="sub" role="status">${serverClass?.phase === "failed" ? esc(serverClass.detail || "학급 정보를 확인하지 못했어요.") : "학급 정보를 확인 중…"}</p>` : ""}
     ${formTable(
       fieldRow("선생님이름", IDENTITY_ROW_NAMES.name, p["선생님이름"], { disabled: classUnavailable }) +
@@ -5560,7 +5600,8 @@ function capRowHtml(row) {
   const fresh = S.freshWhen && row.when === S.freshWhen ? '<span class="badge b">방금</span>' : "";
   const hash = String(row.source_hash || "");
   const on = Boolean(hash) && S.capPicks.has(hash);
-  const pick = row.pickable ? "" : ' disabled title="원문이 저장되지 않은 기록은 통합할 수 없어요"';
+  // NOTE-SYNC-01: a note whose registration another PC made is off only with the reason the server read gave.
+  const pick = row.pickable ? "" : ` disabled title="${esc(row.pick_off_text || "원문이 저장되지 않은 기록은 통합할 수 없어요")}"`;
   return `<div class="cap-line mg-line${on ? " picked" : ""}" data-action="cap-open" data-source-hash="${esc(hash)}" data-when="${esc(row.when || "")}">
     <label class="cap-c mg-ck" data-action="cap-pick-area"><input type="checkbox" data-source-hash="${esc(hash)}"${on ? " checked" : ""}${pick} aria-label="통합할 쪽지로 고르기"></label>
     <button type="button" class="cap-rowbtn">
@@ -5642,7 +5683,9 @@ function capListHtml() {
   return `<section class="home-notes" aria-labelledby="home-notes-title"><div class="home-notes-head">
       <span class="icbox">${icon("mail")}</span>
       <span class="tx"><span class="tt" id="home-notes-title">${esc(CAP_NAMES.list)}</span>
-      <span class="ds">${esc(CAP_NAMES.listDetail)}</span></span>${mergeButtonHtml()}</div>
+      <span class="ds">${esc(CAP_NAMES.listDetail)}</span></span>${mergeButtonHtml()}</div>${
+      // NOTE-SYNC-01: only while the restore pass is alive (C6). Grey on the white card (NOTICE-GROUND-01).
+      S.capsRestore ? `<div class="banner muted cap-restoring" role="status"><span>${esc(NOTE_TEXT.NOTES_RESTORING_LINE)}</span></div>` : ""}
     <div class="panel cap-board"${keep}>${body}</div></section>${capPagesHtml()}`;
 }
 let capBoardHeight = 0;   // the tallest board drawn so far, in px with its fraction (516.34, not 516)
@@ -5664,6 +5707,10 @@ function applyCapturePage(data) {
   S.capsPage = Number(data?.page || 1);
   S.capsTotalPages = Number(data?.total_pages || 0);
   S.capsError = false;
+  // NOTE-SYNC-01: the pass that brings the notes of another PC is going; a box the server read refused is unticked.
+  S.capsRestore = data?.restore?.state === "running";
+  capBoardReadAt = Date.now();
+  S.caps.forEach((row) => { if (row && row.pick_off) S.capPicks.delete(String(row.source_hash || "")); });
 }
 async function loadCapturePage(page, options = {}) {
   if (S.capsLoading) return;
@@ -5745,6 +5792,7 @@ async function readCaptureDetailOnce(detail) {
       // REREG-01: a [다시 등록하기] run asked before (or in another window) is watched the same way.
       if (["queued", "running"].includes(data.reregister?.state) && !capReregTimer) watchReregister(detail);
       if (["queued", "running"].includes(data.reanalyze?.state) && !capAgainTimer) watchReanalyze(detail);
+      noteSyncAfterRead(detail);
     } else {
       detail.data = null;
       detail.phase = "missing";
@@ -5798,7 +5846,8 @@ function captureMetaHtml(d, tab) {
   const fine = !busy && (d.status?.tone === "g" || ["등록할 것 없음", "등록 꺼 둠", "보내지 않음", "미리보기"].includes(d.status?.label));
   const tone = { warn: "warn", bad: "error" }[d.lead?.tone] || "muted";
   const lead = d.lead?.text && !busy ? `<div class="banner ${tone} cap-lead" role="status"><span>${esc(d.lead.text)}</span></div>` : "";
-  const why = busy ? String(r.progress_text || "") : (r.available ? "" : String(r.reason || ""));
+  // A reason of the other-PC gate (reason_code) is said once, on the 등록내역 card under its heading.
+  const why = busy ? String(r.progress_text || "") : (r.available || r.reason_code ? "" : String(r.reason || ""));
   const status = fine ? "" : `<div class="cap-meta">${captureChip(d.status)}${why ? `<span class="cap-rereg-why"${busy ? ' role="status"' : ""}>${esc(why)}</span>` : ""}</div>`;
   // NOTE-BTN-01 (owner 2026-12-02): [다시 등록하기] and [다시 분석] sit at the right end of their tab's card
   // heading, like [실패한 항목 다시 시도]; the title line keeps only the preview.
@@ -5806,7 +5855,7 @@ function captureMetaHtml(d, tab) {
   const lines = Array.isArray(d.merge?.lines) ? d.merge.lines : [];
   const origins = lines.length ? `<ol class="mg-origins" aria-label="통합한 원래 쪽지">${lines.map((line) =>
     `<li><span class="no">${mergeNo(line.no)}</span><span class="tx" title="${esc(line.text || "")}">${esc(line.text || "")}</span></li>`).join("")}</ol>` : "";
-  return `<div class="cap-titlerow"><p class="cap-meta-preview">${esc(d.preview || "")}</p></div>${origins}${status}${lead}`;
+  return `<div class="cap-titlerow"><p class="cap-meta-preview">${esc(d.preview || "")}</p></div>${origins}${noteSyncLinesHtml(d)}${status}${lead}`;
 }
 /* REREG-01 (owner 2026-11-26): [다시 등록하기]. On its tab it is always there; it works only for a note that ended 등록 못 함
    (capture_view.reregister_view says why not). The run itself is the helper's: it rebuilds the note
@@ -5815,8 +5864,11 @@ function captureReregisterHtml(d) {
   const r = d.reregister || {};
   const busy = r.state === "queued" || r.state === "running";
   const why = busy ? String(r.progress_text || "") : (r.available ? "" : String(r.reason || ""));
-  const hint = r.available && !busy ? "Brity로 돌아가지 않고 저장한 원문과 첨부파일로 다시 분석해 등록해요" : why;
-  return `<button type="button" class="btn-tonal" data-action="cap-reregister" title="${esc(hint)}"${r.available && !busy ? "" : " disabled"}>AI로 처음부터 다시 등록</button>`;
+  // NOTE-SYNC-01: for a note whose registration another PC made, off until the server read allowed it (C6).
+  const gate = noteGate(d);
+  const open = gate.state === "here" || gate.state === "ok";
+  const hint = !open && !busy ? gate.text : r.available && !busy ? "Brity로 돌아가지 않고 저장한 원문과 첨부파일로 다시 분석해 등록해요" : why;
+  return `<button type="button" class="btn-tonal" data-action="cap-reregister" title="${esc(hint)}"${r.available && !busy && open ? "" : " disabled"}>AI로 처음부터 다시 등록</button>`;
 }
 /* REANALYZE-01 (owner 2026-12-03): [다시 분석] of a handled note (also 「등록할 것 없음」). Always drawn, the card's
    only button (ONE-AGAIN-BUTTON-01), off with its reason. It re-reads the files, re-makes the 요약정리 and fills the note's Google Drive
@@ -5830,7 +5882,10 @@ function captureReanalyzeHtml(d) {
 function captureReanalyzeFootHtml(d) {
   const r = d.reanalyze || {};
   const busy = r.state === "queued" || r.state === "running";
-  const lines = [busy ? String(r.progress_text || "") : (r.last?.text ? String(r.last.text) : ""), String(r.hint || "")].filter(Boolean);
+  // The sentence of a stopped fetch is the orange line under the heading (noteFilesNoteHtml), not a second grey one here.
+  const f = d.synced?.files || {};
+  const last = r.last?.text && !(f.state === "stopped" && f.text && String(r.last.text) === String(f.text)) ? String(r.last.text) : "";
+  const lines = [busy ? String(r.progress_text || "") : last, String(r.hint || "")].filter(Boolean);
   return lines.map((text, index) => `<p class="cap-foot"${busy && !index ? ' role="status"' : ""}>${esc(text)}</p>`).join("");
 }
 let capAgainTimer = null;
@@ -6535,7 +6590,7 @@ function captureOutlineCardHtml(d) {
       : `<p class="cap-outline-note">내용 요약정리를 표시하지 못했어요. 위의 [다시 분석]을 눌러 주세요.</p>`)
     : g.legacy === true && !busy ? `<p class="cap-outline-note">${esc(typeof g.legacy_text === "string" ? g.legacy_text : "")}</p>` : "";
   const readNote = g.layout && drawn && typeof g.read_text === "string" ? headNote(g.read_text, true) : "";
-  const notes = headNote(progress, false, true) + lines + readNote;
+  const notes = headNote(progress, false, true) + noteFilesNoteHtml(d) + lines + readNote;
   return `<section class="cap-card cap-outline"><div class="cap-card-head"><h2>${esc(CAP_NAMES.summaryTab)}</h2><span class="cap-card-acts">${captureReanalyzeHtml(d)}</span></div>
     ${notes ? `<div class="cap-head-notes">${notes}</div>` : ""}${picture}${captureReanalyzeFootHtml(d)}</section>`;
 }
@@ -6605,14 +6660,16 @@ function captureRecordTabHtml(d) {
       const date = String(item.date_text || "").split(/(?<=\)) /).map((part) => `<span class="cap-nw">${esc(part)}</span>`).join(" ");
       const own = note && note !== text ? `<span class="cap-item-note">${esc(note)}</span>` : "";
       return `<tr><td>${esc(item.place || "")}${why}${own}</td><td class="cap-date">${date}</td>
-        <td class="cap-acts-cell"><span class="cap-acts">${acts}</span></td><td class="cap-state-cell">${captureChip(item.status)}</td></tr>`;
+        <td class="cap-acts-cell"><span class="cap-acts">${acts}</span></td><td class="cap-state-cell">${
+          // NOTE-SYNC-01 (C6, C8): what the other PC recorded is grey here; this PC has not checked it.
+          captureChip(item.elsewhere ? { tone: "n", label: item.status?.label || "" } : item.status)}</td></tr>`;
     }).join("");
     return `<div class="cap-block"><p class="cap-block-title">${esc(block.title || "제목 없음")}</p>
       ${text ? `<p class="cap-item-note">${esc(text)}</p>` : ""}
       <table class="cap-table cap-items"><thead><tr><th>등록한 곳</th><th>일정</th><th></th><th class="cap-state-cell">상태</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   };
   const registered = `<section class="cap-card"><div class="cap-card-head"><h2>${esc(CAP_NAMES.itemsCard)}</h2><span class="badge n">${items.length}건</span><span class="cap-card-acts">${captureReregisterHtml(d)}${retry}</span></div>
-      ${items.length
+      ${noteRegisterNotesHtml(d, items)}${items.length
         ? `<p class="cap-say">${esc(d.split_text || "")}</p>
           ${blocks.map(blockHtml).join("")}
           ${d.notice_text ? `<p class="cap-foot">${esc(d.notice_text)}</p>` : ""}`
@@ -6628,7 +6685,9 @@ function captureRecordTabHtml(d) {
           <tbody>${files.map((file, index) => `${
             // NOTE-MERGE-01: a merged note groups its files by the original note they came with (①에서 온 파일).
             d.merge && (index === 0 || files[index - 1].origin_no !== file.origin_no)
-              ? `<tr class="mg-from"><td colspan="2">${file.origin_no ? `${mergeNo(file.origin_no)}에서 온 파일` : "그 밖의 파일"}</td></tr>` : ""}<tr><td>${file.name ? captureFileLinkHtml(file.name) : ""}${file.problem ? `<span class="cap-file-problem">${esc(file.problem)}</span>` : ""}</td>
+              ? `<tr class="mg-from"><td colspan="2">${file.origin_no ? `${mergeNo(file.origin_no)}에서 온 파일` : "그 밖의 파일"}</td></tr>` : ""}<tr><td>${file.name ? captureFileLinkHtml(file.name) : ""}${file.problem ? `<span class="cap-file-problem">${esc(file.problem)}</span>` : ""}${
+              // NOTE-SYNC-01: why this file was not brought to this computer by the last [다시 분석] (the bridge's sentence).
+              noteFileWhyHtml(d, file.name)}</td>
             <td class="cap-acts-cell"><span class="cap-acts"><button type="button" class="btn-tonal" data-action="cap-drive-open" data-index="${index}" title="${esc(file.cloud_url ? "" : file.drive_why || "")}"${file.cloud_url ? "" : " disabled"}>${file.cloud_download ? "Google Drive에서 내려받기" : "Google Drive에서 열기"}</button></span></td></tr>`).join("")}</tbody></table>
         ${d.attachments.note ? `<p class="cap-foot">${esc(d.attachments.note)}</p>` : ""}</section>` : "";
   const attempts = Array.isArray(d.attempts) ? d.attempts : [];
@@ -6744,7 +6803,11 @@ bindActions({
     const hashes = [...S.capPicks];
     if (hashes.length < 2 || S.mode !== "home") return;
     const plan = await call("capture_merge_plan", hashes);
-    if (!plan || !plan.ok) { setBanner("warn", (plan && plan.reason) || "통합할 쪽지를 확인하지 못했어요. 원인은 아직 확인하지 못했어요."); return; }
+    if (!plan || !plan.ok) {
+      setBanner("warn", (plan && plan.reason) || "통합할 쪽지를 확인하지 못했어요. 원인은 아직 확인하지 못했어요.");
+      if (plan && plan.reason_code) loadCapturePage(S.capsPage || 1, { quiet: true });   // the refused row's box goes off with its reason
+      return;
+    }
     S.mergeAsk = { hashes, plan };
     render();
     requestAnimationFrame(() => { const cancel = document.querySelector(".mg-dialog [data-action='merge-cancel']"); if (cancel) cancel.focus(); });
@@ -6763,6 +6826,7 @@ bindActions({
       return;
     }
     setBanner("warn", (result && result.message) || "통합을 시작하지 못했어요. 원인은 아직 확인하지 못했어요.");
+    if (result && result.code) loadCapturePage(S.capsPage || 1, { quiet: true });
   },
   "cap-tab": (el) => {
     const tab = String(el.dataset.tab || "original");
@@ -6818,7 +6882,7 @@ bindActions({
   "cap-reregister": async () => {
     const detail = S.capDetail;
     const d = detail && detail.phase === "ready" ? detail.data : null;
-    if (!d || !d.reregister?.available) return;
+    if (!d || !d.reregister?.available || !["here", "ok"].includes(noteGate(d).state)) return;
     const result = await call("capture_reregister", String(d.source_hash || ""));
     if (S.capDetail !== detail) return;
     if (result && result.state === "queued") {
@@ -6861,6 +6925,8 @@ document.addEventListener("change", (event) => {
 /* ---------- 처리 진행 폴링: 평소 2초, active면 0.4초 ---------- */
 let capTimer = null;
 let capBoardStamp = "";   // captures.jsonl's last change seen by the Home poll (BOARD-STAMP-01)
+let capBoardReadAt = 0;   // when the list was last read
+const CAP_RESTORE_REREAD_MS = 10000;   // NOTE-SYNC-01: the list is read again this often, only while the restore pass runs
 function stopCapturePoll() { if (capTimer) { clearTimeout(capTimer); capTimer = null; } }
 function startCapturePoll() { if (capTimer || S.capPollBusy) return; capTimer = setTimeout(runCapturePoll, 0); }
 async function runCapturePoll() {
@@ -6878,6 +6944,10 @@ async function runCapturePoll() {
       loadCapturePage(S.capsPage || 1, { quiet: true });
     }
     if (stamp) capBoardStamp = stamp;
+    // NOTE-SYNC-01: rows are added one at a time while the pass runs; the read that finds it ended stops this.
+    if (S.capsRestore && !active && !S.capsLoading && !S.mergeAsk && Date.now() - capBoardReadAt >= CAP_RESTORE_REREAD_MS) {
+      loadCapturePage(S.capsPage || 1, { quiet: true });
+    }
   } catch (error) { console.error(error); /* 폴링 실패는 다음 틱에 다시 */ }
   finally { S.capPollBusy = false; }
   if (S.mode === "home") capTimer = setTimeout(runCapturePoll, active ? 400 : 2000);
@@ -7122,6 +7192,7 @@ bindActions({
     }
     if (S.google.hasAnyYear) { showToast("학년도를 확인했어요"); render(); return; }
     if (!(await call("begin_year_setup"))) { render(); return; }
+    syncFinishedWizard = true;  // ACCT-SYNC-01: this wizard belongs to a finished setup; no saved-settings line
     accountProfileNeedsReload = true;
     await reloadAccountProfile();
   },
@@ -7171,6 +7242,7 @@ function homeHtml(behind) {
     ${behind ? "" : bannerHtml()}
     ${yearLine}
     ${updateBanner}
+    ${syncNoticeHtml()}
     ${firstNotice}
     <div class="hero"><span class="hi">${esc(name)}안녕하세요</span><span class="pill">${pill}</span></div>
     ${checksRetry.inflight && S.checks.length ? '<p class="sub" style="margin:-6px 0 10px">다시 확인하고 있어요</p>' : ""}
@@ -7188,6 +7260,7 @@ function homeHtml(behind) {
 }
 function renderHome() {
   root().innerHTML = homeHtml(false) + mergeDialogHtml() + toastHtml();
+  markSyncNoticeSeen();
   if (shouldAutoRefreshChecks()) refreshChecks();
   if (!S.profileCache) call("read_profile").then((p) => {
     S.profileCache = p;
@@ -8223,6 +8296,317 @@ function render() {
   }
 }
 
+/* ---------- ACCT-SYNC-01 (W3): the account's saved settings on this screen ----------
+   The bridge reads the settings saved for the Google account once at a start and once after a
+   sign-in (dashboard/account_settings_sync.py). This block is everything the screen does with it:
+   - no wizard flash: a wizard answer whose read is still running waits on the grey start screen
+     (appInfoAfterSettingsCheck, used by boot() and reloadAccountProfile());
+   - wizard step 3: one line for a read that failed or a restore that did not finish, with a link
+     that starts one real read (C3, C6, C11);
+   - Home: the one-time notice after a restore or an adoption, and fresh values after an adoption.
+   Every wait has an upper bound (DELAY-02) and belongs to one account epoch (PEND-20, LOGIN-15). */
+// Final Korean of W9 (docs/superpowers/specs/2026-12-06-account-sync-strings.ko.md), keyed by the
+// IDs of the design's section 5.4. New sentences go through that catalogue, not into this file.
+const SYNC_TEXT = {
+  SYNC_RESTORED_NOTICE: "이 Google 계정에 저장된 설정을 이 컴퓨터에 적용했어요. 홈에서 주황색으로 표시된 항목을 확인해 주세요. 이 항목은 컴퓨터마다 따로 설정해요.",
+  SYNC_ADOPTED_NOTICE: "이 컴퓨터의 설정을 이 Google 계정에 저장된 설정으로 바꿨어요. 이 컴퓨터의 단축키, API 키, 첨부파일 다운로드 폴더는 그대로 두었어요.",
+  SYNC_READING_LINE: "이 Google 계정에 저장된 설정이 있는지 확인 중…",
+  SYNC_READ_UNKNOWN: "이 계정에 저장된 설정이 있는지 확인하지 못했어요. 여기에 입력해도 되고, 다시 확인해도 돼요.",
+  SYNC_READ_AGAIN: "다시 확인",
+  SYNC_RESTORE_FAILED: "저장된 설정을 이 컴퓨터에 적용하지 못했어요. 아래 칸은 저장된 설정으로 채워 두었어요. 확인한 뒤 계속 진행해 주세요.",
+};
+/* ---------- NOTE-SYNC-01 (W6): a note processed on another computer of the account ----------
+   The list and the note window draw such a note like any note (capture_view.board_page / detail).
+   What this block adds, all from the bridge's answer:
+   - Home list: one grey line while the restore pass is alive (board page `restore`);
+   - note window: a grey line under the title (synced.adopted), once a line after a newer record
+     was taken (synced.updated_at), the fetch of the files for [다시 분석] (synced.files), and the
+     gate of [AI로 처음부터 다시 등록] (synced.gate): "unchecked" asks the bridge for one read of
+     the server when the window opens (capture_note_check). Until that read allowed it the button
+     is off; a read that failed is never "allowed" (C6, C8, C11).
+   Sentences the bridge returns (`text`) are drawn as they come. The ones held here are the final
+   Korean of docs/superpowers/specs/2026-12-06-account-sync-strings.ko.md, by ID. */
+const NOTE_TEXT = {
+  NOTES_RESTORING_LINE: "다른 컴퓨터에서 처리한 쪽지를 Google Drive에서 가져오는 중이에요. 이 목록에 하나씩 추가돼요.",
+  NOTE_SYNCED_LINE: "다른 컴퓨터에서 처리한 쪽지예요. 이 쪽지의 Google Drive 폴더에서 가져와 보여 줘요.",
+  NOTE_REGISTER_STATE_UNVERIFIED: "이 쪽지를 처리한 컴퓨터에 기록된 상태예요. 이 컴퓨터에서는 아직 확인하지 않았어요. ↻를 누르면 확인해요.",
+  NOTE_CHECKING_LINE: "이 쪽지가 다른 컴퓨터에서 바뀌었는지 확인 중…",
+  NOTE_CHECK_FAILED: "이 쪽지가 다른 컴퓨터에서 바뀌었는지 확인하지 못해 아무것도 시작하지 않았어요. 잠시 뒤 다시 눌러 주세요.",
+  NOTE_UPDATED_FROM_OTHER: "다른 컴퓨터에서 바꾼 내용을 이 쪽지에 반영했어요.",
+  NOTE_FILES_FETCHING: "Google Drive에서 첨부파일 내려받는 중 ({done}/{total})",
+};
+// A newer record's line is shown in the first window opened after it was taken, once per program run.
+const noteUpdatedSeen = new Set();
+// {state: here | ok | off | checking, text}: what [AI로 처음부터 다시 등록] follows for the opened note.
+function noteGate(d) {
+  const gate = d?.synced?.gate;
+  const state = typeof gate?.state === "string" && gate.state ? gate.state : "here";
+  const check = S.capDetail?.gateCheck;
+  if (state === "here") return { state: "here", text: "" };
+  if (check?.state === "checking") return { state: "checking", text: NOTE_TEXT.NOTE_CHECKING_LINE };
+  if (state === "ok") return { state: "ok", text: "" };
+  if (state === "off") return { state: "off", text: String(gate.text || "") || NOTE_TEXT.NOTE_CHECK_FAILED };
+  // "unchecked" (or a state this screen does not know): only this window's own read can open it.
+  if (!check) return { state: "checking", text: NOTE_TEXT.NOTE_CHECKING_LINE };
+  if (check.state === "ok" || check.state === "here") return { state: check.state, text: "" };
+  return { state: "off", text: String(check.text || "") || NOTE_TEXT.NOTE_CHECK_FAILED };
+}
+// One read of the server for the opened note. The detail is read again after it, so the window shows the
+// same answer the bridge keeps. A read that threw, or an answer of another shape, is a failed check.
+function startNoteGateCheck(detail) {
+  if (!detail || detail.gateCheck?.state === "checking") return;
+  const failed = { state: "off", code: "NOTE_CHECK_FAILED", text: NOTE_TEXT.NOTE_CHECK_FAILED };
+  detail.gateCheck = { state: "checking" };
+  const epoch = accountUiEpoch;
+  call("capture_note_check", detail.sourceHash).then((answer) => {
+    if (S.capDetail !== detail || epoch !== accountUiEpoch) return undefined;
+    const known = answer && ["here", "ok", "off"].includes(answer.state);
+    detail.gateCheck = known ? { state: answer.state, code: String(answer.code || ""), text: String(answer.text || "") } : failed;
+    return loadCaptureDetail();
+  }).catch(() => {
+    if (S.capDetail !== detail) return;
+    detail.gateCheck = failed;
+    if (S.mode === "message") render();
+  });
+}
+function noteSyncAfterRead(detail) {
+  const synced = detail.data?.synced;
+  if (!synced) return;
+  if (synced.gate?.state === "unchecked" && !detail.gateCheck) startNoteGateCheck(detail);
+  const key = synced.updated_at ? `${detail.sourceHash}|${synced.updated_at}` : "";
+  if (key && !noteUpdatedSeen.has(key)) { noteUpdatedSeen.add(key); detail.updatedKey = key; }
+}
+// Under the title. Grey: nothing for the teacher to do. On the grey window a small white card (NOTICE-GROUND-01).
+function noteSyncLinesHtml(d) {
+  const synced = d.synced || {};
+  const line = (text) => `<div class="banner muted cap-lead" role="status"><span>${esc(text)}</span></div>`;
+  const key = synced.updated_at ? `${d.source_hash || ""}|${synced.updated_at}` : "";
+  return (synced.adopted && !synced.here ? line(NOTE_TEXT.NOTE_SYNCED_LINE) : "")
+    + (key && S.capDetail?.updatedKey === key ? line(NOTE_TEXT.NOTE_UPDATED_FROM_OTHER) : "");
+}
+// 요약정리 card, under its heading: grey while the files come down, orange when the fetch stopped
+// (the teacher presses [다시 분석] again). The sentence is the bridge's.
+function noteFilesNoteHtml(d) {
+  const f = d.synced?.files || {};
+  if (f.state === "running") {
+    const text = String(f.text || "") || NOTE_TEXT.NOTE_FILES_FETCHING
+      .replace("{done}", String(Math.min(Number(f.done || 0) + 1, Number(f.total || 0)))).replace("{total}", String(Number(f.total || 0)));
+    return `<p class="cap-head-note" role="status">${esc(text)}</p>`;
+  }
+  return f.state === "stopped" && f.text ? `<p class="cap-head-note warn" role="status">${esc(f.text)}</p>` : "";
+}
+function noteFileWhyHtml(d, name) {
+  const files = d.synced?.files?.files;
+  const row = files && typeof files === "object" && typeof name === "string" && Object.prototype.hasOwnProperty.call(files, name) ? files[name] : null;
+  return row && row.text ? `<span class="cap-why">${esc(row.text)}</span>` : "";
+}
+// 등록내역 card, under its heading: why [AI로 처음부터 다시 등록] is off here, and that the rows are what the
+// other computer recorded. ↻ starts one real read of the server (C3); it never turns a row green by itself.
+function noteRegisterNotesHtml(d, items) {
+  const gate = noteGate(d);
+  const checking = gate.state === "checking";
+  const recorded = items.some((item) => item && item.elsewhere);
+  if (!recorded && !["checking", "off"].includes(gate.state)) return "";
+  const label = checking ? "확인 중…" : "다시 확인";
+  const again = `<button type="button" class="win-refresh${checking ? " checking" : ""}" data-action="cap-note-check" title="${label}" aria-label="${label}" aria-busy="${checking}"${checking ? " disabled" : ""}>${icon("refresh", "small")}</button>`;
+  const why = checking || gate.state === "off" ? `<p class="cap-head-note" role="status">${esc(gate.text)}</p>` : "";
+  const noted = recorded ? `<p class="cap-head-note">${esc(NOTE_TEXT.NOTE_REGISTER_STATE_UNVERIFIED)}</p>` : "";
+  return `<div class="cap-head-notes cap-note-sync"><div class="tx">${noted}${why}</div>${again}</div>`;
+}
+bindActions({
+  "cap-note-check": () => {
+    const detail = S.capDetail;
+    if (!detail || detail.phase !== "ready" || S.mode !== "message") return;
+    startNoteGateCheck(detail);
+    render();
+  },
+});
+const SYNC_POLL_MS = 700;
+// The bridge gives the read of an unfinished folder 25 s (UNFINISHED_READ_SECONDS); the start screen
+// waits a little longer and then opens the wizard, whose line keeps following the read.
+const SYNC_WAIT_MAX_MS = 40000;
+const SYNC_WATCH_MAX_MS = 180000;
+let syncLastState = null;     // the last account_settings.state seen for this account (null: none yet)
+let syncWait = null;          // {epoch, promise}: the start screen is waiting for the read
+let syncWatch = null;         // {epoch}: a background follow of a read that is still running
+let syncWatchGaveUp = false;  // the follow ended while the bridge still said "checking"
+let syncFinishedWizard = false;  // the wizard was opened from a finished Home (학년도 다시 설정하기)
+const syncPause = ms => new Promise(resolve => setTimeout(resolve, ms));
+function syncWaitNeeded(info) {
+  return info?.mode === "wizard" && info.account_settings?.state === "checking";
+}
+// One shared wait per account epoch. True when the read left "checking" inside the time limit.
+function waitForAccountSettings() {
+  const epoch = accountUiEpoch;
+  if (syncWait?.epoch === epoch) return syncWait.promise;
+  const promise = (async () => {
+    const started = Date.now();
+    while (Date.now() - started < SYNC_WAIT_MAX_MS) {
+      await syncPause(SYNC_POLL_MS);
+      if (epoch !== accountUiEpoch) return false;
+      let view = null;
+      try { view = await call("account_settings_status"); } catch (error) { return false; }
+      if (view?.state !== "checking") return true;
+    }
+    return false;
+  })().finally(() => { if (syncWait?.promise === promise) syncWait = null; });
+  syncWait = { epoch, promise };
+  return promise;
+}
+// A wizard answer whose read is running is not drawn: the grey start screen stays, and the answer
+// is asked again when the read has ended (Home after a restore). Any other answer returns as it is.
+async function appInfoAfterSettingsCheck(info, current = () => true) {
+  if (!syncWaitNeeded(info)) return info;
+  if (S.mode !== "loading") { S.mode = "loading"; render(); }
+  await waitForAccountSettings();
+  if (!current()) return info;
+  return await call("get_app_info");
+}
+// Every answer that carries the status passes here: get_app_info (fromAppInfo, the caller draws)
+// and account_settings_status / account_settings_retry.
+function noteAccountSettings(view, fromAppInfo = false) {
+  if (!view || typeof view !== "object") return;
+  const before = syncLastState;
+  syncLastState = view.state;
+  if (S.info && !fromAppInfo) S.info.account_settings = view;
+  if (view.state !== "checking") syncWatchGaveUp = false;
+  const notice = view.notice && ["restored", "adopted"].includes(view.notice.kind) ? view.notice.kind : "";
+  const newNotice = Boolean(notice && S.syncNotice?.kind !== notice);
+  if (newNotice) S.syncNotice = { kind: notice, seenSent: false, hidden: false };
+  // An adoption that ended after this screen read its values: Home and an open card read again.
+  if (view.state === "adopted" && before !== null && before !== "adopted") {
+    rereadAfterSettingsAdopt().catch(reportBackgroundFailure);
+    return;
+  }
+  if (fromAppInfo) return;
+  // The restore ended behind an open wizard (after the time limit or after 다시 확인): Home opens
+  // through the same door as every other reread of the saved screen.
+  if (view.state === "restored" && S.mode === "wizard" && !syncWait) {
+    accountProfileNeedsReload = true;
+    reloadAccountProfile().catch(reportBackgroundFailure);
+    return;
+  }
+  if (before !== view.state || newNotice) paintAccountSettings();
+}
+// Follows a read that is still running, off the screen's own work. One per account epoch.
+function watchAccountSettings() {
+  const epoch = accountUiEpoch;
+  if (syncWatch?.epoch === epoch) return;
+  const watch = syncWatch = { epoch };
+  const mine = () => syncWatch === watch && epoch === accountUiEpoch;
+  (async () => {
+    const started = Date.now();
+    let checking = false;
+    while (Date.now() - started < SYNC_WATCH_MAX_MS) {
+      let view = null;
+      try { view = await call("account_settings_status"); } catch (error) { checking = false; break; }
+      if (!mine()) return;
+      noteAccountSettings(view);
+      checking = view?.state === "checking";
+      if (!checking) break;
+      await syncPause(SYNC_POLL_MS);
+      if (!mine()) return;
+    }
+    if (checking && mine()) { syncWatchGaveUp = true; paintAccountSettings(); }
+  })().catch(reportBackgroundFailure).finally(() => { if (syncWatch === watch) syncWatch = null; });
+}
+function forgetAccountSettingsScreen() {
+  syncLastState = null; syncWatch = null; syncWatchGaveUp = false; syncFinishedWizard = false;
+  S.syncNotice = null;
+}
+// Wizard step 3. Grey while the read runs or when its result is unknown, orange when the saved
+// settings could not be applied here. The container is always there so a late answer changes
+// only this line, never a field the teacher is typing in (LOCK-02).
+function syncWizardLineHtml() {
+  if (S.mode !== "wizard" || S.step !== 3) return "";
+  const view = S.info?.account_settings;
+  const again = `<button type="button" class="text-link" data-action="sync-read-again" data-preserve-issue="true">${esc(SYNC_TEXT.SYNC_READ_AGAIN)}</button>`;
+  let line = "";
+  if (!view || syncFinishedWizard) line = "";
+  else if (view.state === "checking" && !syncWatchGaveUp) {
+    line = `<div class="banner muted sync-line" role="status"><span>${esc(SYNC_TEXT.SYNC_READING_LINE)}</span></div>`;
+  } else if (view.restore_failed || view.state === "failed") {
+    line = `<div class="banner warn sync-line" role="status"><span>${esc(SYNC_TEXT.SYNC_RESTORE_FAILED)}</span>${again}</div>`;
+  } else if (view.state === "unknown" || view.state === "checking") {
+    line = `<div class="banner muted sync-line" role="status"><span>${esc(SYNC_TEXT.SYNC_READ_UNKNOWN)}</span>${again}</div>`;
+  }
+  return `<div id="sync-line">${line}</div>`;
+}
+// Home, once: grey, like the other notices on the grey window (NOTICE-GROUND-01).
+function syncNoticeHtml() {
+  const notice = S.syncNotice;
+  if (!notice || notice.hidden) return "";
+  const text = notice.kind === "restored" ? SYNC_TEXT.SYNC_RESTORED_NOTICE : SYNC_TEXT.SYNC_ADOPTED_NOTICE;
+  return `<div class="banner muted sync-notice" role="status"><span>${esc(text)}</span>
+    <button type="button" class="x" data-action="sync-notice-dismiss" title="닫기" aria-label="닫기">✕</button></div>`;
+}
+// Called when Home itself is drawn with the notice: the bridge forgets it, so the next start does
+// not show it again. It stays on this Home until ✕ or until the program closes.
+function markSyncNoticeSeen() {
+  const notice = S.syncNotice;
+  if (!notice || notice.hidden || notice.seenSent) return;
+  notice.seenSent = true;
+  call("account_settings_notice_seen").catch(reportBackgroundFailure);
+}
+function paintAccountSettings() {
+  if (S.mode === "wizard") {
+    const slot = document.getElementById("sync-line");
+    if (slot) replaceIfChanged(slot, syncWizardLineHtml());
+  } else if (S.mode === "home") render();
+  // Behind an open window nothing is redrawn: Home shows the notice when the window closes.
+}
+// After an adoption the files of this folder hold the account's values. Home reads its name and
+// its checks again; an open card reads its fields again when nothing typed is waiting in it.
+const SYNC_REREAD_CARDS = ["identity", "timetable", "connect", "settings"];
+async function rereadAfterSettingsAdopt() {
+  await Promise.resolve();  // the caller adopts and draws first
+  const epoch = accountUiEpoch;
+  S.profileCache = null;
+  invalidateCardChecks(...CARDS.map(card => card.key));
+  if (S.mode === "edit" && SYNC_REREAD_CARDS.includes(S.edit)) await rereadOpenCardAfterAdopt(epoch, S.edit, 0);
+  if (epoch !== accountUiEpoch) return;
+  if (S.mode === "home") render();
+  else refreshChecks().catch(reportBackgroundFailure);
+}
+async function rereadOpenCardAfterAdopt(epoch, key, tries) {
+  const sameCard = () => epoch === accountUiEpoch && S.mode === "edit" && S.edit === key;
+  if (!sameCard()) return;
+  // What the teacher is typing or saving wins: it is a later save than the adopted one. The card
+  // is asked a few more times; a card that stays busy shows the saved values at its next opening.
+  if (editDirtyFields.size || editAutoSavePromise || settingsAutoSavePromise || S.rosterEditor?.dirty
+      || S.rosterEditor?.busy || S.hk?.recording || S.login) {
+    if (tries < 5) setTimeout(() => { rereadOpenCardAfterAdopt(epoch, key, tries + 1).catch(reportBackgroundFailure); }, 2000);
+    return;
+  }
+  const tab = S.connectTab;
+  const request = beginIssueRequest(true);
+  if (!(await loadForEdit(key, request)) || !sameCard()) return;
+  S.connectTab = tab;  // the teacher's tab stays
+  render();
+}
+bindActions({
+  // 다시 확인: one press starts one real read (C3). The link leaves the line before the request is
+  // sent, so a second press cannot start a second read; a request that fails puts it back (LOCK-08).
+  "sync-read-again": async () => {
+    const view = S.info?.account_settings;
+    if (!view || view.state === "checking" && !syncWatchGaveUp) return;
+    const epoch = accountUiEpoch;
+    syncWatchGaveUp = false;
+    noteAccountSettings({ ...view, state: "checking" });
+    let answer = null;
+    try { answer = await call("account_settings_retry"); }
+    catch (error) {
+      if (epoch === accountUiEpoch) { noteAccountSettings(view); if (view.state === "checking") { syncWatchGaveUp = true; paintAccountSettings(); } }
+      if (error instanceof StaleAccountResponse) return;
+      throw error;
+    }
+    if (epoch !== accountUiEpoch) return;
+    noteAccountSettings(answer);
+    watchAccountSettings();
+  },
+  "sync-notice-dismiss": () => { if (S.syncNotice) S.syncNotice.hidden = true; render(); },
+});
+
 /* ---------- 부팅 ---------- */
 // 프로그램을 켤 때 한 번만 묻는다. 쓰는 중에는 창을 띄우지 않는다 — 일이 끊긴다.
 // 마법사를 도는 중에는 아예 확인하러 나가지도 않는다 — 그 사이 "다음"을 누르기 전
@@ -8292,6 +8676,9 @@ async function boot() {
       if (localInfo.mode === "wizard" && localInfo.step === 2) {
         S.mode = "loading";
         bootGoogleRecheckWaiting = true;
+      } else if (syncWaitNeeded(localInfo)) {
+        // ACCT-SYNC-01: the account's saved settings are being read; the wizard is not drawn yet.
+        S.mode = "loading";
       }
       render();
       startupScreen = screenKey();
@@ -8325,6 +8712,10 @@ async function boot() {
     }
     bootGoogleRecheckWaiting = false;
     if (bootEpoch !== accountUiEpoch && S.mode === "loading") verifiedInfo = await call("get_app_info");
+    // ACCT-SYNC-01: nothing is drawn yet and the read of the account's saved settings is running.
+    // The grey start screen stays until it ends (at most SYNC_WAIT_MAX_MS), then the answer is
+    // asked again: Home after a restore, the wizard with its line otherwise.
+    if (S.mode === "loading") verifiedInfo = await appInfoAfterSettingsCheck(verifiedInfo);
     if (startupScreen === null || screenKey() === startupScreen || S.mode === "loading") adoptAppInfo(verifiedInfo);
     if (verifiedInfo.signed_out && S.mode === "home" && !isGoogleReady(S.google)) {
       setBanner("warn", verifiedInfo.signed_out_reason === "logout" ? SIGNED_OUT_HOME_TEXT : SIGNIN_AGAIN_HOME_TEXT, "google-login");
@@ -8353,6 +8744,11 @@ function adoptAppInfo(info) {
   // Another account's or another start's model lists and key checks are read again.
   S.aiInfo = null; S.aiKeyStatus = {}; S.aiKeyTouched = {}; S.aiCliChecked = {}; S.aiCliCheckFailed = {};
   S.aiCliJob = {}; aiCliStopPolls();
+  // ACCT-SYNC-01: the status that came with this answer; a read still running is followed.
+  if (info.mode === "home") syncFinishedWizard = false;
+  noteAccountSettings(info.account_settings, true);
+  if (info.account_settings?.state === "checking") watchAccountSettings();
+  fillAdoptedIdentityStep().catch(reportBackgroundFailure);
 }
 if (window.pywebview && window.pywebview.api) boot();
 else window.addEventListener("pywebviewready", boot);

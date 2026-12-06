@@ -55,7 +55,11 @@ def append_capture(state_dir: Path, entry: dict) -> Path:
     return path
 
 
-def _capture_rows(state_dir: Path):
+SYNCED_FIELD = "synced"   # the mark of a row brought from the note's record in Google Drive (note_restore)
+
+
+def _raw_capture_rows(state_dir: Path):
+    """The rows as the file holds them, in file order."""
     try:
         handle = captures_path(state_dir).open("r", encoding="utf-8", errors="replace")
     except OSError:
@@ -68,6 +72,41 @@ def _capture_rows(state_dir: Path):
                 continue  # 깨진 줄은 그 줄만 건너뛴다
             if isinstance(parsed, dict):
                 yield parsed
+
+
+def _capture_rows(state_dir: Path):
+    """The rows every reader works from. A file without a row brought from another PC is read exactly as it
+    is written (file order, one row at a time). A file that holds such a row (its `synced` mark, see the rule at
+    the top of note_restore.py) is read in the order of the rows' own `when`: the file is append-only, so a note
+    another PC handled last week is appended today, and its place is the one its time gives it. The sort is
+    stable (equal times keep the file order) and a row without a time stays behind the row before it."""
+    rows = list(_raw_capture_rows(state_dir))
+    if not any(SYNCED_FIELD in row for row in rows):
+        return iter(rows)
+    keyed, last = [], ""
+    for row in rows:
+        when = row.get("when")
+        last = when if isinstance(when, str) and when else last
+        keyed.append((last, row))
+    keyed.sort(key=lambda pair: pair[0])
+    return iter([row for _key, row in keyed])
+
+
+def rows_by_note(state_dir: Path) -> dict[str, list[dict]]:
+    """Every saved row by its note (source hash), each list in file order. Rows without a hash are left out.
+    One read of the file; nothing is folded or reworded (the note's record in Drive carries the rows as saved)."""
+    found: dict[str, list[dict]] = {}
+    for row in _raw_capture_rows(state_dir):
+        source_hash = str(row.get("source_hash") or "")
+        if source_hash:
+            found.setdefault(source_hash, []).append(row)
+    return found
+
+
+def note_rows(state_dir: Path, source_hash: str) -> list[dict]:
+    """The saved rows of one note, in file order."""
+    source_hash = str(source_hash or "")
+    return [row for row in _raw_capture_rows(state_dir) if source_hash and row.get("source_hash") == source_hash]
 
 
 def _display_capture(row: dict) -> dict:

@@ -4385,13 +4385,13 @@
             <${Btn} ctx=${ctx} cls="att-btn" why=${G.both} onClick=${() => ctx.openDialog({ kind: 'notice-send', what: 'both' })}>개인톡+학급 단체톡 한 번에 모두 보내기</${Btn}></div>
           <${ChatHealth} ctx=${ctx} />
           <div class="att-nt-split">
-            <${NoticeCard} ctx=${ctx} kind="personal" title="개인톡" send="개인톡만 보내기" rows=${B.personal} why=${G.why.personal} line=${G.line.personal} empty=${G.empty.personal} pageOf=${pageOf} />
-            <${NoticeCard} ctx=${ctx} kind="class" title="학급 단체톡" send="학급 단체톡만 보내기" rows=${B.cls} why=${G.why.cls} line=${G.line.cls} empty=${G.empty.cls} pageOf=${pageOf} />
+            <${NoticeCard} ctx=${ctx} kind="personal" title="개인톡" send="개인톡만 보내기" rows=${B.personal} why=${G.why.personal} line=${G.line.personal} again=${G.again.personal} empty=${G.empty.personal} pageOf=${pageOf} />
+            <${NoticeCard} ctx=${ctx} kind="class" title="학급 단체톡" send="학급 단체톡만 보내기" rows=${B.cls} why=${G.why.cls} line=${G.line.cls} again=${G.again.cls} empty=${G.empty.cls} pageOf=${pageOf} />
           </div>
         </section>
       </div>
       <div class="att-nt-group">
-        <${NoticeCard} ctx=${ctx} kind="parents" title="학부모에게" send="학부모에게 모두 보내기" summary=${parentSummary} rows=${B.parents} why=${G.why.parents} line=${G.line.parents} empty=${G.empty.parents} pageOf=${pageOf}
+        <${NoticeCard} ctx=${ctx} kind="parents" title="학부모에게" send="학부모에게 모두 보내기" summary=${parentSummary} rows=${B.parents} why=${G.why.parents} line=${G.line.parents} again=${G.again.parents} empty=${G.empty.parents} pageOf=${pageOf}
           warn=${daily && daily.homeroom && daily.switches['학부모'] && B.people.none ? '학부모 이메일이 없는 학생 ' + B.people.none + '명은 받지 못해요.' : ''} />
       </div>
       <${SendLogCard} ctx=${ctx} />
@@ -4411,8 +4411,8 @@
   function ncRowMeta(row) {
     if (row.sending) return '보내는 중';
     const lost = row.lost ? '명단에 없는 이름 ' + row.lost + '개' : '', labels = list => list.map(s => s.label).join(', ');
-    if (row.kind === 'personal') return [labels(row.students), row.noMail.length ? '이메일 없는 학생 ' + labels(row.noMail) : '', row.unsure.length ? '결과 확인 못 함 ' + labels(row.unsure) : '', lost].filter(Boolean).join(' · ');
-    return row.unknown ? '결과 확인 못 함' : row.resume ? '아직 받지 못한 학부모 ' + row.left + '명' : '';
+    if (row.kind === 'personal') return [labels(row.unread ? row.held : row.students), row.noMail.length ? '이메일 없는 학생 ' + labels(row.noMail) : '', row.unsure.length ? '결과 확인 못 함 ' + labels(row.unsure) : '', lost].filter(Boolean).join(' · ');
+    return row.unknown ? '결과 확인 못 함' : row.unread ? '' : row.resume ? '아직 받지 못한 학부모 ' + row.left + '명' : '';
   }
   // The row's one line (ROW-ONE-LINE-01, owner 2026-11-30): a 개인톡 row names its first student and counts the rest
   // (「3번 ○○○ 외 2명」), so the row never grows. Every label is in 보기, in the confirmation and in the row's tooltip.
@@ -4422,7 +4422,7 @@
     // [never cut, may be cut with an ellipsis]
     // 「명단에 없는 이름 n개」 is not on the row: the row says who gets it, and 보기, the confirmation and the tooltip
     // say the names that matched no student (owner 2026-11-30: a warning cut to nothing is worse than none here).
-    return [one(row.students), [row.noMail.length ? '이메일 없는 학생 ' + row.noMail.length + '명' : '', row.unsure.length ? '결과 확인 못 함 ' + row.unsure.length + '명' : '']
+    return [one(row.unread ? row.held : row.students), [row.noMail.length ? '이메일 없는 학생 ' + row.noMail.length + '명' : '', row.unsure.length ? '결과 확인 못 함 ' + row.unsure.length + '명' : '']
       .filter(Boolean).join(' · ')];
   }
   // One card of the tab: its rows and exactly two buttons, [삭제] and the card's own send. Both are always there; a
@@ -4444,13 +4444,17 @@
     const pickable = rows.filter(ncPickable).length, box = useRef(null);
     useEffect(() => { if (box.current) box.current.indeterminate = pick.some; }, [pick.some]);
     const allBox = html`<input type="checkbox" ref=${box} class="att-nt-all" checked=${pick.all} disabled=${pickable ? null : true} aria-label=${p.title + ' 모두 고르기'} onChange=${() => pick.setAll(!pick.all)} />`;
-    const list = html`<div class=${'att-nt-rows' + (wide ? '' : ' att-mcol-b')}>${rows.length ? rows.map(row => { const [lead, rest] = ncRowShort(row); return html`<div class=${'att-nt-row' + (row.unknown ? ' att-nt-dim' : '')} key=${row.id}>
+    const list = html`<div class=${'att-nt-rows' + (wide ? '' : ' att-mcol-b')}>${rows.length ? rows.map(row => { const [lead, rest] = ncRowShort(row); return html`<div class=${'att-nt-row' + (row.unknown || row.unread ? ' att-nt-dim' : '')} key=${row.id} title=${row.unknown && row.elsewhere ? NC_UNKNOWN_ELSEWHERE : row.unread ? NC_STATE_UNREAD : null}>
           <input type="checkbox" checked=${pick.has(row.id)} disabled=${ncPickable(row) ? null : true} aria-label=${row.title + ' 고르기'} onChange=${() => pick.toggle(row.id)} />
           <button type="button" class="att-nt-open" disabled=${row.empty ? true : null} aria-label=${row.title + ' 보낼 내용 보기'} onClick=${() => ctx.openDialog({ kind: 'notice-view', row })}>
             <span class="att-nt-t" title=${row.title}>${row.title}</span>${lead ? html`<span class="att-nt-ml" title=${ncRowMeta(row) || null}>${lead}</span>` : null}<span class="att-nt-m" title=${ncRowMeta(row) || null}>${lead && rest ? '· ' + rest : rest}</span>
             <span class="att-nt-v">${row.empty ? '' : '보기'}</span></button></div>`; })
         : html`<p class="att-mempty">${p.empty}</p>`}</div>`;
-    const line = html`<div class="att-nt-x">${p.line || ''}</div>`;
+    // A line about what the server holds (not read, or unknown from another PC) ends with the window's own 새로 읽기:
+    // the state is read again only when the teacher asks (no timer).
+    const line = p.again && p.line ? html`<div class="att-nt-x att-nt-xr"><span class="att-nt-xt" title=${p.line}>${p.line}</span>
+        <${Btn} ctx=${ctx} cls="att-link att-nt-re" why=${ctx.S.reading ? { text: T.REFRESHING, tone: 'muted' } : null} onClick=${ctx.manualRefresh}>↻ 새로 읽기</${Btn}></div>`
+      : html`<div class="att-nt-x">${p.line || ''}</div>`;
     if (wide) return html`<section class="att-card att-nt-parent">
       <div class="att-mhero-r"><div class="att-mhero-t">${allBox}<h3>${p.title}</h3><span>${p.summary}</span></div><span class="att-nt-pa">${acts}</span></div>
       ${line}${list}${p.warn ? html`<div class="att-notice att-warn att-nt-warn">${p.warn}</div>` : null}</section>`;
@@ -4630,7 +4634,8 @@
     const whole = typeof x.text === 'string' && x.text.length > 0, text = logText(x), pic = logPic(x), name = logName(g);
     const failed = rows.map(r => ({ r, err: sendErrorText(r.error, logGuardian(r)) })).filter(e => e.err);
     // saved: undefined while it is read, null when this PC has none, else the pictures. card: the same for the redraw.
-    const [saved, setSaved] = useState(undefined), [card, setCard] = useState(undefined), [big, setBig] = useState(-1);
+    // far: this PC has no picture of the send and its records show the send was not made here (another computer).
+    const [saved, setSaved] = useState(undefined), [card, setCard] = useState(undefined), [big, setBig] = useState(-1), [far, setFar] = useState(false);
     useEffect(() => {
       let ended = false;
       if (!pic) { setSaved(null); setCard(null); return undefined; }
@@ -4641,6 +4646,7 @@
         if (ended) return;
         // REMIND-LOG-ROW-01 (owner 2026-12-04): the first picture is shown large as the view opens, so it can be read at once.
         if (images.length) { setSaved({ images }); setCard(null); setBig(0); return; }
+        if (out && out.origin === 'elsewhere' && rows.some(r => logTone(r) === 'ok')) setFar(true);
         setSaved(null);
         const made = await ncLogCard(ctx, x, pic[2]).catch(error => { console.error(error); return null; });
         if (!ended) setCard(made);
@@ -4659,9 +4665,9 @@
       ${pic && saved ? html`<div class="att-slog-thumbs">${saved.images.map((b64, n) => html`<button type="button" key=${n} class=${'att-slog-thumb' + (big === n ? ' att-slog-big' : '')} aria-pressed=${big === n ? 'true' : 'false'}
           aria-label=${'보낸 그림 ' + (n + 1) + '/' + saved.images.length + (big === n ? ' 작게 보기' : ' 크게 보기')} onClick=${() => setBig(big === n ? -1 : n)}><img alt="" src=${'data:image/png;base64,' + b64} /></button>`)}</div>
         <p class="att-faint att-nc-warn">보낸 그림은 이 PC에만 저장돼요.</p>` : null}
-      ${pic && saved === null && card ? html`<p class="att-faint att-nc-warn att-lv-again">이 PC에 저장된 그림이 없어요. 이 PC에 남은 쪽지로 지금 다시 그린 그림이에요. 보낸 뒤 내용 요약정리를 다시 만들었다면 보낸 그림과 다를 수 있어요.</p>
+      ${pic && saved === null && card ? html`<p class="att-faint att-nc-warn att-lv-again">${(far ? NC_SENT_ELSEWHERE : '이 PC에 저장된 그림이 없어요.') + ' 이 PC에 남은 쪽지로 지금 다시 그린 그림이에요. 보낸 뒤 내용 요약정리를 다시 만들었다면 보낸 그림과 다를 수 있어요.'}</p>
         <${NcPagesView} card=${card} />` : null}
-      ${pic && saved === null && card === null ? html`<p class="att-faint att-nc-warn att-lv-again">${'이미지 ' + pic[1] + '장 · 이 PC에 저장된 그림이 없어요.'}</p>` : null}
+      ${pic && saved === null && card === null ? html`<p class="att-faint att-nc-warn att-lv-again">${'이미지 ' + pic[1] + '장 · ' + (far ? NC_SENT_ELSEWHERE : '이 PC에 저장된 그림이 없어요.')}</p>` : null}
       ${pic && (saved === undefined || (saved === null && card === undefined)) ? html`<p class="att-faint att-nc-warn att-lv-again">그림을 확인하는 중이에요.</p>` : null}
       ${many ? html`<div class="att-nc-colh att-nv-h"><b>${'받는 사람 ' + rows.length + '명'}</b></div>
         ${own ? html`<ul class="att-slog-people att-slog-own">${rows.map((r, i) => html`<li key=${r.effectId || r.id || i}><div class="att-slog-pl"><span>${spaceLabel(r.targetLabel) || '—'}</span>${again(r)}<${Chip} tone=${logTone(r)}>${logWord(r)}</${Chip}></div>
@@ -4747,6 +4753,28 @@
   // CHAT-IMAGE-01 review (2026-11-26): the server already has one of these notes going to this reader under another
   // request (another PC, or an earlier press). Nothing went; the note is recorded here as sent and is never sent again.
   const NC_ALREADY = '이 안내는 이미 보냈어요 (다른 컴퓨터 포함).';
+  /* Notices from any PC (owner 2026-12-06, D6: 「어느 PC에서나 보내기」). The server refuses a second send of a note to
+     a reader whatever PC asks; what was missing is that another PC could not see that before pressing, and [삭제] stayed
+     on one PC. When the server lists NC_NOTE_FLAG, the tab reads NC_NOTE_ROUTE for the notes it lists (once when it
+     opens, on ↻, after a send and when a send confirmation opens; never on a timer) and merges the answer with this
+     PC's own record, the stricter of the two winning:
+       this PC's entry has a result (sending, unknown, sent, skip)  -> as this PC says, whatever the server says
+       this PC's entry is open, the server says sent or partly      -> sent: this PC's record takes it over (noticeFinish
+                                                                       "server"), the row leaves the list as on the PC
+                                                                       that sent it; 학부모 go on under that send's id
+       open here, unknown on the server                             -> unknown, never sent from here; NC_UNKNOWN_ELSEWHERE
+       open here, [삭제] on the server                               -> taken off this PC's list too (noticeSkip)
+       open here, the read failed or its answer cannot be read      -> "unread": listed, not sendable; NC_STATE_UNREAD
+       open here, the server has nothing, not-sent or rejected      -> open
+     A [삭제] of this PC the server does not have yet is sent again under the same request id (NC_SKIP_ROUTE).
+     Without the flag nothing is read and everything is as before. */
+  const NC_NOTE_ROUTE = '/v1/data/chat/notice-note-status', NC_SKIP_ROUTE = '/v1/data/chat/notice-skip', NC_NOTE_FLAG = 'chat-notice-note-status';
+  const NC_UNKNOWN_ELSEWHERE = '다른 컴퓨터에서 이 안내를 보내기 시작했는데 결과를 확인하지 못했어요. 보내기 전에 먼저 확인해 주세요.';
+  const NC_STATE_UNREAD = '이 안내를 이미 보냈는지 읽지 못했어요. 읽은 뒤에 보낼 수 있어요.';
+  // The result line of a press the server answered with already-sent, when the send that holds the note is one this
+  // PC's records show it did not make. When that is not known, NC_ALREADY stays (one of the two, never both).
+  const NC_ALREADY_ELSEWHERE = '이 안내는 다른 컴퓨터에서 이미 보냈어요. 이 컴퓨터에서는 아무것도 보내지 않았어요.';
+  const NC_SENT_ELSEWHERE = '다른 컴퓨터에서 보냈어요. 그림은 그 컴퓨터에만 저장돼 있어요.';
   const NC_CHANGED = '보낼 안내가 그사이 바뀌었어요. 아무것도 보내지 않았어요. 창을 닫고 다시 열어 주세요.';
   // One sentence a card: shown only where that card has nothing to send.
   const NC_EMPTY = { personal: '오늘 보낼 개인톡이 없어요.', class: '오늘 보낼 학급 단체톡이 없어요.', parents: '오늘 학부모에게 보낼 안내가 없어요.', both: '오늘 보낼 개인톡·학급 단체톡이 없어요.' };
@@ -5234,16 +5262,18 @@
       per.forEach(v => { const sig = v.at.join('.'); if (!groups.has(sig)) groups.set(sig, { at: v.at, all: [] }); groups.get(sig).all.push(v.s); });
       const made = [];
       groups.forEach((g, sig) => {
-        const state = s => (note.personal.by.get(s.id) || NC_OPEN).state, by = st => g.all.filter(s => state(s) === st).sort((a, b) => a.n - b.n);
-        const open = by('open'), unsure = by('unknown'), sending = by('sending').length > 0;
-        if (!open.length && !unsure.length && !sending) return;
-        made.push({ id: 'p:' + note.key + ':' + sig, kind: 'personal', note, title: note.title, sig, parts: [{ note, items: g.at.map(i => note.items[i]) }], open, unsure, sending,
-          unknown: !open.length && !sending && unsure.length > 0, students: open.filter(s => s.hasEmail), noMail: open.filter(s => !s.hasEmail),
+        // A student this PC holds as open is "unread" while the server's state of the note is not read (ncOverlay).
+        const state = s => { const st = (note.personal.by.get(s.id) || NC_OPEN).state; return st === 'open' && note.unread ? 'unread' : st; }, by = st => g.all.filter(s => state(s) === st).sort((a, b) => a.n - b.n);
+        const open = by('open'), unsure = by('unknown'), held = by('unread'), sending = by('sending').length > 0;
+        if (!open.length && !unsure.length && !held.length && !sending) return;
+        made.push({ id: 'p:' + note.key + ':' + sig, kind: 'personal', note, title: note.title, sig, parts: [{ note, items: g.at.map(i => note.items[i]) }], open, unsure, held, sending,
+          unknown: !open.length && !sending && unsure.length > 0, unread: !open.length && !sending && !unsure.length && held.length > 0,
+          elsewhere: unsure.some(s => (note.personal.by.get(s.id) || NC_OPEN).elsewhere === true), students: open.filter(s => s.hasEmail), noMail: open.filter(s => !s.hasEmail),
           lost: new Set(g.at.flatMap(i => [...note.items[i].nm.odd])).size });
       });
-      made.sort((a, b) => (([...a.open, ...a.unsure][0] || {}).n || 0) - (([...b.open, ...b.unsure][0] || {}).n || 0));
+      made.sort((a, b) => (([...a.open, ...a.unsure, ...a.held][0] || {}).n || 0) - (([...b.open, ...b.unsure, ...b.held][0] || {}).n || 0));
       // Names that mean nobody in this class and nobody else to send to (a school-wide note): one grey row that says so.
-      if (!per.size && lost.size) made.push({ id: 'p:' + note.key + ':-', kind: 'personal', note, title: note.title, sig: '', parts: [], open: [], unsure: [], students: [], noMail: [], sending: false, lost: lost.size, empty: true });
+      if (!per.size && lost.size) made.push({ id: 'p:' + note.key + ':-', kind: 'personal', note, title: note.title, sig: '', parts: [], open: [], unsure: [], held: [], students: [], noMail: [], sending: false, lost: lost.size, empty: true });
       rows.push(...made);
     });
     return rows;
@@ -5254,8 +5284,9 @@
   function ncBoard(D, daily) {
     const people = ncGuardians(D);
     if (!daily) return { cls: [], personal: [], parents: [], people, resume: false };
-    const rowsOf = (kind, who) => (daily.switches[who] ? daily.notes.filter(n => ['open', 'sending', 'unknown'].indexOf(n[NC_SIDE[who]].state) >= 0 && ncFor(n, who))
-      .map(n => ({ id: kind[0] + ':' + n.key, kind, note: n, title: n.title, parts: [{ note: n, items: ncOwn(n, who) }], sending: n[NC_SIDE[who]].state === 'sending', unknown: n[NC_SIDE[who]].state === 'unknown' })) : []);
+    const rowsOf = (kind, who) => (daily.switches[who] ? daily.notes.filter(n => ['open', 'sending', 'unknown', 'unread'].indexOf(n[NC_SIDE[who]].state) >= 0 && ncFor(n, who))
+      .map(n => ({ id: kind[0] + ':' + n.key, kind, note: n, title: n.title, parts: [{ note: n, items: ncOwn(n, who) }], sending: n[NC_SIDE[who]].state === 'sending', unknown: n[NC_SIDE[who]].state === 'unknown',
+        unread: n[NC_SIDE[who]].state === 'unread', elsewhere: n[NC_SIDE[who]].elsewhere === true })) : []);
     let parents = rowsOf('parents', '학부모'), resume = false;
     if (!parents.some(ncReady)) {
       // An earlier send goes on under its own request, with exactly its notes (a send made before 2026-11-27 may hold
@@ -5263,15 +5294,16 @@
       const sends = new Map();
       ncWith(daily, '학부모', 'sent').filter(n => ncLeft(n.parents, people.count) > 0).forEach(n => { if (!sends.has(n.parents.requestId)) sends.set(n.parents.requestId, []); sends.get(n.parents.requestId).push(n); });
       const more = [...sends.values()].map(list => ({ id: 'g:' + list[0].key, kind: 'parents', note: list[0], title: list[0].title + (list.length > 1 ? ' 외 ' + (list.length - 1) + '건' : ''),
-        parts: list.map(n => ({ note: n, items: ncOwn(n, '학부모') })), sending: false, resume: true, left: ncLeft(list[0].parents, people.count) }));
+        parts: list.map(n => ({ note: n, items: ncOwn(n, '학부모') })), sending: false, resume: true, left: ncLeft(list[0].parents, people.count),
+        unread: list.some(n => n.unread === true) }));
       resume = more.length > 0;
       parents = parents.concat(more);
     }
     return { cls: rowsOf('class', '학생'), personal: ncPersonalRows(D, daily), parents, people, resume };
   }
   // A row that can go out now, and a row [삭제] can take off the list.
-  const ncReady = row => !row.sending && !row.unknown && !row.empty && (row.kind !== 'personal' || row.students.length > 0);
-  const ncPickable = row => !row.sending && !row.unknown && !row.empty && !row.resume;
+  const ncReady = row => !row.sending && !row.unknown && !row.unread && !row.empty && (row.kind !== 'personal' || row.students.length > 0);
+  const ncPickable = row => !row.sending && !row.unknown && !row.unread && !row.empty && !row.resume;
   // The tab's count and the Home tile's "+1": the notices the teacher can send now. A 개인톡 row counts only when the
   // server can send it, a 학부모 row only when a guardian has an address, and a resume row never (nothing is asked).
   function ncOpenCount(D, daily) {
@@ -5326,7 +5358,8 @@
       if (rows.some(r => r.sending)) return no('안내를 보내는 중이에요.');
       if (rows.some(ncReady)) return null;
       // Rows that cannot go out now say why in plain words: never the "없어요" sentence of an empty card.
-      if (rows.some(r => r.unknown)) return no('보냈는지 확인하지 못한 안내가 있어요. 확인될 때까지 다시 보내지 않아요.');
+      if (rows.some(r => r.unread)) return no(NC_STATE_UNREAD);
+      if (rows.some(r => r.unknown)) return no(rows.some(r => r.unknown && r.elsewhere) ? NC_UNKNOWN_ELSEWHERE : '보냈는지 확인하지 못한 안내가 있어요. 확인될 때까지 다시 보내지 않아요.');
       if (rows.some(r => r.noMail && r.noMail.length)) return { text: '받을 학생의 이메일이 학생·학부모 명단에 없어 보낼 수 없어요.' };
       if (rows.some(r => r.empty)) return no('안내에 적힌 이름을 이 반 명단에서 찾지 못해 보낼 학생이 없어요.');
       if (daily.failed) return { text: '이 PC의 안내 기록을 읽지 못했어요.' };
@@ -5341,9 +5374,12 @@
       cls: ro || st.cls || (ncHas(D, NC_FLAG) && record ? null : no(NC_NO_SERVER)) || room || perm,
       // 학부모: the dialog also saves the pictures, so it opens whenever there is a notice.
       parents: ro || st.parents };
-    const line = k => (B[k].length && why[k] && !why[k].empty ? why[k].text : '');
+    // The line of a card whose button works for other rows still says what the server holds of a row that cannot go.
+    const held = k => (B[k].some(r => r.unread) ? NC_STATE_UNREAD : B[k].some(r => r.unknown && r.elsewhere) ? NC_UNKNOWN_ELSEWHERE : '');
+    const line = k => (B[k].length && why[k] && !why[k].empty ? why[k].text : held(k));
+    const again = k => { const text = line(k); return text === NC_STATE_UNREAD || text === NC_UNKNOWN_ELSEWHERE; };
     const empty = k => (B[k].length ? '' : (st[k] || why[k] || { text: '' }).text);
-    return { why, line: { personal: line('personal'), cls: line('cls'), parents: line('parents') }, empty: { personal: empty('personal'), cls: empty('cls'), parents: empty('parents') },
+    return { why, line: { personal: line('personal'), cls: line('cls'), parents: line('parents') }, again: { personal: again('personal'), cls: again('cls'), parents: again('parents') }, empty: { personal: empty('personal'), cls: empty('cls'), parents: empty('parents') },
       both: ro || (!why.cls || !why.personal ? null : st.cls && st.cls.empty && st.personal && st.personal.empty ? no(NC_EMPTY.both, true) : st.cls && st.cls.empty ? why.personal : why.cls) };
   }
   const ncRoomWhy = chat => (chat !== undefined && chat?.groupState !== 'ready'
@@ -5354,20 +5390,25 @@
   const ncTouch = () => ncWatch.forEach(fn => { try { fn(); } catch (error) { console.error(error); } });
   const ncStates = n => [n.students.state, n.parents.state, ...[...n.personal.by.values()].map(s => s.state)];
   const ncMoving = daily => !!daily && (daily.making > 0 || daily.busy > 0 || daily.notes.some(n => ncStates(n).indexOf('sending') >= 0));
-  const ncUnsure = daily => !!daily && daily.notes.some(n => ncStates(n).indexOf('unknown') >= 0);
+  // An unknown this PC only knows from the server's answer (elsewhere) is not asked about on a timer: ↻ reads it again.
+  const ncUnsure = daily => !!daily && daily.notes.some(n => [n.students, n.parents, ...n.personal.by.values()].some(s => s.state === 'unknown' && s.elsewhere !== true));
   // The tab reads through ncLoad too, so a send this PC only knows as unknown is settled from the server's record
   // without any dialog (a card with only such a notice has no button that opens one). While one is unknown the
   // record is read again every NC_UNSURE_MS; the server is asked about one request at most once in NC_ASK_MS.
   const NC_UNSURE_MS = 30000, NC_ASK_MS = 60000;
   function useDaily(ctx, on) {
-    const [daily, setDaily] = useState(null), [tick, setTick] = useState(0), D = ctx.D, live = on !== false && !!D, stamp = D && D.raw;
+    const [daily, setDaily] = useState(null), [tick, setTick] = useState(0), D = ctx.D, live = on !== false && !!D, stamp = D && D.raw, opened = useRef(false);
     useEffect(() => {
       if (!live) return undefined;
       let ended = false;
       const again = () => setTick(x => x + 1);
       ncWatch.add(again);
       const record = typeof ctx.opts.noticeBegin === 'function' && typeof ctx.opts.noticeFinish === 'function';
-      ncLoad(ctx, { cls: ncHas(D, NC_FLAG) && record, personal: ncHas(D, NC_PERSON_FLAG) && record, paced: true })
+      // The server's state of the notes is read when the tab opens and whenever the window's data was read again
+      // (↻, after a send); the timers below read this PC's files only.
+      const fresh = opened.current !== true;
+      opened.current = true;
+      ncLoad(ctx, { cls: ncHas(D, NC_FLAG) && record, personal: ncHas(D, NC_PERSON_FLAG) && record, note: ncHas(D, NC_NOTE_FLAG) && record, fresh, paced: true })
         .then(found => { if (!ended) setDaily(found); }).catch(error => { console.error(error); if (!ended) setDaily(ncNotes(null)); });
       return () => { ended = true; ncWatch.delete(again); };
     }, [stamp, tick, live]);
@@ -5384,7 +5425,12 @@
   const ncAsked = new Map();   // request -> when the server was last asked about it from the tab
   async function ncLoad(ctx, can) {
     const D = ctx.D, read = async () => ncNotes(typeof ctx.opts.dailyNotices === 'function' ? await ctx.opts.dailyNotices(D.today) : { notes: [] }, D);
-    const found = await read(), asks = new Map(), nowMs = Date.now();
+    let found = await read();
+    // Notices from any PC: what the server holds of these notes. Its sends and [삭제] are written into this PC's
+    // record once an answer, and the answer is laid over what this PC knows (ncOverlay) on every read of the files.
+    const srv = can.note ? await ncServer(ctx, found.notes, can.fresh === true) : null;
+    if (srv && srv.ok && !srv.applied) { srv.applied = true; if (await ncAdopt(ctx, found, srv.by)) found = await read(); }
+    const asks = new Map(), nowMs = Date.now();
     const ask = (who, id, key, undecided, student) => {
       const k = who + '|' + id;
       if (can.paced && nowMs - (ncAsked.get(k) || 0) < NC_ASK_MS && !asks.has(k)) return;
@@ -5418,8 +5464,146 @@
       else { outcome = 'sent'; counts = { recipients: list.length, sent: n('sent'), partly: n('partly'), rejected: n('rejected'), unknown: n('unknown'), notAttempted: n('not-sent'), noEmail: 0 }; }
       if (outcome) await ctx.opts.noticeFinish(one.keys, NC_SIDE[one.who], one.id, outcome, counts);
     }
-    return asks.size ? read() : found;
+    return ncOverlay(asks.size ? await read() : found, srv);
   }
+  // One read of NC_NOTE_ROUTE for the notes listed (50 keys a request). The answer is kept for the data it was read
+  // with (D.raw: a new one comes with ↻ and after a send) and for these notes; `fresh` (the tab or a confirmation
+  // opened) reads again unless an answer just came. { ok: false } for a failed read or an answer that cannot be read
+  // whole: never an empty answer (C6). null: the server does not have the route.
+  const NC_FRESH_MS = 3000;
+  const ncSrv = { gen: -1, stamp: null, want: '', at: 0, job: null };
+  const ncSrvId = v => (typeof v === 'string' && /^[A-Za-z0-9_-]{8,100}$/.test(v) ? v : ''), NC_SRV_STATES = ['sent', 'partly', 'unknown', 'rejected', 'not-sent'];
+  function ncSrvNote(x) {
+    if (!x || typeof x !== 'object' || typeof x.noteKey !== 'string' || !x.skip || typeof x.skip !== 'object') return null;
+    const whole = v => v === null || v === undefined || typeof v === 'string', student = v => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v);
+    if (!whole(x.skip.student) || !whole(x.skip.guardian)) return null;
+    const out = { key: x.noteKey, cls: null, guardian: null, students: new Map(), skip: { student: !!x.skip.student, guardian: !!x.skip.guardian, students: new Set() } };
+    if (x.class !== undefined) {
+      if (!x.class || NC_SRV_STATES.indexOf(x.class.state) < 0) return null;
+      out.cls = { state: x.class.state, requestId: ncSrvId(x.class.requestId) };
+    }
+    if (x.guardian !== undefined) {
+      const c = x.guardian && x.guardian.counts;
+      if (!c || ['sent', 'partly', 'unknown', 'rejected'].some(k => !Number.isInteger(c[k]) || c[k] < 0 || c[k] > 500)) return null;
+      out.guardian = { sent: c.sent, partly: c.partly, unknown: c.unknown, rejected: c.rejected, requestId: ncSrvId(x.guardian.requestId) };
+    }
+    if (x.student !== undefined) {
+      if (!Array.isArray(x.student) || x.student.some(v => !v || !student(v.studentId) || NC_SRV_STATES.indexOf(v.state) < 0)) return null;
+      x.student.forEach(v => out.students.set(v.studentId, { state: v.state, requestId: ncSrvId(v.requestId) }));
+    }
+    if (x.skip.students !== undefined) {
+      if (!Array.isArray(x.skip.students) || x.skip.students.some(v => !v || !student(v.studentId))) return null;
+      x.skip.students.forEach(v => out.skip.students.add(v.studentId));
+    }
+    return out;
+  }
+  function ncServer(ctx, notes, fresh) {
+    const D = ctx.D, keys = [...new Set(notes.map(n => n.serverKey))].sort(), want = keys.join('\n'), nowMs = Date.now();
+    if (!keys.length) return Promise.resolve({ ok: true, by: new Map(), applied: true });
+    const kept = ncSrv.job && ncSrv.gen === memo.gen && ncSrv.stamp === D.raw && ncSrv.want === want;
+    if (kept && !(fresh && nowMs - ncSrv.at > NC_FRESH_MS)) return ncSrv.job;
+    const job = (async () => {
+      const by = new Map();
+      for (let at = 0; at < keys.length; at += 50) {
+        const part = keys.slice(at, at + 50), reply = await ctx.call(NC_NOTE_ROUTE, { year: D.year, noteKeys: part });
+        const list = reply && reply.status === 200 && reply.body && Number(reply.body.year) === Number(D.year) && Array.isArray(reply.body.notes) ? reply.body.notes.map(ncSrvNote) : null;
+        if (!list || list.some(x => !x)) return { ok: false };
+        list.forEach(x => by.set(x.key, x));
+        if (part.some(k => !by.has(k))) return { ok: false };
+      }
+      return { ok: true, by, applied: false };
+    })().catch(error => { console.error(error); return { ok: false }; });
+    Object.assign(ncSrv, { gen: memo.gen, stamp: D.raw, want, at: nowMs, job });
+    return job;
+  }
+  // What the server's answer changes in this PC's record, once an answer: a [삭제] made on another PC, a send made on
+  // another PC, and this PC's own [삭제] that the server does not have yet. Only an entry that is open here is written
+  // (the bridge refuses the rest). True when something may have been written (the files are then read again).
+  async function ncAdopt(ctx, found, by) {
+    const skip = ctx.opts.noticeSkip, finish = ctx.opts.noticeFinish, D = ctx.D, went = st => st === 'sent' || st === 'partly';
+    if (typeof skip !== 'function' || typeof finish !== 'function') return false;
+    let wrote = false;
+    // This PC's [삭제] again, to learn its request (the same id for the same skip), then to the server. A post that
+    // fails is tried at the next read of the server's state; nothing else waits for it.
+    const tell = async (key, side, ids) => {
+      if (ctx.roWhy()) return;
+      const out = await skip(key, side, ids);
+      if (out && out.send) await ncSkipPost(ctx, out.send, key, side, ids);
+    };
+    for (const n of found.notes) {
+      const s = by.get(n.serverKey);
+      if (!s) continue;
+      try {
+        const mine = id => (n.personal.by.get(id) || NC_OPEN).state, people = !n.personal.blocked;
+        if (s.skip.student && n.students.state === 'open') { await skip(n.key, 'students', null); wrote = true; }
+        if (s.skip.guardian && n.parents.state === 'open') { await skip(n.key, 'parents', null); wrote = true; }
+        const off = people ? [...s.skip.students].filter(id => mine(id) === 'open') : [];
+        if (off.length) { await skip(n.key, 'personal', off); wrote = true; }
+        if (n.students.state === 'skip' && !s.skip.student) await tell(n.key, 'students', null);
+        if (n.parents.state === 'skip' && !s.skip.guardian) await tell(n.key, 'parents', null);
+        const untold = people ? [...n.personal.by.keys()].filter(id => mine(id) === 'skip' && !s.skip.students.has(id)) : [];
+        if (untold.length) await tell(n.key, 'personal', untold);
+        if (s.cls && went(s.cls.state) && s.cls.requestId && n.students.state === 'open' && !s.skip.student) { await finish([n.key], 'students', s.cls.requestId, 'server', null, null); wrote = true; }
+        const g = s.guardian;
+        if (g && !g.unknown && g.sent + g.partly > 0 && g.requestId && n.parents.state === 'open' && !s.skip.guardian) { await finish([n.key], 'parents', g.requestId, 'server', ncSrvCounts(g), null); wrote = true; }
+        const sends = new Map();
+        if (people) s.students.forEach((v, id) => { if (went(v.state) && v.requestId && mine(id) === 'open' && !s.skip.students.has(id)) { if (!sends.has(v.requestId)) sends.set(v.requestId, {}); sends.get(v.requestId)[id] = 'sent'; } });
+        for (const [id, told] of sends) { await finish([n.key], 'personal', id, 'server', null, told); wrote = true; }
+      } catch (error) { console.error(error); }
+    }
+    return wrote;
+  }
+  // The guardians the server knows of for a note, in the shape of this PC's own count: every address a send claimed.
+  // An address no send claimed is not among them, so the earlier send can go on to it (ncLeft).
+  const ncSrvCounts = g => ({ recipients: g.sent + g.partly + g.unknown + g.rejected, sent: g.sent, partly: g.partly, rejected: g.rejected, unknown: g.unknown, notAttempted: 0, noEmail: 0 });
+  // No answer, 5xx or 401: the result is unknown and the same request is posted again at the next read. 400 or 409 is
+  // a refusal that will not change: this PC's skip stays, is marked closed and is not posted again (code in the log only).
+  const ncSkipPost = async (ctx, send, key, side, ids) => {
+    try {
+      const reply = await ctx.call(NC_SKIP_ROUTE, { year: ctx.D.year, requestId: send.requestId, noteKey: send.noteKey, audience: send.audience, ...(Array.isArray(send.studentIds) && send.studentIds.length ? { studentIds: send.studentIds } : {}) });
+      if (reply && (reply.status === 400 || reply.status === 409)) {
+        const code = /^[A-Z_]{1,40}$/.test(String((reply.body && reply.body.error) || '')) ? reply.body.error : 'REFUSED';
+        uiEvent(ctx.opts, 'notice-skip-refused', { status: reply.status, code });
+        if (typeof ctx.opts.noticeFinish === 'function') await ctx.opts.noticeFinish([key], side, send.requestId, 'skip-closed', { code }, ids || null);
+      }
+    } catch (error) { console.error(error); }
+  };
+  // What the tab shows: this PC's record with the server's answer laid over every entry that is open here. Nothing
+  // is written. srv null (a server without the route): as this PC knows it.
+  function ncOverlay(found, srv) {
+    if (!srv) return found;
+    const went = st => st === 'sent' || st === 'partly';
+    const notes = found.notes.map(n => {
+      const s = srv.ok ? srv.by.get(n.serverKey) : null;
+      if (!s) {
+        // Not read: an entry that is open here cannot be offered (C6), and an earlier guardians' send does not go on.
+        const hold = side => (side.state === 'open' ? { ...side, state: 'unread' } : side);
+        return { ...n, unread: true, students: hold(n.students), parents: hold(n.parents) };
+      }
+      const out = { ...n, personal: { blocked: n.personal.blocked, by: new Map(n.personal.by) } };
+      if (n.students.state === 'open') {
+        if (s.skip.student) out.students = { ...n.students, state: 'skip' };
+        else if (s.cls && went(s.cls.state)) out.students = { ...n.students, state: 'sent', requestId: s.cls.requestId };
+        else if (s.cls && s.cls.state === 'unknown') out.students = { ...n.students, state: 'unknown', requestId: s.cls.requestId, age: 0, elsewhere: true };
+      }
+      if (n.parents.state === 'open') {
+        const g = s.guardian;
+        if (s.skip.guardian) out.parents = { ...n.parents, state: 'skip' };
+        else if (g && g.unknown > 0) out.parents = { ...n.parents, state: 'unknown', requestId: g.requestId, age: 0, elsewhere: true };
+        else if (g && g.sent + g.partly > 0) out.parents = { ...n.parents, state: 'sent', requestId: g.requestId, counts: ncSrvCounts(g) };
+      }
+      const open = id => (n.personal.by.get(id) || NC_OPEN).state === 'open';
+      s.skip.students.forEach(id => { if (open(id)) out.personal.by.set(id, { ...NC_SIDE_NONE, state: 'skip' }); });
+      s.students.forEach((v, id) => {
+        if (!open(id) || s.skip.students.has(id)) return;
+        if (went(v.state)) out.personal.by.set(id, { ...NC_SIDE_NONE, state: 'sent', requestId: v.requestId });
+        else if (v.state === 'unknown') out.personal.by.set(id, { ...NC_SIDE_NONE, state: 'unknown', requestId: v.requestId, elsewhere: true });
+      });
+      return out;
+    });
+    return { ...found, notes };
+  }
+  const NC_SIDE_NONE = { state: 'open', at: '', requestId: '', age: 0, counts: null };
   const NcFit = p => html`<div class="att-nc-fit" style=${'width:' + Math.round(NC_W * p.k) + 'px;height:' + Math.round(p.h * p.k) + 'px'}><div class="att-nc-fitin" style=${'transform:scale(' + p.k + ')'}>${p.children}</div></div>`;
   const ncClear = () => { const holder = document.getElementById('att-nc-holder'); if (holder) render(null, holder.firstChild); };
   // A row was pressed: exactly the pictures that will go out for it, and the text that goes with them. Nothing is sent
@@ -5453,8 +5637,9 @@
       <${NcPagesView} card=${card} />
       <${Foot}>${p.onClose ? html`<button type="button" class="att-btn-quiet" ref=${back} onClick=${p.onClose}>닫기</button>` : html`<${CancelBtn} ctx=${ctx} label="닫기" />`}</${Foot}>`;
   }
-  // [삭제]: the ticked rows leave today's list for their audience. Only this PC's record changes; the note and its
-  // 내용정리 stay, and nothing brings a row back.
+  // [삭제]: the ticked rows leave today's list for their audience. This PC's record changes first; the server is then
+  // told, so the row leaves the list on the teacher's other PCs too (D6). The note and its 내용정리 stay, and nothing
+  // brings a row back.
   function NoticeSkipDialog(p) {
     const ctx = p.ctx, list = p.d.rows || [], [running, setRunning] = useState(false), executing = useRef(false);
     const run = async () => {
@@ -5466,6 +5651,9 @@
         for (const one of list) {
           const row = one.row, out = await ctx.opts.noticeSkip(row.note.key, NC_ROW_SIDE[row.kind], row.kind === 'personal' ? row.open.map(s => s.id) : null);
           if (!out || !out.saved) { bad = String((out && out.refused) || 'failed'); break; }
+          // [삭제] follows the account (D6): this PC's record is written; the server is told now, and when that does
+          // not arrive it is told again at the next read of the server's state (ncAdopt), under the same request id.
+          if (out.send && ncHas(ctx.D, NC_NOTE_FLAG)) await ncSkipPost(ctx, out.send, row.note.key, NC_ROW_SIDE[row.kind], row.kind === 'personal' ? row.open.map(s => s.id) : null);
         }
         ncTouch();
         if (memo.gen !== ctx.opts.generation) return;
@@ -5499,7 +5687,7 @@
   // PC (status 0 without `unknown`) are "nothing sent". A 5xx, a 408 and a lost reply are unknown on all three routes:
   // on the routes that go to one recipient after another some may already have it. The server's record settles it later.
   const ncLost = reply => reply.unknown === true || reply.status >= 500 || reply.status === 408;
-  function ncOutcome(reply, pictures) {
+  function ncOutcome(reply, pictures, far) {
     const made = (tone, text, outcome) => ({ tone, text, more: [], rows: [], outcome });
     if (ncLost(reply)) return made('warn', NC_UNKNOWN, 'unknown');
     if (reply.status !== 200) return ncRefused(reply);
@@ -5507,7 +5695,8 @@
     if (!x) return made('warn', NC_UNKNOWN, 'unknown');
     // NOTICE_ALREADY_SENT: the server already has this note going to the class under another request (another PC, or
     // an earlier press). Nothing went; it is recorded here as sent and is never sent again.
-    if (x.phase === 'already-sent') return made('muted', NC_ALREADY + ' 아무것도 보내지 않았어요.', 'sent');
+    // far: this PC's records show the send that holds the note was not made here (ncHeldElsewhere).
+    if (x.phase === 'already-sent') return made('muted', far ? NC_ALREADY_ELSEWHERE : NC_ALREADY + ' 아무것도 보내지 않았어요.', 'sent');
     if (['released', 'CONFIRMED_REJECTED'].indexOf(x.phase) >= 0 && NC_OWN_CODES.indexOf(x.code) >= 0) return made('warn', ncOwnWhy({ body: { error: x.code } }) + ' 아무것도 보내지 않았어요.', 'none');
     // Some of the pictures went and a later message did not: it is with the readers, and is not sent again (C7).
     if (x.phase === 'CONFIRMED_RESULT' && x.code === 'PARTLY_DELIVERED') {
@@ -5517,6 +5706,21 @@
     if (x.phase === 'CONFIRMED_REJECTED') return made('warn', (sendErrorText(x.code) || 'Google Chat이 이 메시지를 받지 않았어요.') + ' 아무것도 보내지 않았어요.', 'none');
     if (x.phase === 'released') return made('muted', NC_NOTHING, 'none');
     return made('warn', NC_UNKNOWN, 'unknown');
+  }
+  // After an already-sent answer for the class: the send that holds the note, as the server names it now, and whether
+  // this PC's own records show that send was not made here (noticeImagesRead: origin "elsewhere"). Anything that
+  // cannot be read is "not known" (false): the sentence that names another computer is used only with that evidence.
+  async function ncHeldElsewhere(ctx, row) {
+    try {
+      if (!ncHas(ctx.D, NC_NOTE_FLAG) || typeof ctx.opts.noticeImagesRead !== 'function') return false;
+      const reply = await ctx.call(NC_NOTE_ROUTE, { year: ctx.D.year, noteKeys: row.parts.map(x => x.note.serverKey) });
+      const list = reply && reply.status === 200 && Array.isArray(reply.body?.notes) ? reply.body.notes.map(ncSrvNote) : null;
+      if (!list || !list.length || list.some(x => !x)) return false;
+      const ids = [...new Set(list.map(x => (x.cls && ['sent', 'partly', 'unknown'].indexOf(x.cls.state) >= 0 ? x.cls.requestId : '')))];
+      if (ids.some(id => !id)) return false;
+      for (const id of ids) { const out = await ctx.opts.noticeImagesRead(id); if (!out || out.origin !== 'elsewhere') return false; }
+      return true;
+    } catch (error) { console.error(error); return false; }
   }
   const NC_GUARD_ORDER = ['unknown', 'rejected', 'partly', 'not-attempted', 'no-email', 'already-sent', 'sent'];  // what the teacher has to look at comes first
   const NC_GUARD_CHIP = { sent: ['ok', '보냄'], partly: ['warn', '이미지 일부만 보냄'], rejected: ['warn', '받지 않음'], unknown: ['warn', '확인 못 함'], 'not-attempted': ['muted', '아직 보내지 않음'], 'no-email': ['muted', '이메일 없음'], 'already-sent': ['muted', '이미 보냄'] };
@@ -5619,7 +5823,8 @@
     const ctx = p.ctx, D = ctx.D, what = NC_SEND_TITLE[p.d.what] ? p.d.what : 'both', parents = what === 'parents';
     const record = typeof ctx.opts.noticeBegin === 'function' && typeof ctx.opts.noticeFinish === 'function';
     // The server says what it can do (features of /v1/data/read); the record of a send is kept by the app itself.
-    const can = { cls: ncHas(D, NC_FLAG) && record, personal: ncHas(D, NC_PERSON_FLAG) && record };
+    // A confirmation reads the server's state of the notes again before it lists what will go (fresh).
+    const can = { cls: ncHas(D, NC_FLAG) && record, personal: ncHas(D, NC_PERSON_FLAG) && record, note: ncHas(D, NC_NOTE_FLAG) && record, fresh: true };
     const [daily, setDaily] = useState(null), [step, setStep] = useState('compose'), [note, setNote] = useState(null), [result, setResult] = useState(null);
     const [lays, setLays] = useState({}), [fonts, setFonts] = useState(0), [zoom, setZoom] = useState(null);
     // The enlarged view of one row takes the dialog's place and its width; [닫기] comes back here. Nothing is sent by it.
@@ -5700,7 +5905,8 @@
         }
         const reply = await ctx.call(NC_ROW_ROUTE[row.kind], { year: D.year, requestId: begun.request_id, text: card.caption, images: pic.images, noteKeys: row.parts.map(x => x.note.serverKey),
           ...(row.kind === 'parents' ? { expectedRecipients: people.count } : ids ? { studentKeys: ids, expectedRecipients: ids.length } : {}) });
-        const out = row.kind === 'class' ? ncOutcome(reply, pic.images.length) : row.kind === 'parents' ? ncGuardOutcome(reply) : ncPersonOutcome(reply, row);
+        const far = row.kind === 'class' && reply.status === 200 && ((reply.body?.results || [])[0] || {}).phase === 'already-sent' ? await ncHeldElsewhere(ctx, row) : false;
+        const out = row.kind === 'class' ? ncOutcome(reply, pic.images.length, far) : row.kind === 'parents' ? ncGuardOutcome(reply) : ncPersonOutcome(reply, row);
         // A record that could not be finished stays "pending" and is asked about later: what the teacher sees is the server's answer.
         try { await ctx.opts.noticeFinish(keys, side, begun.request_id, out.outcome, out.counts || null, out.students || null); } catch (error) { console.error(error); }
         const code = String(reply.body?.error || ''), first = (reply.body?.results || [])[0];
@@ -5753,9 +5959,11 @@
       ${(result || []).some(x => x.held) ? html`<p class="att-faint att-nc-warn">보내지 않은 안내는 목록에 그대로 있어요. 위 문제가 풀린 뒤 다시 보내 주세요.</p>` : null}
       <${Foot}><${CancelBtn} ctx=${ctx} label="닫기" /></${Foot}>`;
     }
+    // The server's state of the notes was not read for this confirmation: nothing that is open here is listed.
+    const unread = ready && daily.notes.some(n => n.unread === true);
     const blocked = blocks.find(b => b.off && b.rows.length), big = goes.filter(r => lays[r.id] && lays[r.id].groups.length > NC_MAX_PAGES);
     const why = ctx.roWhy() || (working ? { text: '안내를 준비하는 중이에요.', tone: 'muted' } : !ready ? { text: '확인 중…', tone: 'muted' } : null)
-      || (!goes.length ? { text: blocked ? blocked.off : NC_EMPTY[what], tone: 'muted' } : null)
+      || (!goes.length ? { text: blocked ? blocked.off : unread ? NC_STATE_UNREAD : NC_EMPTY[what], tone: 'muted' } : null)
       || (chat?.connected === false ? { text: T.PERM } : null)
       || (goes.some(r => !lays[r.id]) ? { text: '이미지를 준비하는 중이에요.', tone: 'muted' } : null);
     const saveWhy = (working ? { text: '안내를 준비하는 중이에요.', tone: 'muted' } : null) || (!all.length ? { text: NC_EMPTY.parents, tone: 'muted' } : null)
@@ -5779,7 +5987,7 @@
               onClick=${() => open(row)} onKeyDown=${ev => onKey(ev, row)}>
             <div class="att-ns-w"><b title=${row.title}>${row.title}</b><span class="att-ns-who">${meta(row)}</span></div>
             <div class="att-ns-th">${thumbs(row)}</div></div>`; })
-          : html`<div class="att-ns-r att-ns-none">${NC_EMPTY[b.kind]}</div>`}</div>`)}
+          : html`<div class="att-ns-r att-ns-none">${unread ? NC_STATE_UNREAD : NC_EMPTY[b.kind]}</div>`}</div>`)}
       ${parents && ready ? html`<details class="att-nc-more"><summary>${'받는 학부모 ' + people.count + '명'}</summary>
           <div class="att-nc-wl">${people.active.map(s => html`<div class="att-nc-who" key=${s.id}><span>${s.label}</span><${Chip} tone=${ncMail(s) ? 'muted' : 'warn'}>${ncMail(s) ? '학부모 이메일 있음' : '학부모 이메일 없음'}</${Chip}></div>`)}</div></details>
         ${people.none ? html`<div class="att-notice att-nc-line att-warn" role="status">${'학부모 이메일이 없는 학생 ' + people.none + '명은 받지 못해요.'}</div>` : null}` : null}

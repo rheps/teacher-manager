@@ -632,6 +632,10 @@ button.att-chip.att-rem:focus-visible{outline:2px solid var(--tm-blue);outline-o
 .att-nt-group{display:flex;flex-direction:column;gap:12px}
 .att-nt-group + .att-nt-group,.att-nt-group + .att-card{margin-top:24px}
 .att-nt-x{min-height:18px;margin:0 0 4px;font-size:12px;line-height:18px;color:var(--tm-sub);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+/* A line about what the server holds of a notice (not read, or unknown from another PC) ends with 새로 읽기. */
+.att-nt-x.att-nt-xr{display:flex;align-items:flex-start;gap:8px;overflow:visible;white-space:normal}
+.att-nt-xt{flex:0 1 auto;min-width:0;overflow-wrap:anywhere}
+.att-nt-re{flex:none;padding:0;font-size:12px;line-height:18px}
 .att-nt-rows{height:110px;overflow-y:auto}  /* three rows; more scroll inside, so the card never grows */
 .att-nt-rows.att-mcol-b{max-height:none}
 .att-nt-parent .att-nt-rows{height:74px}

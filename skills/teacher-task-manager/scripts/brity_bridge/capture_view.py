@@ -15,8 +15,8 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from brity_bridge import (
-    account_sessions, analysis_retry, capture_store, drive_attachments, message_archive, note_drive, note_merge, outbox, paths,
-    pipeline, reregister, structure_summary,
+    account_sessions, analysis_retry, capture_store, drive_attachments, message_archive, note_drive, note_merge, note_restore, outbox,
+    paths, pipeline, reregister, structure_summary,
 )
 from brity_bridge.message_operation import MessageOperationBusy, message_operation_lock
 from brity_bridge.screen_read import format_href, stored_tables
@@ -304,12 +304,56 @@ def _delivery(config_dir: Path, source_hash: str, account: str | None):
     try:
         entry = outbox.read_entry(config_dir, source_hash)
         if entry is None:
-            return None, None, False
+            # A note this PC took from its Drive record (note_restore): the registration entry another PC settled
+            # is read for display. It is not this PC's outbox: nothing is sent or decided from it.
+            shown = note_restore.display_entry(_sync_info(config_dir, source_hash), source_hash)
+            return (shown, outbox.entry_state(shown), False) if shown is not None else (None, None, False)
         if account is not None and _text(entry.get("email")) != account.casefold():
             return None, None, True
         return entry, outbox.entry_state(entry), False
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None, None, True
+
+
+def _sync_info(config_dir: Path, source_hash: str) -> dict:
+    """note_restore.note_info() for one note; a note whose record state cannot be read is an ordinary local note."""
+    try:
+        return note_restore.note_info(config_dir, source_hash) if _SOURCE_HASH_RE.fullmatch(source_hash) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _elsewhere(info: dict) -> bool:
+    """The note's registration was made on another PC of the account and this PC holds no registration entry of
+    its own for it (note_restore rule 4): what it shows of the registration is the other PC's record, and the
+    buttons that remove and register ([AI로 처음부터 다시 등록], [통합]) work only after the server told what is
+    registered for the note (note_restore.register_gate)."""
+    return bool(info.get("foreign", info.get("adopted"))) and not info.get("register_here")
+
+
+def _gate_off(info: dict) -> str:
+    """The code of why [AI로 처음부터 다시 등록] and [통합] are off for this note now, "" when they are not off.
+    Off only when the last read of the server in this process said so (note_restore.cached_gate): a note that was
+    not read yet is not shown as refused; the press itself reads the server before anything is done (C6, C11)."""
+    gate = info.get("gate") if isinstance(info.get("gate"), dict) else {}
+    return _text(gate.get("code")) if _elsewhere(info) and gate.get("state") == "off" else ""
+
+
+def _gate_view(info: dict) -> dict:
+    """{"state": "here" | "ok" | "off" | "unchecked", "code", "text"} for the screen: "unchecked" = the screen may
+    ask for the read (bridge capture_note_check) and the press reads it anyway."""
+    from brity_bridge import note_files
+
+    gate = info.get("gate") if isinstance(info.get("gate"), dict) else {"state": "here", "code": ""}
+    state = _text(gate.get("state")) or "here"
+    code = _text(gate.get("code")) if state == "off" else ""
+    return {"state": state, "code": code, "text": note_files.text(code) if code else ""}
+
+
+def note_files_view(config_dir, source_hash: str) -> dict:
+    from brity_bridge import note_files
+
+    return note_files.view(config_dir, source_hash)
 
 
 def _row_items(row) -> list[dict]:
@@ -515,6 +559,7 @@ def _board_row(config_dir: Path, group: dict, now: datetime, account: str | None
     else:
         pairs = [(item.get("title"), "") for item in _row_items(row)]
     attachments = _attachment_total(row)
+    info = _sync_info(config_dir, source_hash)
     title, sender, to = _saved_head(paths.bridge_state_dir(config_dir), source_hash, account, now)
     if not sender:   # a record without the message file: the sender and time the capture row kept
         sender = _board_sender(row.get("message_sender"), _text(row.get("message_sent_at")).replace("T", " "), now)
@@ -531,7 +576,14 @@ def _board_row(config_dir: Path, group: dict, now: datetime, account: str | None
         "priority": " · ".join(_priorities(pairs)),
         "attachments": f"{attachments}개" if attachments else "",
         # NOTE-MERGE-01: only a note with a saved identity can be ticked for [통합].
-        "pickable": bool(_SOURCE_HASH_RE.fullmatch(source_hash)),
+        # A note whose registration another PC made can be ticked; [통합] reads the server for it when it is
+        # pressed (note_merge.plan). It is off here only when the last read in this process refused it: pick_off
+        # is that reason's code (design §5.4) and pick_off_text its sentence. elsewhere marks such a row.
+        "pickable": bool(_SOURCE_HASH_RE.fullmatch(source_hash)) and not _gate_off(info),
+        "pick_off": _gate_off(info),
+        "pick_off_text": _gate_view(info)["text"],
+        "elsewhere": _elsewhere(info),
+        "origin": "other-pc" if info.get("adopted") else "",
     }
 
 
@@ -542,6 +594,11 @@ def board_page(config_dir, page=1, page_size=10) -> dict:
     now = datetime.now()
     account = _session_account(config_dir)
     result["items"] = [_board_row(config_dir, group, now, account) for group in result["items"]]
+    # Notes handled on another PC are being brought from Drive now (said only while that pass lives, C6).
+    try:
+        result["restore"] = note_restore.place(config_dir)
+    except Exception:  # noqa: BLE001
+        result["restore"] = {"state": ""}
     return result
 
 
@@ -978,6 +1035,15 @@ def reregister_view(config_dir: Path, source_hash: str, label: str, delivery, un
     from brity_bridge.history import HistoryStore
 
     view = {"available": False, "reason": "", "state": "", "progress_text": "", "last": None}
+    off = _gate_off(_sync_info(config_dir, source_hash))
+    if off:
+        # The note's registration was made on another PC and the last read of the server refused a registration
+        # from here. `reason_code` names the sentence of the string catalogue (design §5.4). A note that was not
+        # read yet follows the ordinary rules below; the press reads the server first (bridge, helper).
+        from brity_bridge import note_files
+
+        view.update(reason=note_files.text(off), reason_code=off)
+        return view
     try:
         state, request = reregister.request_state(config_dir, source_hash)
     except Exception:  # noqa: BLE001 - unsure: the button stays off
@@ -1430,6 +1496,7 @@ def detail(config_dir, source_hash, when="") -> dict:
     now = datetime.now()
     account = _session_account(config_dir)
     entry, delivery, unread = _delivery(config_dir, source_hash, account)
+    info = _sync_info(config_dir, source_hash)
     document, original_state = _message(state_dir, source_hash, account, DETAIL_LOCK_WAIT)
     retryable = False
     if (entry is None and not unread and original_state in {"saved", "missing"}
@@ -1439,6 +1506,10 @@ def detail(config_dir, source_hash, when="") -> dict:
                    pipeline._load_profile(config_dir), now,
                    files_in_drive=any(state in drive_attachments.LINKED_STATES
                                       for state, _link in _cloud_record(attempts)[0].values()))
+    if _elsewhere(info):
+        for item in items:
+            # Recorded by the PC that registered it; this PC has not checked it and cannot decide it (C6, C8).
+            item["choices"], item["permission"], item["elsewhere"] = [], False, True
     long_summary = _long_summary(document)
     counts = {kind: sum(item["kind"] == kind for item in items) for kind in _KIND_ORDER}
     ai_wait = _ai_wait_state(config_dir, latest)
@@ -1547,6 +1618,15 @@ def detail(config_dir, source_hash, when="") -> dict:
         "reanalyze": again,
         # DRIVE-NOTE-FOLDER-01: this note's Google Drive folder as this PC's last sync found it.
         "drive_note": note_drive.view(config_dir, source_hash),
+        # The note's record in Drive (note_restore): adopted = this PC took the note from another PC; here = the
+        # newest revision this PC knows is its own; updated_at = when a newer revision replaced this PC's copy;
+        # register_off = the code of why [AI로 처음부터 다시 등록] and [통합] are off here ("" when they are not).
+        # elsewhere = the note's registration was made on another PC; gate = what the last read of the server in
+        # this process said for such a note (_gate_view). files = the fetch of its attachments (note_files.view).
+        "synced": {"adopted": bool(info.get("adopted")), "rev": info.get("rev") or 0, "here": bool(info.get("here")),
+                   "updated_at": _text(info.get("updated_at")),
+                   "register_off": _gate_off(info), "elsewhere": _elsewhere(info), "gate": _gate_view(info),
+                   "files": note_files_view(config_dir, source_hash)},
         "decision_old": old,
         "attention": sum(item["status"]["tone"] == "y" for item in items),
         # MSG-ITEMS-01: the summary print is the outline and the shortened long text (not the registered items).
@@ -1590,7 +1670,9 @@ def _notice_entry(value) -> dict | None:
 
     {"tries"}: not sent (tries: how often a send is known to have delivered nothing), or
     {"tries", "result", "request_id", "at", "counts"?}; counts: what the parents' send reached, or
-    {"tries", "result": "skip", "at"}: taken off the list by the teacher."""
+    {"tries", "result": "skip", "at"}: taken off the list by the teacher.
+    "elsewhere": True (only with result "sent"): this PC did not send it; the entry was written from the server's
+    record of a send this PC has no record of making (notice_finish, outcome "server")."""
     if not isinstance(value, dict):
         return None
     tries = value.get("tries", 0)
@@ -1604,11 +1686,16 @@ def _notice_entry(value) -> dict | None:
         if _parse_when(value.get("at")) is None:
             return None
         entry.update(result=result, at=value["at"])
+        # "closed": the server refused this skip for good (its error code); it is not posted again (notice_finish "skip-closed").
+        if isinstance(value.get("closed"), str) and re.fullmatch(r"[A-Z_]{1,40}", value["closed"]):
+            entry["closed"] = value["closed"]
         return entry
     if result not in _NOTICE_RESULTS or not _NOTICE_ID_RE.fullmatch(_text(value.get("request_id"))) \
             or _parse_when(value.get("at")) is None:
         return None
     entry.update(result=result, request_id=value["request_id"], at=value["at"])
+    if value.get("elsewhere") is True and result == "sent":
+        entry["elsewhere"] = True
     counts = value.get("counts")
     if isinstance(counts, dict):
         entry["counts"] = {key: counts[key] for key in _NOTICE_COUNTS
@@ -1909,9 +1996,14 @@ def _personal_finish(state_dir: Path, account, key: str, request_id: str, outcom
 def notice_skip(config_dir, key, reader, students=None) -> dict:
     """[삭제] (NOTICE-TAB-01): the teacher takes one note's notice off today's list for one reader.
 
-    {"saved": n} or {"refused": reason}. Only a notice that is open is taken off: one that is being sent,
-    unknown or sent is refused and nothing is changed. The note and its 종합 정리 are not touched, and there
-    is no way back from here. reader "personal": the given students of that note."""
+    {"saved": n, "send"?: {...}} or {"refused": reason}. Only a notice that is open is taken off: one that is being
+    sent, unknown or sent is refused and nothing is changed. The note and its 종합 정리 are not touched, and there
+    is no way back from here. reader "personal": the given students of that note.
+    [삭제] follows the account (owner 2026-12-06, D6): "send" is the body of /v1/data/chat/notice-skip for this skip
+    without its year ({"requestId", "noteKey", "audience"[, "studentIds"]}); the window posts it after this PC's
+    record is written. The request id is made of what is skipped, so a skip that did not reach the server is sent
+    again under the same id (the window calls this again for it: an entry that is a skip already keeps its time).
+    No "send" when the note's key for the server cannot be read now."""
     config_dir = Path(config_dir)
     state_dir = paths.bridge_state_dir(config_dir)
     account = _session_account(config_dir)
@@ -1932,17 +2024,137 @@ def notice_skip(config_dir, key, reader, students=None) -> dict:
             if result in refusal:
                 return {"refused": refusal[result]}
         for student in people:
-            entries[student] = {"tries": (entries.get(student) or {}).get("tries", 0), "result": _NOTICE_SKIP, "at": at}
+            if (entries.get(student) or {}).get("result") != _NOTICE_SKIP:
+                entries[student] = {"tries": (entries.get(student) or {}).get("tries", 0), "result": _NOTICE_SKIP, "at": at}
         record[NOTICE_PERSONAL] = entries
         saved = len(people)
+        people = [student for student in people if not entries[student].get("closed")]
+        post = bool(people)
     else:
+        people = None
         entry = record.get(reader) or {}
+        post = not entry.get("closed")
         if entry.get("result") in refusal:
             return {"refused": refusal[entry["result"]]}
-        record[reader] = {"tries": entry.get("tries", 0), "result": _NOTICE_SKIP, "at": at}
+        if entry.get("result") != _NOTICE_SKIP:
+            record[reader] = {"tries": entry.get("tries", 0), "result": _NOTICE_SKIP, "at": at}
         saved = 1
     _write_notice_sent(state_dir, key, account, record)
-    return {"saved": saved}
+    send = _notice_skip_send(state_dir, key, account, reader, people) if post else None   # a refused skip is not posted again
+    return {"saved": saved, **({"send": send} if send else {})}
+
+
+def _notice_skip_send(state_dir: Path, key: str, account, reader: str, people) -> dict | None:
+    """The body of /v1/data/chat/notice-skip for one skip, without the year. audience "student": the class group
+    chat, or with studentIds the 1:1 notice of those students; "guardian": the guardians."""
+    import hashlib
+
+    document, state = _message(state_dir, key, account, NOTICE_LOCK_WAIT)
+    message = document.get("message") if state == "saved" and isinstance(document, dict) else None
+    if not isinstance(message, dict):
+        return None
+    note_key = _notice_server_key(message, key)
+    audience = "guardian" if reader == "parents" else "student"
+    students = sorted(people) if people and reader == NOTICE_PERSONAL else []   # the server refuses studentIds with "guardian"
+    request_id = "nk" + hashlib.sha256(json.dumps([audience, note_key, students]).encode("utf-8")).hexdigest()[:46]
+    return {"requestId": request_id, "noteKey": note_key, "audience": audience, **({"studentIds": students} if students else {})}
+
+
+def _notice_skip_closed(state_dir: Path, account, keys, reader: str, students, code) -> int:
+    """The server answered this PC's skip with a refusal that will not change (400 or 409): the skip stays as it is on
+    this PC and is marked closed with the server's code, so it is not posted again. Only a skip entry is marked."""
+    key = keys[0] if isinstance(keys, list) and len(keys) == 1 else None
+    code = code.get("code") if isinstance(code, dict) else None
+    if not isinstance(key, str) or not _SOURCE_HASH_RE.fullmatch(key) or not isinstance(code, str) or not re.fullmatch(r"[A-Z_]{1,40}", code):
+        return 0
+    record, blocked = _read_notice_sent(state_dir, key, account)
+    if blocked:
+        return 0
+    if reader == NOTICE_PERSONAL:
+        entries = dict(record.get(NOTICE_PERSONAL) or {})
+        marked = [one for one in _notice_students(students) if (entries.get(one) or {}).get("result") == _NOTICE_SKIP]
+        for one in marked:
+            entries[one] = {**entries[one], "closed": code}
+        record[NOTICE_PERSONAL] = entries
+    else:
+        entry = record.get(reader) or {}
+        marked = [reader] if entry.get("result") == _NOTICE_SKIP else []
+        if marked:
+            record[reader] = {**entry, "closed": code}
+    if marked:
+        _write_notice_sent(state_dir, key, account, record)
+    return len(marked)
+
+
+def _notice_request_origin(state_dir: Path, account, request_id: str) -> str:
+    """Whether this PC made the send named by a request id, from this PC's own files of this account:
+    "here": its pictures were saved here at send time, or a notice-sent entry this PC wrote before sending names it;
+    "elsewhere": every notice-sent record was read and none names it as this PC's own send;
+    "": the records could not all be read (not known)."""
+    if _notice_img_meta(_notice_img_dir(state_dir, request_id), account):
+        return "here"
+    try:
+        files = [path for path in (Path(state_dir) / _NOTICE_SENT_DIR).glob("*.json") if _SOURCE_HASH_RE.fullmatch(path.stem)]
+    except OSError:
+        return ""
+    if len(files) > NOTICE_ORIGIN_FILES:
+        return ""
+    whole = True
+    for path in files:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            whole = False
+            continue
+        if not isinstance(raw, dict) or (account is not None and raw.get("account") != account):
+            continue
+        people = raw.get(NOTICE_PERSONAL)
+        for entry in [raw.get(reader) for reader in NOTICE_READERS] + (list(people.values()) if isinstance(people, dict) else []):
+            if isinstance(entry, dict) and entry.get("request_id") == request_id and entry.get("elsewhere") is not True:
+                return "here"
+    return "elsewhere" if whole else ""
+
+
+NOTICE_ORIGIN_FILES = 5000   # notice-sent records looked at for one request id
+
+
+def _notice_server_sent(state_dir: Path, account, keys, reader: str, request_id: str, counts, students) -> int:
+    """Notices from any PC (owner 2026-12-06, D6): the server's record says this note already went to this reader
+    under request_id (/v1/data/chat/notice-note-status: sent or partly). An entry of this PC that is open (no
+    result; a count of tries may be there) becomes "sent" under that id, so the note is not offered here again and
+    a guardians' send can go on under it as on the PC that sent it. An entry with any result is left as it is: this
+    PC's own record is never loosened from here (C7). personal: students = {student id: "sent"}."""
+    at = datetime.now().strftime(message_archive.TIME_FORMAT)
+    elsewhere = _notice_request_origin(state_dir, account, request_id) != "here"
+    saved = 0
+    for key in (keys if isinstance(keys, list) else [])[:50]:
+        if not isinstance(key, str) or not _SOURCE_HASH_RE.fullmatch(key):
+            continue
+        record, blocked = _read_notice_sent(state_dir, key, account)
+        if blocked:
+            continue
+        made = lambda old: _notice_entry({"tries": (old or {}).get("tries", 0), "result": "sent", "request_id": request_id, "at": at,   # noqa: E731
+                                          **({"elsewhere": True} if elsewhere else {}),
+                                          **({"counts": counts} if isinstance(counts, dict) and reader == "parents" else {})})
+        changed = 0
+        if reader == NOTICE_PERSONAL:
+            entries = dict(record.get(NOTICE_PERSONAL) or {})
+            for student in _notice_students([one for one, told in (students if isinstance(students, dict) else {}).items() if told == "sent"]):
+                if "result" not in (entries.get(student) or {}) and len(set(entries) | {student}) <= NOTICE_PERSONAL_MAX:
+                    entry = made(entries.get(student))
+                    if entry is not None:
+                        entries[student] = entry
+                        changed += 1
+            record[NOTICE_PERSONAL] = entries
+        elif "result" not in (record.get(reader) or {}):
+            entry = made(record.get(reader))
+            if entry is not None:
+                record[reader] = entry
+                changed = 1
+        if changed:
+            _write_notice_sent(state_dir, key, account, record)
+            saved += changed
+    return saved
 
 
 def notice_begin(config_dir, keys, reader, today, more=False, students=None, sig="") -> dict:
@@ -2003,10 +2215,16 @@ def notice_finish(config_dir, keys, reader, request_id, outcome, counts=None, st
 
     "none" offers the notes again under a new id, or, for a press that went on with an earlier send
     (its counts are kept), puts them back to "sent" with those counts. Only an entry that still names
-    this request is changed, and a sent one only in its counts (a guardian's unknown result was decided)."""
+    this request is changed, and a sent one only in its counts (a guardian's unknown result was decided).
+    outcome "server" (notices from any PC): no send of this PC is finished; the server's record says the note went
+    under request_id, and this PC's open entries take that over (_notice_server_sent)."""
     config_dir = Path(config_dir)
     state_dir = paths.bridge_state_dir(config_dir)
     account = _session_account(config_dir)
+    if outcome == "server" and _NOTICE_ID_RE.fullmatch(_text(request_id)) and reader in (*NOTICE_READERS, NOTICE_PERSONAL):
+        return {"saved": _notice_server_sent(state_dir, account, keys, reader, request_id, counts, students)}
+    if outcome == "skip-closed" and reader in (*NOTICE_READERS, NOTICE_PERSONAL):
+        return {"saved": _notice_skip_closed(state_dir, account, keys, reader, students, counts)}
     if outcome not in ("sent", "unknown", "none") or not _NOTICE_ID_RE.fullmatch(_text(request_id)):
         return {"saved": 0}
     if reader == NOTICE_PERSONAL:
@@ -2140,7 +2358,8 @@ def notice_images_list(config_dir, request_ids) -> dict:
 
 def notice_images_read(config_dir, request_id) -> dict:
     """The saved pictures of one send (base64 PNG) for the window that asked: {"images": [...], "names": [...]}.
-    Nothing saved, another account's, or a file that is missing or not a PNG: {"images": []}."""
+    Nothing saved, another account's, or a file that is missing or not a PNG: {"images": [], "origin": ...}, where
+    origin is _notice_request_origin(): "elsewhere" when this PC's records show it did not make this send."""
     import base64
 
     config_dir = Path(config_dir)
@@ -2152,7 +2371,7 @@ def notice_images_read(config_dir, request_id) -> dict:
     folder = _notice_img_dir(state_dir, request_id)
     meta = _notice_img_meta(folder, account)
     if not meta:
-        return {"images": []}
+        return {"images": [], "origin": _notice_request_origin(state_dir, account, request_id)}
     images = []
     for number in range(1, meta["count"] + 1):
         try:

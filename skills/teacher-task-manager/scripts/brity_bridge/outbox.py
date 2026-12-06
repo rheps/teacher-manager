@@ -213,6 +213,21 @@ def execute(folder, actions, history, source_hash, captured_at=None, client=None
         return ExecutionReport([ActionResult(a, "failed", "", WAITING, retry_allowed=False) for a in actions])
     owner = account_sessions._marker_subject_key(Path(folder), account)
     box = Outbox(folder)
+    # A note whose registration another PC of the account made has no entry and no duplicate mark here
+    # (note_restore rule 4). Before this PC hands anything over for it, the server is read for what is registered
+    # (note_restore.handover_refusal): a failed read, an unfinished registration elsewhere, removed items or other
+    # items than the registered ones end here, before an entry is made and with nothing sent (C7).
+    if box.entry(source_hash) is None:
+        from brity_bridge import note_files, note_restore
+
+        try:
+            refusal = (note_restore.handover_refusal(folder, source_hash, [(a.kind, a.action_key) for a in actions], client)
+                       if note_restore.elsewhere(folder, source_hash) else "")
+        except Exception:  # noqa: BLE001 - not known whether it may go: it does not go
+            refusal = note_restore.CODE_CHECK_FAILED
+        if refusal:
+            detail = note_files.text(refusal) or WAITING
+            return ExecutionReport([ActionResult(a, "failed", "", detail, retry_allowed=False) for a in actions])
     with component_lock.exclusive_file_lock(Path(folder) / ".brity-outbox.lock", timeout=10):
         entry = box.enqueue(make_entry(account, owner, source_hash, actions, captured_at))
         if known:

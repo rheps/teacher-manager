@@ -242,13 +242,16 @@ def hidden_hashes(rows) -> set[str]:
 # ---------- the plan: what would be merged, and whether it can be ----------
 
 def _refused(reason: str) -> dict:
-    return {"ok": False, "reason": reason, "source_hash": "", "count": 0, "picks": []}
+    return {"ok": False, "reason": reason, "reason_code": "", "source_hash": "", "count": 0, "picks": []}
 
 
-def plan(config_dir, hashes) -> dict:
-    """What a press of [통합] on these rows would do, from the records of this PC only (no request):
-    {"ok", "reason", "source_hash", "count", "picks": [{"title", "line"}], "picked", "leaves"}."""
-    from brity_bridge import analysis_retry, capture_view, outbox, reregister
+def plan(config_dir, hashes, client=None) -> dict:
+    """What a press of [통합] on these rows would do:
+    {"ok", "reason", "reason_code", "source_hash", "count", "picks": [{"title", "line"}], "picked", "leaves", "gates"}.
+    From the records of this PC, and for a picked note whose registration another PC made (note_restore rule 4)
+    from one read of the server of what is registered for it (note_restore.register_gate): `gates` holds that
+    answer, which names the claims a merge removes for such a note. A read that fails refuses the merge."""
+    from brity_bridge import analysis_retry, capture_view, note_files, note_restore, outbox, reregister
 
     config_dir = Path(config_dir)
     state_dir = paths.bridge_state_dir(config_dir)
@@ -288,9 +291,27 @@ def plan(config_dir, hashes) -> dict:
         if merge_of(document):
             if attempts[-1].get("ok") is not True:
                 return _refused(UNFINISHED)
+            for leaf in leaves(document):
+                # Every original note is read again at the merge: each has to be on this PC (its own, or taken
+                # from its record in Drive). One that is not here is never merged from the saved text alone.
+                _leaf_document, leaf_state = capture_view._message(state_dir, leaf["source_hash"], account, wait=1.0)
+                if leaf_state == "busy":
+                    return _refused(BUSY)
+                if leaf_state != "saved":
+                    return _refused(UNSAVED)
             rows.extend(leaves(document))
         else:
             rows.append(_leaf_of(source_hash, document))
+    gates: dict = {}
+    try:
+        away = [source_hash for source_hash in picked if note_restore.elsewhere(config_dir, source_hash)]
+    except Exception:  # noqa: BLE001 - whose registration it is cannot be read: nothing is removed
+        return {**_refused(UNREAD), "reason_code": ""}
+    if away:
+        gates = note_restore.register_gate(config_dir, away, client)
+        code = next((gate["code"] or note_restore.CODE_CHECK_FAILED for gate in gates.values() if gate["state"] == "off"), "")
+        if code:
+            return {**_refused(note_files.text(code)), "reason_code": code}
     unique: dict[str, dict] = {}
     for leaf in rows:
         unique.setdefault(leaf["source_hash"], leaf)
@@ -306,8 +327,8 @@ def plan(config_dir, hashes) -> dict:
                  f"첨부 {len(leaf.get('files') or ())}개" if leaf.get("files") else "",
                  "첫 쪽지" if index == 0 else ""]
         picks.append({"title": _text(leaf.get("title")) or "제목 없는 쪽지", "line": " · ".join(part for part in parts if part)})
-    return {"ok": True, "reason": "", "source_hash": merged_hash(leaf["source_hash"] for leaf in ordered),
-            "count": len(ordered), "picks": picks, "picked": picked, "leaves": ordered}
+    return {"ok": True, "reason": "", "reason_code": "", "source_hash": merged_hash(leaf["source_hash"] for leaf in ordered),
+            "count": len(ordered), "picks": picks, "picked": picked, "leaves": ordered, "gates": gates}
 
 
 # ---------- begin: the merged note's own record, written before anything is removed ----------
@@ -356,14 +377,17 @@ def _with_origin(block: str, no: str) -> str:
     return f"{head}\n{FILE_FROM_LINE.format(no=no)}\n{body}"
 
 
-def reread_attachments(leaf_rows: list[dict], documents: dict[str, dict], download_dir: str = "") -> dict:
+def reread_attachments(leaf_rows: list[dict], documents: dict[str, dict], download_dir: str = "",
+                       mark_origin: bool = True) -> dict:
     """Read every file of the original notes again (NOTE-MERGE-01, 2026-12-03). Returns
     {"blocks": [...], "read": [...], "local": [...], "media": [...], "files": [row per file]}.
 
     A row: {"leaf", "name", "path", "state", "method", "ms", "steps"}; state is read | media (a picture or a
     scanned page, sent with the analysis from its file) | same (the same content as an earlier file) |
     unsupported | unread (nothing on this PC read it) | missing (the saved file is not on this PC; C11).
-    Never raises for one file: a file that cannot be read is listed and the rest goes on."""
+    Never raises for one file: a file that cannot be read is listed and the rest goes on.
+    mark_origin=False: the files of one note read for that note itself (reanalyze, a note whose files were
+    fetched from Drive): the blocks carry no "(① 쪽지의 첨부파일)" line."""
     from brity_bridge import attach_read
 
     blocks: list[str] = []
@@ -419,7 +443,7 @@ def reread_attachments(leaf_rows: list[dict], documents: dict[str, dict], downlo
                 if fingerprint:
                     seen[fingerprint] = (no, name)
                 row["state"] = "media" if bundle.media_parts else "read"
-                blocks.append(_with_origin(bundle.block, no))
+                blocks.append(_with_origin(bundle.block, no) if mark_origin else bundle.block)
                 if name not in read:
                     read.append(name)
                 if bundle.media_parts and name not in media:
@@ -462,14 +486,23 @@ def reread_note(document) -> str:
     return "\n".join(lines)
 
 
-def _removal_rows(config_dir: Path, picked: list[str]) -> list[dict]:
-    """One row per Calendar event / Task the picked notes registered (their own outbox entries)."""
-    from brity_bridge import outbox
+def _removal_rows(config_dir: Path, picked: list[str], gates: dict | None = None) -> list[dict]:
+    """One row per Calendar event / Task the picked notes registered: from their own outbox entries, and for a
+    note whose registration another PC made (no entry here) from the claims the server listed as registered in
+    the plan's read (`gates`, note_restore.register_gate). `elsewhere` marks such a row: this PC did not register
+    that item; the server finds it by its claim."""
+    from brity_bridge import note_restore, outbox
 
     rows = []
     for source_hash in picked:
         entry = outbox.read_entry(config_dir, source_hash)
         if not isinstance(entry, dict):
+            gate = (gates or {}).get(source_hash)
+            if isinstance(gate, dict) and gate.get("state") == "ok":
+                for found in note_restore.removal_actions(config_dir, source_hash, gate):
+                    rows.append({"source_hash": source_hash, "action_key": found["action_key"], "kind": found["kind"],
+                                 "google_target_id": found["google_target_id"], "title": _one_line(found["title"], 200),
+                                 "status": "pending", "at": "", "elsewhere": True})
             continue
         results = {r.get("actionKey"): r for r in entry.get("results") or () if isinstance(r, dict)}
         for action in entry.get("actions") or ():
@@ -526,7 +559,7 @@ def begin(config_dir, planned: dict, download_dir: str = "") -> dict:
         "merge": {
             "version": 1, "at": now, "picked": list(planned["picked"]),
             "leaves": [dict(leaf) for leaf in planned["leaves"]],
-            "removals": _removal_rows(config_dir, list(planned["picked"])),
+            "removals": _removal_rows(config_dir, list(planned["picked"]), planned.get("gates")),
             # What reading the files again at the merge found, one row per file (2026-12-03). No file text.
             "files": found["files"],
         },

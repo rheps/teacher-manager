@@ -234,6 +234,14 @@ def rebuild(config_dir, source_hash: str, download_dir):
     body = plain.partition("\n\n[첨부파일:")[0]
     names = [str(name) for name in message.get("local_attachment_names") or () if str(name)]
     folder = Path(str(download_dir or ""))
+    from brity_bridge import note_files
+
+    if note_files.is_note_folder(config_dir, source_hash, message.get("attachment_dir")):
+        # A note taken from another PC: its files are the ones fetched from its Drive folder (note_files), each
+        # checked against the upload's SHA-256. The note is made again only when every one of them is here.
+        folder = note_files.folder(config_dir, source_hash)
+        if note_files.wanted(config_dir, source_hash, document):
+            raise Refused(note_files.text("NOTE_FILES_INCOMPLETE_REGISTER"))
     # The press's own lookup of the files (missing -> AttachmentBlocked("missing") with its sentence).
     attachment_paths = attach_read.resolve_attachment_files(folder, names) if names else ()
     formatted = message.get("formatted_body") if isinstance(message.get("formatted_body"), dict) else None

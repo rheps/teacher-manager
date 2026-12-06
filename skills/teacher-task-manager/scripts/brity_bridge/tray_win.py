@@ -707,21 +707,15 @@ class TrayApp:
                                 emit("fail", result_message)
                             else:
                                 record = self._settled(record)
-                                self._take_over_analysis(record.source_hash)
-                                result = pipeline.run_capture_flow(
-                                    pipeline.CaptureContext(clipboard_text=None, clipboard_html=None),
-                                    self.config_dir,
-                                    self.settings,
-                                    record=record,
-                                    progress=emit,
-                                    attachment_link_ready=self._attachment_link_ready,
-                                    attachment_link_failure=self._attachment_link_failure,
-                                    ai_wait_ok=True,
-                                )
+                                # A note whose registration another PC made (note_restore.press_refusal): the press
+                                # answers from the server's read and nothing is analysed, written or registered.
+                                held = self._elsewhere_press(record, emit)
+                                result = held if held is not None else self._run_press(record, emit)
                                 duplicate = result.stage == "duplicate"
                                 succeeded = bool(result.ok)
-                                self._start_analysis_wait(record, result, queued.session_token)
-                                self._start_auto_outline(record, result, queued.session_token)
+                                if held is None:
+                                    self._start_analysis_wait(record, result, queued.session_token)
+                                    self._start_auto_outline(record, result, queued.session_token)
                                 result_message = result.message
                                 if note:
                                     result_message = result_message + "\n" + note
@@ -732,21 +726,15 @@ class TrayApp:
                                 attachment_paths=(),
                             )
                             record = self._settled(record)
-                            self._take_over_analysis(record.source_hash)
-                            result = pipeline.run_capture_flow(
-                                pipeline.CaptureContext(clipboard_text=None, clipboard_html=None),
-                                self.config_dir,
-                                self.settings,
-                                record=record,
-                                progress=emit,
-                                attachment_link_ready=self._attachment_link_ready,
-                                attachment_link_failure=self._attachment_link_failure,
-                                ai_wait_ok=True,
-                            )
+                            # A note whose registration another PC made (note_restore.press_refusal): the press
+                            # answers from the server's read and nothing is analysed, written or registered.
+                            held = self._elsewhere_press(record, emit)
+                            result = held if held is not None else self._run_press(record, emit)
                             duplicate = result.stage == "duplicate"
                             succeeded = bool(result.ok)
-                            self._start_analysis_wait(record, result, queued.session_token)
-                            self._start_auto_outline(record, result, queued.session_token)
+                            if held is None:
+                                self._start_analysis_wait(record, result, queued.session_token)
+                                self._start_auto_outline(record, result, queued.session_token)
                             result_message = result.message
                             if note:
                                 result_message = result_message + "\n" + note
@@ -872,6 +860,26 @@ class TrayApp:
             emit("fail", text)
             return False, False, text
         log(True, "start")
+        # W12/W13: the note's record is read once (a newer one is taken), what another PC registered for it is
+        # read from the server, and the files this PC lacks are fetched, before anything is rebuilt or sent.
+        from brity_bridge import note_files, note_restore
+
+        ready = note_restore.prepare_change(
+            config_dir, [source_hash], whole=True,
+            progress=lambda text: self._update_batch_status(f"{queued.sequence}번째 쪽지 · {text}"))
+        if ready["stop"]:
+            log(False, f"refused={ready['stop']}")
+            text = note_files.text(ready["stop"]) or note_files.text(note_restore.CODE_CHECK_FAILED)
+            emit("fail", text)
+            return False, False, text
+        if ready.get("taken"):
+            # The note is another one now: its state is looked at again as the button would.
+            view = capture_view.reregister_state(config_dir, source_hash, own_request=True)
+            if not view.get("available"):
+                log(False, "refused=state-after-update")
+                text = note_files.text("NOTE_UPDATED_FROM_OTHER")
+                emit("fail", text)
+                return False, False, text
         try:
             record, note = reregister.rebuild(config_dir, source_hash, Path(self.settings.brity_download_dir))
         except reregister.Refused as error:
@@ -892,11 +900,20 @@ class TrayApp:
                     reason_code=error.reason, progress=emit)
             return False, False, result.message
         self._take_over_analysis(source_hash)
+        settings = self.settings
+        saved = (message_archive.load(paths.bridge_state_dir(config_dir), source_hash) or {}).get("message") or {}
+        if note_files.is_note_folder(config_dir, source_hash, saved.get("attachment_dir")):
+            # The files of a note taken from another PC are in its own fetched folder, not in the Brity download
+            # folder: the run looks for them there (the Drive upload finds each by its content and uses the file
+            # that is in Drive already). Nothing else of the settings is changed, and only for this run.
+            import dataclasses
+
+            settings = dataclasses.replace(settings, brity_download_dir=str(note_files.folder(config_dir, source_hash)))
         with pipeline.capture_trigger(reregister.TRIGGER):
             result = pipeline.run_capture_flow(
                 pipeline.CaptureContext(clipboard_text=None, clipboard_html=None),
                 config_dir,
-                self.settings,
+                settings,
                 record=record,
                 progress=emit,
                 attachment_link_ready=self._attachment_link_ready,
@@ -949,9 +966,25 @@ class TrayApp:
             emit("fail", text)
             return False, False, text
 
+        from brity_bridge import note_drive, note_files, note_restore
+
+        def told(text: str) -> None:
+            self._update_batch_status(f"{queued.sequence}번째 쪽지 · {text}")
+
         document = message_archive.load(state_dir, merged)
         listed = bool(capture_store.read_board_attempts(state_dir, merged, ""))
         if note_merge.merge_of(document):
+            if note_restore.elsewhere(config_dir, merged):
+                # A merged note another PC made and did not finish: its record is read once and what is
+                # registered for it is read from the server before this PC goes on with it.
+                told(note_files.text(note_restore.CODE_CHECKING))
+                checked = (note_restore.check_before_change(config_dir, merged)
+                           if isinstance(note_drive.record_state(config_dir, merged).get("rev"), int) else {"ok": True})
+                code = note_restore.gate_refusal(config_dir, [merged]) if checked.get("ok") else note_restore.CODE_CHECK_FAILED
+                if code:
+                    log(False, f"merge refused={code}")
+                    return stop(note_files.text(code) or note_files.text(note_restore.CODE_CHECK_FAILED))
+                document = message_archive.load(state_dir, merged)
             if listed and not picks:
                 view = capture_view.reregister_state(config_dir, merged, own_request=True)
                 if not view.get("available"):
@@ -959,6 +992,15 @@ class TrayApp:
                     return stop(reregister.ALREADY_TEXT if view.get("reason") == reregister.REASON_REGISTERED
                                 else reregister.NOT_FAILED_TEXT)
         else:
+            # W12/W13: each picked note's record is read once (a newer one is taken), what another PC registered
+            # for a picked note is read from the server (inside plan, which then names the claims to remove), and
+            # the files this PC lacks are fetched, before the merged note is written or anything is removed. A file
+            # that could not be brought here is told as not read again (NOTE-MERGE-01, C11); a fetch that stopped
+            # ends the run with nothing changed.
+            ready = note_restore.prepare_change(config_dir, list(picks or ()), progress=told)
+            if ready["stop"]:
+                log(False, f"merge refused={ready['stop']}")
+                return stop(note_files.text(ready["stop"]) or note_files.text(note_restore.CODE_CHECK_FAILED))
             planned = note_merge.plan(config_dir, picks)
             if not planned["ok"] or planned["source_hash"] != merged:
                 log(False, "merge refused=plan")
@@ -1008,6 +1050,48 @@ class TrayApp:
         # Files the merge could not read again (C11), as a hotkey press says of an unsupported file.
         note = note_merge.reread_note(message_archive.load(state_dir, merged))
         return bool(result.ok), result.stage == "duplicate", result.message + ("\n" + note if note else "")
+
+    def _run_press(self, record, emit):
+        """The press's own run (as before): the waiting analysis of the note is taken over, then run_capture_flow."""
+        self._take_over_analysis(record.source_hash)
+        return pipeline.run_capture_flow(
+            pipeline.CaptureContext(clipboard_text=None, clipboard_html=None),
+            self.config_dir,
+            self.settings,
+            record=record,
+            progress=emit,
+            attachment_link_ready=self._attachment_link_ready,
+            attachment_link_failure=self._attachment_link_failure,
+            ai_wait_ok=True,
+        )
+
+    def _elsewhere_press(self, record, emit):
+        """W5 deviation 4 (settled in W13): a hotkey press on a note whose registration another PC of the account
+        made. This PC has no duplicate mark for it (note_restore rule 4), so the press's own check would not see it
+        as handled and would register it again. The server is read instead (note_restore.press_refusal): None when
+        the press runs as usual (this PC's own note, or a note nothing is registered for anywhere), else the answer
+        of the press. Nothing is written for such an answer."""
+        from brity_bridge import note_files, note_restore
+
+        try:
+            if not note_restore.elsewhere(self.config_dir, record.source_hash):
+                return None
+            code = note_restore.press_refusal(self.config_dir, record.source_hash)
+        except Exception:  # noqa: BLE001 - not known whose it is or what is registered: nothing is done
+            code = note_restore.CODE_CHECK_FAILED
+        if not code:
+            return None
+        try:
+            status_log.append_log(paths.logs_dir(self.config_dir), code == note_restore.CODE_HANDLED_ELSEWHERE,
+                                  "capture", record.source_hash, f"press elsewhere code={code}")
+        except (OSError, ValueError):
+            pass
+        text = note_files.text(code) or note_files.text(note_restore.CODE_CHECK_FAILED)
+        if code == note_restore.CODE_HANDLED_ELSEWHERE:
+            emit("done", text)
+            return pipeline.FlowResult(True, "duplicate", text)
+        emit("fail", text)
+        return pipeline.FlowResult(False, "elsewhere", text)
 
     def _settled(self, record):
         """The record under its note's saved source_hash (DUP-LAYOUT-01), so the automatic outline
@@ -1507,6 +1591,17 @@ class TrayApp:
                 target=note_drive.backfill_loop,
                 args=(lambda: account_sessions.active_config_dir(self._account_root), self._outbox_stop, self._press_idle),
                 name="tm-note-drive-backfill", daemon=True).start()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            # Notes handled on another PC of this account: their records in Drive are taken, and this PC's own
+            # are written, one at a time while no press is being handled (note_restore). Same stop as above.
+            from brity_bridge import note_restore
+
+            threading.Thread(
+                target=note_restore.restore_loop,
+                args=(lambda: account_sessions.active_config_dir(self._account_root), self._outbox_stop, self._press_idle),
+                name="tm-note-restore", daemon=True).start()
         except Exception:  # noqa: BLE001
             pass
 
