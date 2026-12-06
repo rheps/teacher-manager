@@ -21,6 +21,7 @@ TITLE_TEXT = "Teacher Manager"
 _STAGE_TEXTS = {
     "capture": "메신저 화면을 읽는 중이에요…",
     "analyze": "내용을 분석하는 중이에요…",
+    "upload": "첨부파일을 Google Drive에 올리는 중이에요…",
     "register": "Google에 등록하는 중이에요…",
 }
 

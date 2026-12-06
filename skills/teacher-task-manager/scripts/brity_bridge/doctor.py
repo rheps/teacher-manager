@@ -8,10 +8,11 @@ from datetime import datetime
 from pathlib import Path
 
 from brity_bridge import paths, process_win
+from brity_bridge import ai_provider
 from brity_bridge.gemini_analyze import cached_gemini_key_check
 from brity_bridge.google_account import extract_email
 from brity_bridge.hotkey import parse_hotkey
-from brity_bridge.settings import load_settings
+from brity_bridge.settings import CLI_PROVIDERS, hotkey_output_switches, load_settings, normalize_ai_provider
 
 GEMINI_KEY_MISSING_FIX = "Gemini API key가 입력되지 않았어요. 발급받은 값을 붙여넣어 주세요."
 GEMINI_KEY_INVALID_FIX = "Gemini API key가 맞지 않아요. AI Studio에서 다시 복사해 주세요."
@@ -62,6 +63,8 @@ class DoctorDeps:
     # No check runs a local Google tool any more.
     run_command: object = _default_run_command
     gemini_checker: object = cached_gemini_key_check
+    # The chosen company's last explicit [키 확인]; never a network request (COST-01).
+    ai_key_checker: object = ai_provider.cached_key_check
     find_helper_window: object = _default_find_helper_window
     autostart_checker: object = _default_autostart_checker
     python_version: tuple = field(default_factory=lambda: sys.version_info[:3])
@@ -174,9 +177,23 @@ def _identity_checks(profile: dict[str, str]) -> list[CheckResult]:
     return results
 
 
-def _connect_checks(profile: dict[str, str], statuses: dict | None = None) -> list[CheckResult]:
+# HOTKEY-OUT-01: the Google target each hotkey output writes to. A target whose output the teacher
+# turned off is not asked for. The homeroom Tasks list is not here: the attendance side uses it too.
+_OUTPUT_TARGET_FIELDS = {
+    "work_calendar": "업무캘린더ID",
+    "school_calendar": "학사일정캘린더ID",
+    "work_tasks": "업무Tasks목록ID",
+}
+
+
+def unused_target_fields(bridge_settings) -> set[str]:
+    switches = hotkey_output_switches(bridge_settings)
+    return {field for kind, field in _OUTPUT_TARGET_FIELDS.items() if not switches[kind]}
+
+
+def _connect_checks(profile: dict[str, str], statuses: dict | None = None, unused=()) -> list[CheckResult]:
     results: list[CheckResult] = []
-    fields = list(_CONNECT_LINK_FIELDS)
+    fields = [row for row in _CONNECT_LINK_FIELDS if row[2] not in unused]
     if profile.get("담임여부", "") in _HOMEROOM_YES:
         fields.append(_HOMEROOM_TASKS_FIELD)
     for key, label, target, fix in fields:
@@ -197,7 +214,8 @@ def _connect_checks(profile: dict[str, str], statuses: dict | None = None) -> li
 def saved_target_ids(config_dir: Path) -> dict[str, str]:
     """The Google targets this profile uses; the homeroom list only for a homeroom teacher."""
     profile = _read_profile_csv_values(Path(config_dir))
-    fields = list(_CONNECT_LINK_FIELDS)
+    unused = unused_target_fields(load_settings(paths.settings_path(Path(config_dir))))
+    fields = [row for row in _CONNECT_LINK_FIELDS if row[2] not in unused]
     if profile.get("담임여부", "") in _HOMEROOM_YES:
         fields.append(_HOMEROOM_TASKS_FIELD)
     return {target: profile[target] for _key, _label, target, _fix in fields if profile.get(target)}
@@ -223,11 +241,89 @@ def _signin_checks(identity: dict | None) -> list[CheckResult]:
     return rows
 
 
+def _ai_key_check(deps: DoctorDeps, bridge_settings, provider: str) -> CheckResult:
+    """The key of the company the teacher chose instead of Gemini (AI-PROVIDER-01)."""
+    name = ai_provider.LABELS[provider]
+    label = f"{name} API key"
+    key_status, key_detail = deps.ai_key_checker(provider, getattr(bridge_settings, f"{provider}_api_key", ""))
+    common = {"card": "connect", "tab": "ai", "target": f"{provider}_api_key"}
+    if key_status == "unchecked":
+        return CheckResult("connect.gemini-key", label, None, key_detail, **common)
+    if key_status == "ok":
+        return CheckResult("connect.gemini-key", label, True, "key가 정상이에요", **common)
+    if key_status == "rate-limited":
+        return CheckResult("connect.gemini-key", label, True, f"{name} 요청 한도에 걸렸어요. 잠시 뒤 다시 확인해 주세요.", **common)
+    fix = {
+        "missing": f"{name} API key가 입력되지 않았어요. 발급받은 값을 붙여넣어 주세요.",
+        "invalid": f"{name} API key가 맞지 않아요. 발급 페이지에서 다시 복사해 주세요.",
+        "billing": f"{name} 결제 잔액이 없거나 사용 한도에 닿았어요. {name} 결제 화면에서 확인해 주세요.",
+        "network": f"AI 서버({ai_provider.HOSTS[provider]})에 닿지 못했어요. 학교 인터넷이 이 주소를 막을 수 있어요.",
+        "service-unavailable": f"{name} 서버가 지금 응답하지 못했어요. 키를 바꾸지 말고 잠시 뒤 다시 확인해 주세요.",
+        "forbidden": f"{name}에서 이 키의 사용을 허용하지 않았어요.",
+    }.get(key_status, f"{name}가 키 확인 요청을 처리하지 못했어요. 키 오류로 확인된 것은 아닙니다.")
+    detail = "아직 입력하지 않았어요" if key_status == "missing" else (key_detail or key_status)
+    return CheckResult("connect.gemini-key", label, False, detail, fix, **common)
+
+
+AI_MODEL_FIX = "Teacher Manager의 [연결] → [AI 연결]에서 [모델 목록 새로 받기]를 누른 뒤 AI 모델을 골라 주세요."
+
+
+def _ai_model_check(bridge_settings, settings_path: Path) -> CheckResult | None:
+    """A key is saved but no model of the chosen company can be sent (none picked, or not in the
+    list this PC fetched): every analysis would end with model-unavailable. Saved settings and
+    the cached list only, no request. The two earlier Gemini ids need no list."""
+    provider = normalize_ai_provider(getattr(bridge_settings, "ai_provider", "gemini"))
+    if not str(getattr(bridge_settings, f"{provider}_api_key", "") or "").strip():
+        return None  # no key is the optional key row's business
+    model = getattr(bridge_settings, f"{provider}_model", "")
+    if ai_provider.model_sendable(provider, model, ai_provider.cached_model_ids(settings_path, provider)):
+        return None
+    return CheckResult(
+        "connect.ai-model", "AI 모델", False, "모델을 골라 주세요", AI_MODEL_FIX,
+        card="connect", tab="ai", target=f"{provider}_model",
+    )
+
+
+AI_CLI_CHECK_MAX_AGE_SECONDS = 30 * 60
+
+
+def _ai_cli_check(provider: str) -> CheckResult:
+    """The teacher's own program (AI-CLI-01), only when it is the chosen AI. Files on this PC and
+    this process's last [확인] only: no program is started and no model is called (COST-01)."""
+    from brity_bridge import ai_cli
+
+    name = ai_cli.LABELS[provider]
+    common = {"card": "connect", "tab": "ai", "target": f"{provider}_status"}
+    where = "Teacher Manager의 [연결] → [AI 연결]"  # CONNECT-AI-TAB-01
+    form = ai_cli.installed_form(provider)
+    # A [확인] older than this is not evidence of the state now: the row goes back to grey (C6, C8).
+    state = (ai_cli.cached_status(provider, max_age=AI_CLI_CHECK_MAX_AGE_SECONDS) or {}).get("state")
+    # AI-INSTALL-01: the install is in 설정; the sign-in state is read when the 연결 screen opens.
+    setup = "Teacher Manager의 [설정] → AI CLI 설치하기"
+    if not form or state == "missing":
+        return CheckResult("connect.gemini-key", name, False, "설치되지 않았어요",
+                           f"{setup}에서 [설치하기]를 눌러 주세요.", **common)
+    if form == "wrapper" or state == "unverified":
+        return CheckResult("connect.gemini-key", name, False, "확인할 수 없는 설치예요",
+                           f"{setup}에서 [설치하기]를 눌러 주세요.", **common)
+    if state == "login":
+        return CheckResult("connect.gemini-key", name, False, "로그인이 필요해요",
+                           f"{where}에서 [로그인하러 가기]를 눌러 주세요.", **common)
+    if state == "ready":
+        return CheckResult("connect.gemini-key", name, True, "설치됨 · 로그인됨", **common)
+    return CheckResult("connect.gemini-key", name, None, f"설치되어 있어요. 로그인 상태는 {where}를 열면 확인해요.", **common)
+
+
 def _gemini_check(deps: DoctorDeps, bridge_settings) -> CheckResult:
+    provider = getattr(bridge_settings, "ai_provider", "gemini")
+    if provider in CLI_PROVIDERS:
+        return _ai_cli_check(provider)
+    if provider in ("openai", "anthropic"):
+        return _ai_key_check(deps, bridge_settings, provider)
     key_status, key_detail = deps.gemini_checker(
         bridge_settings.gemini_api_key, bridge_settings.gemini_model
     )
-    common = {"card": "connect", "tab": "messenger", "target": "gemini_api_key"}
+    common = {"card": "connect", "tab": "ai", "target": "gemini_api_key"}
     if key_status == "unchecked":
         return CheckResult("connect.gemini-key", "Gemini API key", None, key_detail, **common)
     if key_status == "ok":
@@ -239,7 +335,7 @@ def _gemini_check(deps: DoctorDeps, bridge_settings) -> CheckResult:
         "invalid": GEMINI_KEY_INVALID_FIX,
         "network": GEMINI_NETWORK_FIX,
         "service-unavailable": "Google Gemini가 일시적으로 응답하지 못했어요. 키를 바꾸지 말고 잠시 후 다시 확인해 주세요.",
-        "model-unavailable": "Gemini 3.5 Flash-Lite 모델을 사용할 수 없어요. 키를 발급한 계정에서 이 모델을 쓸 수 있는지 확인해 주세요.",
+        "model-unavailable": "선택한 Gemini 모델을 사용할 수 없어요. 키를 발급한 계정에서 이 모델을 쓸 수 있는지 확인해 주세요.",
         "forbidden": "Google AI Studio에서 키의 사용 권한을 확인해 주세요.",
     }.get(key_status, "Google이 키 확인 요청을 처리하지 못했어요. 키 오류로 확인된 것은 아닙니다.")
     detail = "아직 입력하지 않았어요" if key_status == "missing" else (key_detail or key_status)
@@ -264,7 +360,10 @@ def run_doctor_checks(
 
     bridge_settings = load_settings(paths.settings_path(config_dir))
     results.append(_gemini_check(deps, bridge_settings))
-    results.extend(_connect_checks(profile, target_statuses))
+    model_row = _ai_model_check(bridge_settings, paths.settings_path(config_dir))
+    if model_row is not None:
+        results.append(model_row)
+    results.extend(_connect_checks(profile, target_statuses, unused_target_fields(bridge_settings)))
     results.extend(_signin_checks(identity))
 
     try:

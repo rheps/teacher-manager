@@ -48,6 +48,75 @@ def task_title_without_period_suffix(title: str) -> str:
     return _TASK_PERIOD_SUFFIX_RE.sub("", str(title or "")).strip()
 
 
+# PERIOD-STATED-01 (owner 2026-11-30 「붙이지 마」): a work title ends in "(n교시)" only when the note itself
+# gives a period or a clock time for that item. The program can tell when the note names the item's day:
+# if every line that names that day has neither a period nor a clock time, the suffix is the time block's
+# own period (업무 시간 배치), not the note's, and it is taken off. A day the note does not name in digits
+# ("내일", "금요일") is left to the analysis rule.
+_NOTE_CLOCK_RE = re.compile(r"\d{1,2}\s?:\s?\d{2}|\d{1,2}\s?시(?!간)")
+_NOTE_PERIOD_RE = re.compile(r"\d\s*교시")
+
+
+def _day_patterns(day: date) -> re.Pattern:
+    month, dom = day.month, day.day
+    return re.compile(rf"(?<!\d){month}\s?월\s?{dom}\s?일|(?<![\d.])0?{month}\s?[./]\s?0?{dom}(?!\d)")
+
+
+_NOTE_DEADLINE_RE = re.compile(r"까지|기한|마감")
+_BLOCK_MAX = timedelta(hours=4)
+
+
+def _block_at_day_end(payload: dict, work_end: str) -> dict | None:
+    """The event's start and end moved so that it ends at the teacher's leaving time on its own day, with
+    the length the analysis gave. None when the leaving time or the block cannot be read: nothing is guessed."""
+    clock = re.fullmatch(r"\s*([01]?\d|2[0-3]):([0-5]\d)\s*", str(work_end or ""))
+    try:
+        start = datetime.fromisoformat(str(payload["start"]["dateTime"]))
+        end = datetime.fromisoformat(str(payload["end"]["dateTime"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not clock or start.tzinfo is None or end.tzinfo is None or not timedelta(0) < end - start <= _BLOCK_MAX:
+        return None
+    new_end = start.replace(hour=int(clock.group(1)), minute=int(clock.group(2)), second=0, microsecond=0)
+    new_start = new_end - (end - start)
+    if new_start.date() != start.date():
+        return None
+    return {"start": {**payload["start"], "dateTime": new_start.isoformat()}, "end": {**payload["end"], "dateTime": new_end.isoformat()}}
+
+
+def drop_unstated_period_suffix(
+    actions: list[CheckedAction], note_text: str, sent_at: str = "", work_end: str = "",
+) -> list[CheckedAction]:
+    """Work events the note gives only a date for (PERIOD-STATED-01): no "(n교시)" suffix, and a deadline
+    ("…까지", 기한, 마감) ends at the teacher's leaving time (owner 2026-11-30: an all-day entry goes unseen).
+    action_key stays, so duplicate protection is the same for old and new notes. Without a readable leaving
+    time the block stays where the analysis put it."""
+    sent_clock = (re.search(r"\d{1,2}:\d{2}", str(sent_at or "")) or [""])[0]
+    lines = [line for line in str(note_text or "").splitlines() if not (sent_clock and sent_clock in line)]
+    result = []
+    for action in actions:
+        start = action.payload.get("start", {}) if action.kind == "calendar" else {}
+        if action.target != "work_calendar" or not isinstance(start, dict) or not start.get("dateTime"):
+            result.append(action)
+            continue
+        try:
+            day = date.fromisoformat(str(start["dateTime"])[:10])
+        except ValueError:
+            result.append(action)
+            continue
+        named = [line for line in lines if _day_patterns(day).search(line)]
+        if named and not any(_NOTE_CLOCK_RE.search(_day_patterns(day).sub(" ", line)) or _NOTE_PERIOD_RE.search(line) for line in named):
+            title = str(action.payload.get("summary", "") or "")
+            payload = {**action.payload, "summary": task_title_without_period_suffix(title)}
+            moved = _block_at_day_end(payload, work_end) if any(_NOTE_DEADLINE_RE.search(line) for line in named) else None
+            if moved:
+                payload.update(moved)
+            action = CheckedAction(kind=action.kind, target=action.target, google_id=action.google_id,
+                                   payload=payload, action_key=action.action_key)
+        result.append(action)
+    return result
+
+
 def _real_newlines(text) -> str:
     """AI가 줄바꿈 대신 적은 역슬래시+n 두 글자를 실제 줄바꿈으로 바꾼다(캘린더 설명·할 일 메모)."""
     return str(text).replace("\\r\\n", "\n").replace("\\n", "\n")
@@ -116,7 +185,9 @@ def _parse_task_reference_date(
     return parsed.astimezone(_SEOUL_TIMEZONE).date()
 
 
-def _check_event(event: dict, index: int, profile_calendars: dict, problems: list[str]) -> CheckedAction | None:
+def _check_event(
+    event: dict, index: int, profile_calendars: dict, problems: list[str], unused_targets=(),
+) -> CheckedAction | None:
     label = f"calendar_events[{index}]"
     target = event["target"]
     id_field = CALENDAR_TARGET_ID_FIELDS.get(target)
@@ -124,7 +195,8 @@ def _check_event(event: dict, index: int, profile_calendars: dict, problems: lis
         problems.append(f"{label} 허용되지 않은 대상")
         return None
     google_id = profile_calendars.get(id_field, "")
-    if not google_id:
+    # HOTKEY-OUT-01: a calendar the teacher turned off is never written to, so its ID may be empty.
+    if not google_id and target not in unused_targets:
         problems.append(f"{label} 대상 {target}의 실제 ID가 설정에 없음")
         return None
 
@@ -234,8 +306,45 @@ def _notice_payload(notice, homeroom_enabled: bool) -> dict | None:
     return payload
 
 
+def filter_proposal(proposal: dict, outputs: dict) -> dict:
+    """HOTKEY-OUT-01: leave out, before any check, what the teacher turned off.
+
+    Work events are kept while work Tasks is on: the Tasks items are made from them, and the
+    events themselves are dropped after that step (drop_unused_events).
+    """
+    keep_work = outputs.get("work_calendar", True) or outputs.get("work_tasks", True)
+    kept = dict(proposal)
+    kept["calendar_events"] = [
+        event for event in proposal.get("calendar_events") or []
+        if not isinstance(event, dict)
+        or (keep_work if event.get("target") == "work_calendar"
+            else outputs.get("school_calendar", True) if event.get("target") == "school_calendar" else True)
+    ]
+    if not outputs.get("homeroom_tasks", True):
+        kept["tasks"] = [task for task in proposal.get("tasks") or []
+                         if not isinstance(task, dict) or task.get("target") != "homeroom_tasks"]
+    return kept
+
+
+def has_switched_off_items(proposal: dict, outputs_off) -> bool:
+    """True when the AI proposed at least one item of a kind the teacher turned off."""
+    off = set(outputs_off or ())
+    for key in ("calendar_events", "tasks"):
+        for item in proposal.get(key) or []:
+            if isinstance(item, dict) and item.get("target") in off:
+                return True
+    return False
+
+
+def drop_unused_events(actions: list[CheckedAction], outputs: dict) -> list[CheckedAction]:
+    """HOTKEY-OUT-01: remove the events of a calendar that is turned off (after the Tasks copies)."""
+    return [action for action in actions
+            if action.kind != "calendar" or outputs.get(action.target, True)]
+
+
 def check_proposal(
-    proposal: dict, profile: dict, notice_sheet_id: str = "", today: date | None = None
+    proposal: dict, profile: dict, notice_sheet_id: str = "", today: date | None = None,
+    unused_targets=(),
 ) -> list[CheckedAction]:
     problems: list[str] = []
     actions: list[CheckedAction] = []
@@ -243,7 +352,7 @@ def check_proposal(
     reference_date = today or date.today()
 
     for index, event in enumerate(proposal.get("calendar_events", [])):
-        action = _check_event(event, index, profile_calendars, problems)
+        action = _check_event(event, index, profile_calendars, problems, unused_targets)
         if action is not None:
             actions.append(action)
 
@@ -277,7 +386,9 @@ def check_proposal(
     return actions
 
 
-def add_work_task_copies(actions: list[CheckedAction], profile: dict) -> list[CheckedAction]:
+def add_work_task_copies(
+    actions: list[CheckedAction], profile: dict, *, list_required: bool = False,
+) -> list[CheckedAction]:
     """업무 캘린더 일정마다 업무 할일 목록에 같은 제목의 체크리스트 항목을 덧붙인다.
 
     업무Tasks목록이 아직 연결되지 않았으면 아무것도 더하지 않는다. AI 제안이 아니라
@@ -286,6 +397,10 @@ def add_work_task_copies(actions: list[CheckedAction], profile: dict) -> list[Ch
     tasklist_id = str(profile.get("calendars", {}).get("work_tasks_id") or "")
     result = list(actions)
     if not tasklist_id:
+        # HOTKEY-OUT-01: with the work calendar off the Tasks copy is the only thing a work event
+        # makes, so a missing list is said as the cause instead of making nothing.
+        if list_required and any(a.kind == "calendar" and a.target == "work_calendar" for a in actions):
+            raise CheckError(["업무 Tasks 대상 work_tasks의 실제 ID가 설정에 없음"])
         return result
 
     existing_keys = {action.action_key for action in actions}
@@ -296,8 +411,11 @@ def add_work_task_copies(actions: list[CheckedAction], profile: dict) -> list[Ch
         date_text = start.get("date") or str(start.get("dateTime", ""))[:10]
         if not date_text:
             continue
-        title = task_title_without_period_suffix(action.payload.get("summary", ""))
-        key = build_action_key("task", "work_tasks", date_text, title)
+        # TITLE-SAME-01 (owner 2026-11-27 「같은 제목으로 달게 해줘」, 교시 「있으면 좋겠어」): the work task copy takes
+        # the event's title unchanged, period suffix included, so the two lines read as one thing. Its key stays
+        # the one built from the title without the suffix: duplicate protection is the same for old and new notes.
+        title = str(action.payload.get("summary", "") or "").strip()
+        key = build_action_key("task", "work_tasks", date_text, task_title_without_period_suffix(title))
         if key in existing_keys:
             continue
         existing_keys.add(key)

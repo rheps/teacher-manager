@@ -37,10 +37,31 @@ from brity_bridge import (
     process_win,
     recovery,
 )
-from brity_bridge.doctor import CheckResult, DoctorDeps, _default_run_command, run_doctor_checks, saved_target_ids
+from brity_bridge.doctor import (
+    CheckResult, DoctorDeps, _default_run_command, run_doctor_checks, saved_target_ids, unused_target_fields,
+)
 from brity_bridge.gemini_analyze import check_gemini_key
 from brity_bridge.hotkey import MODIFIER_ORDER, parse_hotkey
-from brity_bridge.settings import load_settings, normalize_gemini_model, save_settings
+from brity_bridge import ai_cli, ai_cli_setup, ai_provider
+from brity_bridge.settings import (
+    AI_PROVIDERS,
+    ALL_AI_PROVIDERS,
+    CLI_PROVIDERS,
+    SUMMARY_GEMINI_MODEL,
+    effort_notice,
+    legacy_gemini_effort,
+    summary_selection,
+    valid_model_id,
+    load_settings,
+    normalize_ai_effort,
+    normalize_ai_model,
+    normalize_ai_provider,
+    GOOGLE_ACCOUNT_KINDS,
+    normalize_gemini_model,
+    normalize_ai_fields,
+    GEMINI_MODEL,
+    save_settings,
+)
 from dashboard import version
 
 HELPER_WINDOW_CLASS = "BrityBridgeTrayWindow"
@@ -137,8 +158,362 @@ def home_checks(config_dir: Path, deps: HomeCheckDeps | None = None, *, identity
 
 
 def verify_gemini_key(api_key: str, model: str, transport=None) -> tuple[str, str]:
-    # AI-KEY-02: any saved or legacy model id is checked as the one Flash-Lite model.
+    # Reads this one model's metadata (no generation). The connection screen uses check_ai_key.
     return check_gemini_key(api_key, normalize_gemini_model(model), transport=transport)
+
+
+def check_ai_key(config_dir: Path, provider: str, api_key: str, transport=None) -> dict:
+    """[키 확인] (OpenAI, Anthropic: also [모델 목록 새로 받기]): one model-list call (AI-PROVIDER-01).
+
+    A list call generates nothing (COST-01, CONN-20). A good answer is remembered in memory
+    under a digest of the key and the list is cached without the key. A failed call keeps the
+    earlier list, so the saved model is never replaced by a guess.
+    Gemini (AI-KEY-04): Flash-Lite is the only model, so its key is checked by reading that one
+    model's metadata and no Gemini model list is fetched or kept.
+    """
+    provider = normalize_ai_provider(provider)
+    api_key = str(api_key or "").strip()
+    settings_path = paths.settings_path(Path(config_dir))
+    if provider == "gemini":
+        if api_key and not ai_provider.key_sendable(api_key):
+            status, detail = "invalid", "key-characters"  # cannot go in a header; nothing was sent
+        else:
+            status, detail = check_gemini_key(api_key, GEMINI_MODEL, transport=transport)
+        models = []
+    else:
+        status, detail, models = ai_provider.list_models(provider, api_key, transport)
+    if status != "missing":
+        ai_provider.remember_key_check(provider, api_key, (status, detail))
+    if status == "ok" and provider != "gemini":
+        ai_provider.save_model_list(ai_provider.models_cache_path(settings_path), provider, models)
+    return {"status": status, "detail": detail, "provider": provider, "ai": ai_view(config_dir)}
+
+
+def check_ai_cli(config_dir: Path, provider: str, checker=None) -> dict:
+    """The [확인] button of a CLI company (AI-CLI-01): find the program, check who signed it, read
+    its version and ask its own status command whether it is signed in. No model is called."""
+    if provider not in CLI_PROVIDERS:
+        raise ValueError("AI 프로그램 이름이 올바르지 않아요")
+    status = (checker or ai_cli.check_status)(provider)
+    return {"provider": provider, "status": status, "ai": ai_view(config_dir)}
+
+
+def _cli_provider(provider) -> str:
+    if provider not in CLI_PROVIDERS:
+        raise ValueError("AI 프로그램 이름이 올바르지 않아요")
+    return provider
+
+
+def _cli_job(config_dir: Path, provider: str, job: dict) -> dict:
+    """A job's state for the screen. The whole AI view rides along only when the job has ended
+    (its status line was checked again); a running job sends the few numbers alone."""
+    made = {"provider": provider, **job}
+    if job.get("phase") not in ai_cli_setup.RUNNING:
+        made["ai"] = ai_view(config_dir)
+    return made
+
+
+def ai_cli_programs(config_dir: Path) -> dict:
+    """설정의 AI CLI 설치하기 줄 (AI-INSTALL-01, CLI-UPDATE-01): the three programs, whether each one's file
+    is on this PC, its install job and its update job. File existence and this process's memory only; nothing is run."""
+    # AI-CLI-02 (owner 2026-12-03): the screen is where the teacher waits for the install (setup step 7's [다음]
+    # waits for it), so asking for the state also makes sure the one automatic install of this app run has
+    # started (installed app only; it starts once per process, see start_ai_cli_auto_install).
+    try:
+        start_ai_cli_auto_install(config_dir)
+    except Exception:  # noqa: BLE001 - an install never stops the screen
+        pass
+    running = ai_cli_setup.auto_install_running() or bool(_auto_install_thread is not None and _auto_install_thread.is_alive())
+    # The saved result is read from where this run's automatic install writes it (the app start passes its own folder).
+    state_dir = _auto_install_config_dir if _auto_install_config_dir is not None else Path(config_dir)
+    return {"programs": ai_cli_setup.programs(state_dir), "attempts": ai_cli_setup.AUTO_ATTEMPTS,
+            "auto": "running" if running else "idle"}
+
+
+_auto_install_thread = None
+_auto_install_started = False
+_auto_install_config_dir = None
+_auto_install_lock = threading.Lock()
+
+
+def start_ai_cli_auto_install(config_dir: Path, deps=None, frozen=None):
+    """App start (AI-INSTALL-01): in the installed app only, one background thread installs the
+    programs that are not on this PC. A source run and an automatic test never download anything.
+    Returns the thread, or None when nothing was started."""
+    global _auto_install_thread, _auto_install_started, _auto_install_config_dir
+    if not (getattr(sys, "frozen", False) if frozen is None else frozen):
+        return None
+    # Once per app run (owner 2026-12-03): a failure another attempt can change is tried at the next app start.
+    with _auto_install_lock:
+        if _auto_install_started:
+            return None
+        _auto_install_started = True
+        _auto_install_config_dir = Path(config_dir)
+        logs_dir = paths.logs_dir(Path(config_dir))
+        _auto_install_thread = threading.Thread(
+            target=ai_cli_setup.auto_install_all, args=(Path(config_dir), logs_dir, deps),
+            name="cli-auto-install", daemon=True)
+        _auto_install_thread.start()
+        return _auto_install_thread
+
+
+def start_ai_cli_install(config_dir: Path, provider: str, deps=None) -> dict:
+    """[설치하기] (AI-INSTALL-01): one background install job of one program from its company,
+    at most ai_cli_setup.AUTO_ATTEMPTS attempts in total."""
+    provider = _cli_provider(provider)
+    started = ai_cli_setup.start_install(provider, paths.logs_dir(Path(config_dir)), deps)
+    return {**_cli_job(config_dir, provider, ai_cli_setup.install_status(provider)), **started}
+
+
+def start_ai_cli_update(config_dir: Path, provider: str, deps=None) -> dict:
+    """[업데이트] (CLI-UPDATE-01): one background run of one installed program's own update command,
+    the routine the automatic update uses."""
+    provider = _cli_provider(provider)
+    return ai_cli_setup.start_update(Path(config_dir), provider, deps)
+
+
+def ai_cli_install_status(config_dir: Path, provider: str) -> dict:
+    provider = _cli_provider(provider)
+    return _cli_job(config_dir, provider, ai_cli_setup.install_status(provider))
+
+
+def cancel_ai_cli_install(config_dir: Path, provider: str) -> dict:
+    provider = _cli_provider(provider)
+    return _cli_job(config_dir, provider, ai_cli_setup.cancel_install(provider))
+
+
+def start_ai_cli_login(config_dir: Path, provider: str, deps=None) -> dict:
+    """[로그인하러 가기] (AI-CLI-02): the program's own sign-in is started and its status command
+    is asked until the teacher is signed in. No password, code or token passes through the app."""
+    provider = _cli_provider(provider)
+    started = ai_cli_setup.start_login(provider, paths.logs_dir(Path(config_dir)), deps)
+    return {**_cli_job(config_dir, provider, ai_cli_setup.login_status(provider)), **started}
+
+
+def start_ai_cli_switch(config_dir: Path, provider: str, deps=None) -> dict:
+    """[다른 계정으로 로그인] (AI-CLI-ACCT-01, owner 2026-12-03): the program's own sign-out, then its sign-in.
+    Its state is the sign-in's (ai_cli_login_status, ai_cli_login_cancel)."""
+    provider = _cli_provider(provider)
+    started = ai_cli_setup.start_switch(provider, paths.logs_dir(Path(config_dir)), deps)
+    return {**_cli_job(config_dir, provider, ai_cli_setup.login_status(provider)), **started}
+
+
+def ai_cli_login_status(config_dir: Path, provider: str) -> dict:
+    provider = _cli_provider(provider)
+    return _cli_job(config_dir, provider, ai_cli_setup.login_status(provider))
+
+
+def cancel_ai_cli_login(config_dir: Path, provider: str) -> dict:
+    provider = _cli_provider(provider)
+    return _cli_job(config_dir, provider, ai_cli_setup.cancel_login(provider))
+
+
+def set_ai_cli_auto_update(config_dir: Path, enabled) -> dict:
+    """The box 새 버전이 나오면 자동으로 업데이트: this one value is saved and read back."""
+    if not isinstance(enabled, bool):
+        raise ValueError("자동 업데이트 선택이 올바르지 않아요")
+    settings_path = paths.settings_path(Path(config_dir))
+    saved = load_settings(settings_path)
+    saved.ai_cli_auto_update = enabled
+    _write_owned_settings(settings_path, saved, ("ai_cli_auto_update",))
+    return {"enabled": load_settings(settings_path).ai_cli_auto_update}
+
+
+HOTKEY_OUTPUT_SETTING_FIELDS = (
+    "out_work_calendar", "out_school_calendar", "out_work_tasks", "out_homeroom_tasks",
+    "auto_outline", "out_chat_students", "out_chat_parents", "out_drive_files",
+)
+
+
+def set_hotkey_outputs(config_dir: Path, updates) -> dict:
+    """HOTKEY-OUT-01: the boxes of [경기도 교육청 Brity messenger에서 단축키를 눌렀을 때 생성할 것]. Only these values are changed;
+    they are saved and read back. The helper reads the settings at each press, so no restart."""
+    if not isinstance(updates, dict) or not updates or set(updates) - set(HOTKEY_OUTPUT_SETTING_FIELDS):
+        raise ValueError("단축키로 만들 것 선택이 올바르지 않아요")
+    if any(not isinstance(value, bool) for value in updates.values()):
+        raise ValueError("단축키로 만들 것 선택이 올바르지 않아요")
+    settings_path = paths.settings_path(Path(config_dir))
+    saved = load_settings(settings_path)
+    for key, value in updates.items():
+        setattr(saved, key, value)
+    _write_owned_settings(settings_path, saved, tuple(updates))
+    saved = load_settings(settings_path)
+    return {key: getattr(saved, key) for key in HOTKEY_OUTPUT_SETTING_FIELDS}
+
+
+def ai_view(config_dir: Path) -> dict:
+    """What the AI part of the connection screen needs besides the saved settings: each
+    company's cached model list with the time it was fetched, the last key check of the saved
+    keys (memory only), and the rough cost table. No key is in it."""
+    settings_path = paths.settings_path(Path(config_dir))
+    saved = load_settings(settings_path)
+    cache = ai_provider.load_model_cache(ai_provider.models_cache_path(settings_path))
+    companies = {}
+    pricing = {}
+    efforts = {}
+    for provider in AI_PROVIDERS:
+        entry = cache.get(provider) or {}
+        models = list(entry.get("models") or [])
+        key = getattr(saved, f"{provider}_api_key", "")
+        companies[provider] = {
+            "models": models,
+            "fetched_at": entry.get("fetched_at") or "",
+            "key_status": ai_provider.cached_key_check(provider, key)[0],
+        }
+        labels = {row["id"]: str(row.get("label") or "") for row in models}
+        for model_id in [*labels, getattr(saved, f"{provider}_model", "")]:
+            info = ai_provider.price_info(model_id, labels.get(model_id, ""))
+            if info:
+                pricing[model_id] = info
+        # Levels each model takes: the company's list (Anthropic), else the dated table; a model
+        # neither knows is left out and the screen offers the company's whole list with a hint.
+        listed = {row["id"]: row.get("efforts") for row in models}
+        shipped = ai_provider.ALLOWED_GEMINI_MODELS if provider == "gemini" else ()
+        known = {}
+        for model_id in [*listed, getattr(saved, f"{provider}_model", ""), *shipped]:
+            levels = ai_provider.model_efforts(provider, model_id, listed.get(model_id))
+            if model_id and levels is not None:
+                known[model_id] = levels
+        efforts[provider] = {"all": list(ai_provider.EFFORT_LEVELS[provider]), "models": known}
+    summary_company, summary_model, summary_effort, summary_chosen = summary_selection(saved)
+    # Models offered only under 전체 (AI-PROVIDER-01, 2026-11-23) and their one-line note. Applied
+    # here, not when the list is fetched, so a list cached earlier follows the same table.
+    notes = {}
+    for provider, entry in companies.items():
+        for row in entry["models"]:
+            if not ai_provider.recommended_model(provider, row["id"]):
+                row["recommended"] = False
+            note = ai_provider.model_note(provider, row["id"])
+            if note:
+                notes[row["id"]] = note
+    return {
+        "companies": companies,
+        "saved": {
+            "ai_provider": saved.ai_provider,
+            "google_account_kind": saved.google_account_kind,
+            **{field: getattr(saved, field) for field in (*AI_MODEL_FIELDS, *AI_EFFORT_FIELDS)},
+            **{field: getattr(saved, field) for field in SUMMARY_FIELDS},
+        },
+        # The outline summary's model in effect (SUMMARY-OUTLINE-01): the teacher's choice for this
+        # company, else the default. `defaults` is what each company falls back to.
+        "summary": {
+            "provider": summary_company, "model": summary_model, "effort": summary_effort,
+            "chosen": summary_chosen, "gemini_default": SUMMARY_GEMINI_MODEL,
+            "gemini_default_effort": legacy_gemini_effort(SUMMARY_GEMINI_MODEL),
+            # A dated one-line note naming a better (slower) Gemini model, only when this key's
+            # list has it. The screen hides it when that model is the one chosen.
+            "better_model": ai_provider.summary_better_model(
+                "gemini", [row["id"] for row in companies.get("gemini", {}).get("models", [])]),
+            "better_note": ai_provider.SUMMARY_BETTER_NOTE,
+            # A dated one-line note shown when the chosen model's id has this stem (Flash-Lite).
+            "lite_stem": ai_provider.SUMMARY_LITE_STEM,
+            "lite_note": ai_provider.SUMMARY_LITE_NOTE,
+        },
+        "model_notes": notes,
+        # AI-CLI-01: the two programs the teacher may have installed (names, fixed model list,
+        # words for the screen, this process's last [확인]). Nothing is run to build this.
+        "cli": ai_cli.view(saved),
+        # AI-CLI-02: a running or just-ended install / sign-in wait, and the daily update box.
+        "cli_setup": ai_cli_setup.snapshot(),
+        "cli_auto_update": saved.ai_cli_auto_update,
+        # Rough cost per note and (Gemini) whether a free tier exists, for models in the table.
+        "pricing": pricing,
+        "efforts": efforts,
+        "effort_date": ai_provider.EFFORT_TABLE_DATE,
+        "price_date": ai_provider.PRICE_TABLE_DATE,
+        # Date comparison only, no request: an old table shows no amount (AI-PROVIDER-01).
+        "price_stale": ai_provider.price_table_stale(),
+        "pages": ai_provider.PRICE_PAGES,
+        "recommended_limit": ai_provider.RECOMMENDED_LIMIT,
+        # Rough free requests a day are in "pricing" (free_daily); this is the day they were read.
+        "free_limit_date": ai_provider.FREE_LIMIT_DATE,
+        # {"provider", "model"} when an analysis set this model's effort back to the default.
+        "effort_notice": (lambda found: {"provider": found[0], "model": found[1]} if found else None)(
+            effort_notice(saved)
+        ),
+    }
+
+
+AI_KEY_FIELDS = tuple(f"{provider}_api_key" for provider in AI_PROVIDERS)
+# The two CLI programs (AI-CLI-01) have a model and an effort but no key.
+AI_MODEL_FIELDS = tuple(f"{provider}_model" for provider in ALL_AI_PROVIDERS)
+AI_EFFORT_FIELDS = tuple(f"{provider}_effort" for provider in ALL_AI_PROVIDERS)
+SUMMARY_FIELDS = ("summary_provider", "summary_model", "summary_effort")
+# Written together whenever any AI field is saved, so a settings file from before the choice
+# never ends up half-migrated (its model would be read under the newer, wider rule).
+_AI_SCOPE_BASE = ("ai_provider", "gemini_model", "gemini_effort", "ai_effort_notice")
+
+
+def apply_ai_updates(candidate, updates: dict) -> list[str]:
+    """Copy checked AI fields onto `candidate`; return the companies whose key changed."""
+    changed_keys = []
+    for field in AI_KEY_FIELDS:
+        if field in updates:
+            value = updates[field]
+            if not isinstance(value, str):
+                raise ValueError("API 키 모양이 올바르지 않아요")
+            if value.strip() != getattr(candidate, field):
+                changed_keys.append(field.removesuffix("_api_key"))
+            setattr(candidate, field, value.strip())
+    if "ai_provider" in updates:
+        candidate.ai_provider = normalize_ai_provider(updates["ai_provider"])
+    if "google_account_kind" in updates:  # AI-CHOICE-01: guidance only
+        kind = updates["google_account_kind"]
+        candidate.google_account_kind = kind if kind in GOOGLE_ACCOUNT_KINDS else ""
+    for field in AI_MODEL_FIELDS:
+        if field in updates:
+            setattr(candidate, field, normalize_ai_model(field.removesuffix("_model"), updates[field]))
+    for field in AI_EFFORT_FIELDS:
+        if field in updates:
+            setattr(candidate, field, normalize_ai_effort(updates[field]))
+    # The outline summary's model belongs to one company; a model saved for another is not used.
+    if "summary_provider" in updates:
+        value = updates["summary_provider"]
+        candidate.summary_provider = value if value in ALL_AI_PROVIDERS else ""
+    if "summary_model" in updates:
+        value = updates["summary_model"]
+        candidate.summary_model = (
+            value if candidate.summary_provider and valid_model_id(candidate.summary_provider, value) else "")
+    if "summary_effort" in updates:
+        candidate.summary_effort = normalize_ai_effort(updates["summary_effort"])
+    if not candidate.summary_provider or not candidate.summary_model:
+        candidate.summary_provider = candidate.summary_model = candidate.summary_effort = ""
+    # AI-KEY-04: the same Flash-Lite-only reading as a load, so nothing else is saved for Gemini.
+    normalize_ai_fields(candidate)
+    # The teacher chose a model or an effort for that company again: the note has been read.
+    noted = str(getattr(candidate, "ai_effort_notice", "") or "").partition(" ")[0]
+    if noted and (f"{noted}_effort" in updates or f"{noted}_model" in updates or noted not in ALL_AI_PROVIDERS):
+        candidate.ai_effort_notice = ""
+    return changed_keys
+
+
+def ai_write_scope(updates: dict) -> dict:
+    if not any(key in updates for key in (*AI_KEY_FIELDS, *AI_MODEL_FIELDS, *AI_EFFORT_FIELDS, "ai_provider")):
+        scope = dict(updates)
+    else:
+        scope = {**{key: None for key in _AI_SCOPE_BASE}, **updates}
+    # The outline summary's three values are one choice and are always written together.
+    if any(key in updates for key in SUMMARY_FIELDS):
+        scope = {**{key: None for key in SUMMARY_FIELDS}, **scope}
+    return scope
+
+
+def forget_model_lists(config_dir: Path, providers) -> None:
+    """A different key may see different models: its company's list is fetched again.
+
+    The list stays when this very key was just confirmed by [키 확인] (the list came from it):
+    the teacher checks a key first and the save follows.
+    """
+    settings_path = paths.settings_path(Path(config_dir))
+    cache_path = ai_provider.models_cache_path(settings_path)
+    saved = load_settings(settings_path)
+    for provider in providers:
+        if ai_provider.cached_key_check(provider, getattr(saved, f"{provider}_api_key", ""))[0] == "ok":
+            continue
+        try:
+            ai_provider.clear_model_list(cache_path, provider)
+        except OSError:
+            pass
 
 
 def _default_register(modifiers: int, key: int) -> bool:
@@ -199,16 +574,32 @@ def resume_helper_hotkey(sender=None) -> bool:
     return _send_helper_hotkey_message(hotkey_win.WM_HOTKEY_RESUME, 0, sender=sender)
 
 
+def post_helper_reregister(sender=None) -> bool:
+    """REREG-01: tell the helper a [다시 등록하기] request is waiting (False when no helper window is there)."""
+    from brity_bridge import reregister
+
+    return _send_helper_hotkey_message(reregister.WM_REREGISTER, 0, sender=sender)
+
+
 def save_bridge_settings(config_dir: Path, updates: dict) -> None:
     settings_path = paths.settings_path(Path(config_dir))
     bridge_settings = load_settings(settings_path)
     known = asdict(bridge_settings)
+    ai_updates = {}
+    owned = []
     for key, value in updates.items():
         if key in known:
-            if key == "gemini_model":
-                value = normalize_gemini_model(value)
+            if key in AI_FIELDS:
+                ai_updates[key] = value
+                continue
             setattr(bridge_settings, key, value)
-    save_settings(settings_path, bridge_settings)
+            owned.append(key)
+    changed_keys = apply_ai_updates(bridge_settings, ai_updates)
+    # Only what this save was given is written (with the AI choice's own fixed set, as the
+    # scoped AI save writes it): every other value stays out of the file and keeps following
+    # the program's defaults.
+    _write_owned_settings(settings_path, bridge_settings, (*owned, *(ai_write_scope(ai_updates) if ai_updates else ())))
+    forget_model_lists(config_dir, changed_keys)
 
 
 def autostart_enabled() -> bool:
@@ -631,7 +1022,7 @@ def _atomic_write_json(path: Path, data: dict) -> None:
 
 # 파서가 읽는 기존 항목명이 정본 — 대시보드가 새 이름을 만들지 않는다.
 PROFILE_FIELD_ORDER = [
-    "선생님이름", "학교명", "학교급", "담임여부", "담임학년", "담임반", "반이름",
+    "선생님이름", "학교명", "학교급", "담임여부", "담임학년", "담임반", "반이름", "부서직책", "담당업무",
     "출근시간", "퇴근시간", "조회시작", "1교시시작", "점심종료시간",
     "월요일마지막교시", "화요일마지막교시", "수요일마지막교시", "목요일마지막교시", "금요일마지막교시",
     "업무캘린더ID", "업무캘린더이름", "학사일정캘린더ID", "학사일정캘린더이름",
@@ -639,8 +1030,19 @@ PROFILE_FIELD_ORDER = [
     "담임안내Tasks목록ID", "담임안내Tasks목록이름",
 ]
 
+# PROFILE-DUTY-01 (owner 2026-11-24): 부서직책 and 담당업무 are optional free text. They are
+# only trimmed and cut to a length; no gate, home check or parser requires them, and they are
+# kept on this PC (the AI requests carry them, never the name).
+PROFILE_TEXT_LIMITS = {"부서직책": 60, "담당업무": 200}
+
+
+def _profile_text(key: str, value) -> str:
+    text = " ".join(str(value or "").split()) if key in PROFILE_TEXT_LIMITS else str(value or "").strip()
+    return text[:PROFILE_TEXT_LIMITS[key]].strip() if key in PROFILE_TEXT_LIMITS else text
+
+
 IDENTITY_FIELDS = frozenset({
-    "선생님이름", "학교명", "학교급", "담임여부", "담임학년", "담임반", "반이름",
+    "선생님이름", "학교명", "학교급", "담임여부", "담임학년", "담임반", "반이름", "부서직책", "담당업무",
     "출근시간", "퇴근시간", "조회시작", "1교시시작", "점심종료시간",
     "월요일마지막교시", "화요일마지막교시", "수요일마지막교시", "목요일마지막교시", "금요일마지막교시",
 })
@@ -651,6 +1053,8 @@ TASK_FIELDS = frozenset({
     "업무Tasks목록ID", "업무Tasks목록이름", "담임안내Tasks목록ID", "담임안내Tasks목록이름",
 })
 GEMINI_FIELDS = frozenset({"gemini_api_key", "gemini_model"})
+# AI-PROVIDER-01: the same scoped save carries the company, and each company's key, model, effort.
+AI_FIELDS = GEMINI_FIELDS | frozenset({"ai_provider", "google_account_kind", *AI_KEY_FIELDS, *AI_MODEL_FIELDS, *AI_EFFORT_FIELDS, *SUMMARY_FIELDS})
 
 
 def read_profile_values(config_dir: Path, *, strict: bool = False) -> dict[str, str]:
@@ -670,7 +1074,7 @@ def read_profile_values(config_dir: Path, *, strict: bool = False) -> dict[str, 
 def write_profile_values(config_dir: Path, updates: dict[str, str]) -> Path:
     config_dir = Path(config_dir)
     merged = read_profile_values(config_dir)
-    merged.update({key: (value or "").strip() for key, value in updates.items() if key != "학년도"})
+    merged.update({key: _profile_text(key, value) for key, value in updates.items() if key != "학년도"})
     merged.pop("학년도", None)
     ordered = [key for key in PROFILE_FIELD_ORDER if key in merged]
     ordered += [key for key in merged if key not in PROFILE_FIELD_ORDER]
@@ -725,9 +1129,9 @@ def write_timetable_grid(config_dir: Path, grid: list[list[str]]) -> Path:
     return path
 
 
-def run_parser(config_dir: Path, *, require_links: bool = True) -> tuple[bool, str]:
+def run_parser(config_dir: Path, *, require_links: bool = True, optional_links=()) -> tuple[bool, str]:
     try:
-        parse_settings.parse_config_dir(Path(config_dir), require_links=require_links)
+        parse_settings.parse_config_dir(Path(config_dir), require_links=require_links, optional_links=optional_links)
     except ValueError as error:
         raw = str(error or "")
         missing = [name for name in PROFILE_FIELD_ORDER if name in raw]
@@ -812,7 +1216,7 @@ def save_and_verify_profile_scope(
     app_version: str = version.APP_VERSION,
 ) -> dict:
     checked = _checked_updates(updates, allowed, label)
-    expected = {key: (value or "").strip() for key, value in checked.items()}
+    expected = {key: _profile_text(key, value) for key, value in checked.items()}
     config_dir = Path(config_dir)
     _save_scope_with_recovery(
         config_dir,
@@ -884,6 +1288,22 @@ def _settings_json(path: Path) -> dict | None:
     return dict(raw)
 
 
+def _write_owned_settings(path: Path, candidate, keys) -> None:
+    """Write only `keys` into settings.json and leave every other key as the file has it. A key
+    the file does not hold stays out, so it keeps following the program's default (a full
+    save_settings() wrote every default out and so fixed, among others, the analysis effort and
+    the six hotkey switches at today's defaults; 2026-11-24). A missing file starts with these
+    keys only; a file that cannot be read is replaced as a whole, as before."""
+    try:
+        raw = _settings_json(path) or {}
+    except recovery.RetryableOperationError:
+        save_settings(path, candidate)
+        return
+    for key in keys:
+        raw[key] = getattr(candidate, key)
+    atomic_io.atomic_write_text(Path(path), _json.dumps(raw, ensure_ascii=False, indent=2) + "\n")
+
+
 def _write_settings_scope(path: Path, candidate, updates: dict) -> None:
     """Atomically change only requested setting fields, retaining future JSON values."""
 
@@ -930,19 +1350,16 @@ def save_and_verify_messenger(
 
 
 def save_gemini(config_dir: Path, updates: dict, *, push_key=None) -> dict:
-    checked = _checked_updates(updates, GEMINI_FIELDS, "Gemini")
+    checked = _checked_updates(updates, AI_FIELDS, "AI 연결")
     settings_path = paths.settings_path(Path(config_dir))
     candidate = load_settings(settings_path)
-    if "gemini_api_key" in checked:
-        value = checked["gemini_api_key"]
-        if not isinstance(value, str):
-            raise ValueError("Gemini API 키 모양이 올바르지 않아요")
-        candidate.gemini_api_key = value.strip()
-    if "gemini_model" in checked:
-        candidate.gemini_model = normalize_gemini_model(checked["gemini_model"])
+    if "gemini_api_key" in checked and not isinstance(checked["gemini_api_key"], str):
+        raise ValueError("Gemini API 키 모양이 올바르지 않아요")
+    changed_keys = apply_ai_updates(candidate, checked)
     save_and_verify_messenger(
-        config_dir, candidate, checked, operation="gemini_save"
+        config_dir, candidate, ai_write_scope(checked), operation="gemini_save"
     )
+    forget_model_lists(config_dir, changed_keys)
 
     # The key stays on this PC (D11). There is no workbook to copy it to any more.
     sheet_push = {"state": "skipped", "detail": ""}
@@ -2993,7 +3410,12 @@ def apply_all(config_dir: Path, profile_values: dict, grid: list, bridge_updates
     write_timetable_grid(config_dir, grid)
     results.append(StepResult("xlsx", "시간표 저장", "done", "이 컴퓨터에 저장함"))
 
-    parse_ok, parse_detail = run_parser(config_dir)
+    # HOTKEY-OUT-01: the switches of this save decide which links are needed; they are saved below.
+    switches = load_settings(paths.settings_path(config_dir))
+    for key, value in bridge_updates.items():
+        if key.startswith("out_") and hasattr(switches, key):
+            setattr(switches, key, value is not False)
+    parse_ok, parse_detail = run_parser(config_dir, optional_links=unused_target_fields(switches))
     results.append(StepResult("parse", "시간표와 하루 일과 적용", "done" if parse_ok else "failed", parse_detail))
 
     bridge = {key: value for key, value in bridge_updates.items() if key != "autostart"}
@@ -3014,9 +3436,9 @@ _EXPORT_COLUMNS = {
     "students": {"number": "번호", "name": "이름", "email": "이메일", "status": "학적", "deletedAt": "삭제한 때"},
     "attendance": {"date": "날짜", "studentLabel": "번호+이름", "category": "구분", "kind": "종류", "reason": "사유", "period": "교시",
                    "reportStatus": "신고서", "attachmentStatus": "첨부", "source": "입력 방법", "deletedAt": "삭제한 때"},
-    "messages": {"date": "보낼 날짜", "channel": "개인톡·단체톡", "studentLabel": "받는 학생", "type": "종류", "text": "내용",
+    "messages": {"date": "보낼 날짜", "channel": "개인톡·학급 단체톡", "studentLabel": "받는 학생", "type": "종류", "text": "내용",
                  "status": "상태", "sentAt": "보낸 때", "result": "결과", "deletedAt": "삭제한 때"},
-    "sendLog": {"at": "때", "kind": "종류", "targetLabel": "받는 사람", "spaceLabel": "단톡방", "preview": "내용", "result": "결과", "error": "오류"},
+    "sendLog": {"at": "때", "kind": "종류", "targetLabel": "받는 사람", "spaceLabel": "학급 단체톡", "preview": "내용", "result": "결과", "error": "오류"},
     "greetings": {"studentId": "학생", "state": "상태", "sentAt": "보낸 때", "result": "결과"},
     "holidays": {"id": "날짜", "name": "명칭", "type": "구분", "status": "상태", "note": "비고", "source": "출처", "deletedAt": "삭제한 때"},
     # Student and guardian submissions (owner 2026-11-17): the report content only, never a link, email or phone.
@@ -3024,7 +3446,7 @@ _EXPORT_COLUMNS = {
                        "category": "구분", "note": "사유", "periods": "교시", "reporter": "등록한 사람", "submittedAt": "등록한 때",
                        "state": "상태"},
     "settings": {"schoolName": "학교 이름", "grade": "학년", "classNumber": "반", "classLabel": "반 이름", "teacherName": "담임 이름",
-                 "reportTemplateName": "결석신고서 양식", "taskListTitle": "할 일 목록"},
+                 "reportTemplateName": "출결 신고서 양식", "taskListTitle": "할 일 목록"},
 }
 
 
@@ -3085,6 +3507,179 @@ def write_attendance_export(path: Path, data: dict) -> None:
                         cells.append(f'<c r="{parse_settings._column_name(column)}{row_no}" t="inlineStr"><is><t xml:space="preserve">{escape(value)}</t></is></c>')
                     row_xml.append(f'<row r="{row_no}">{"".join(cells)}</row>')
                 target.writestr(f'xl/worksheets/sheet{i}.xml', f'<worksheet xmlns="{ns}"><sheetData>{"".join(row_xml)}</sheetData></worksheet>')
+        os.replace(temp_path, path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+# NEIS-SAVE-01 (owner 2026-12-01): the 나이스 모양 month of the attendance window as an xlsx that needs no
+# Excel to be made (a few xml parts in a zip, like write_attendance_export). The page sends what it drew
+# (attendance.js neisSaveDoc); merged cells, thin borders, fills, column widths and the print setup copy
+# the printed page: '표' landscape (one table per day), '입력 상자' portrait (one box per record).
+_NEIS_XLSX_STYLES = (
+    '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+    '<fonts count="6">'
+    '<font><sz val="10"/><name val="맑은 고딕"/><family val="2"/></font>'
+    '<font><b/><sz val="10"/><name val="맑은 고딕"/><family val="2"/></font>'
+    '<font><b/><sz val="14"/><name val="맑은 고딕"/><family val="2"/></font>'
+    '<font><b/><sz val="11"/><name val="맑은 고딕"/><family val="2"/></font>'
+    '<font><sz val="10"/><color rgb="FF777777"/><name val="맑은 고딕"/><family val="2"/></font>'
+    '<font><sz val="10"/><color rgb="FF444444"/><name val="맑은 고딕"/><family val="2"/></font>'
+    '</fonts>'
+    '<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>'
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFEEEEEE"/><bgColor indexed="64"/></patternFill></fill>'
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFF4F4F4"/><bgColor indexed="64"/></patternFill></fill></fills>'
+    '<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>'
+    '<border><left style="thin"><color rgb="FF888888"/></left><right style="thin"><color rgb="FF888888"/></right>'
+    '<top style="thin"><color rgb="FF888888"/></top><bottom style="thin"><color rgb="FF888888"/></bottom><diagonal/></border></borders>'
+    '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
+    '<cellXfs count="12">'
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'
+    '<xf numFmtId="0" fontId="2" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="center"/></xf>'
+    '<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="center"/></xf>'
+    '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>'
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>'
+    '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>'
+    '<xf numFmtId="0" fontId="1" fillId="3" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>'
+    '<xf numFmtId="0" fontId="4" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>'
+    '<xf numFmtId="0" fontId="1" fillId="0" borderId="1" xfId="0" applyFont="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>'
+    '<xf numFmtId="0" fontId="5" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="center"/></xf>'
+    '</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'
+)
+_NEIS_TITLE, _NEIS_DAY, _NEIS_HEAD, _NEIS_LEFT, _NEIS_CENTER, _NEIS_WRAP = 1, 2, 3, 4, 5, 6
+_NEIS_WHO, _NEIS_LABEL, _NEIS_OFF, _NEIS_ON, _NEIS_COUNT = 7, 8, 9, 10, 11
+
+
+def _neis_text(value, limit=400) -> str:
+    text = "" if value is None else str(value)
+    text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", " ", text)
+    if len(text) > limit:
+        raise ValueError("나이스 모양 자료가 너무 길어 저장하지 못했어요.")
+    return text
+
+
+def _neis_lines_needed(text: str, width_chars: float) -> int:
+    # Korean letters are about two characters wide in an Excel column width.
+    units = sum(2 if ord(ch) > 0x2E80 else 1 for ch in text)
+    return max(1, -(-units // max(1, int(width_chars))))
+
+
+def write_neis_xlsx(path: Path, doc: dict) -> None:
+    """NEIS-SAVE-01: one sheet, the month as the window shows it ('day' table or 'box' input boxes)."""
+    if not isinstance(doc, dict) or doc.get("mode") not in ("day", "box") or not isinstance(doc.get("days"), list):
+        raise ValueError("나이스 모양 자료를 읽지 못했어요.")
+    mode = doc["mode"]
+    title = _neis_text(doc.get("title"), 120)
+    cols = [_neis_text(c, 20) for c in (doc.get("cols") or [])][:12]
+    kinds = [_neis_text(c, 20) for c in (doc.get("kinds") or [])][:4]
+    cats = [_neis_text(c, 20) for c in (doc.get("cats") or [])][:4]
+    if len(kinds) != 4 or len(cats) != 4:
+        raise ValueError("나이스 모양 자료를 읽지 못했어요.")
+    rows: list[str] = []
+    merges: list[str] = []
+    row_no = 0
+
+    def cell(col: int, value: str, style: int) -> str:
+        ref = f"{parse_settings._column_name(col)}{row_no}"
+        if value == "":
+            return f'<c r="{ref}" s="{style}"/>'
+        return f'<c r="{ref}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{escape(value)}</t></is></c>'
+
+    def add_row(cells: list[str], height: float | None = None) -> None:
+        extra = f' ht="{height}" customHeight="1"' if height else ""
+        rows.append(f'<row r="{row_no}"{extra}>{"".join(cells)}</row>')
+
+    def merge(first: int, last: int) -> None:
+        merges.append(f"{parse_settings._column_name(first)}{row_no}:{parse_settings._column_name(last)}{row_no}")
+
+    if mode == "day":
+        widths = [6.0, 10.0, 12.0] + [6.5] * len(cols) + [36.0]
+    else:
+        widths = [8.0, 13.0, 13.0, 13.0, 13.0]
+    last = len(widths)
+    row_no += 1
+    add_row([cell(1, title, _NEIS_TITLE)] + [cell(c, "", _NEIS_TITLE) for c in range(2, last)]
+            + [cell(last, _neis_text(doc.get("count"), 20), _NEIS_COUNT)], 26)
+    merge(1, last - 1)
+    total = 0
+    for day in doc["days"][:40]:
+        lines = day.get("lines") if isinstance(day, dict) else None
+        if not isinstance(lines, list):
+            raise ValueError("나이스 모양 자료를 읽지 못했어요.")
+        total += len(lines)
+        if total > 3000:
+            raise ValueError("나이스 모양 자료가 너무 많아 저장하지 못했어요.")
+        row_no += 1
+        add_row([], 8)
+        row_no += 1
+        head = _neis_text(day.get("label"), 40) + "   " + _neis_text(day.get("count"), 20)
+        add_row([cell(1, head, _NEIS_DAY)], 20)
+        if mode == "day":
+            row_no += 1
+            labels = ["번호", "성명", "마감"] + cols + ["사유"]
+            add_row([cell(i, text, _NEIS_HEAD) for i, text in enumerate(labels, 1)], 18)
+            for line in lines:
+                row_no += 1
+                marks = line.get("marks") if isinstance(line.get("marks"), list) else []
+                reason = _neis_text(line.get("reason"))
+                cells = [cell(1, _neis_text(line.get("n"), 10), _NEIS_CENTER), cell(2, _neis_text(line.get("name"), 40), _NEIS_LEFT),
+                         cell(3, _neis_text(line.get("close"), 40), _NEIS_LEFT)]
+                cells += [cell(4 + i, "ø" if i < len(marks) and marks[i] is True else "", _NEIS_CENTER) for i in range(len(cols))]
+                cells.append(cell(last, reason, _NEIS_WRAP))
+                add_row(cells, 16.5 * _neis_lines_needed(reason, widths[-1]) + 1.5)
+        else:
+            for line in lines:
+                row_no += 1
+                who = _neis_text(line.get("n"), 10) + "번 " + _neis_text(line.get("name"), 40)
+                add_row([cell(1, who, _NEIS_WHO)] + [cell(c, "", _NEIS_WHO) for c in range(2, 6)], 18)
+                merge(1, 5)
+                for label, options, chosen in (("종류", kinds, _neis_text(line.get("kind"), 20)), ("구분", cats, _neis_text(line.get("cat"), 20))):
+                    row_no += 1
+                    add_row([cell(1, label, _NEIS_LABEL)] + [cell(2 + i, ("● " if x == chosen else "○ ") + x, _NEIS_ON if x == chosen else _NEIS_OFF)
+                                                             for i, x in enumerate(options)], 18)
+                row_no += 1
+                note = _neis_text(line.get("note"))
+                add_row([cell(1, "사유", _NEIS_LABEL), cell(2, note, _NEIS_WRAP)] + [cell(c, "", _NEIS_WRAP) for c in range(3, 6)],
+                        16.5 * _neis_lines_needed(note, sum(widths[1:])) + 1.5)
+                merge(2, 5)
+                row_no += 1
+                add_row([], 6)
+    if not doc["days"]:
+        row_no += 1
+        add_row([cell(1, "이 달에는 출결 기록이 없어요.", 0)])
+    ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
+    sheet_name = re.sub(r"[\[\]:*?/\\]", " ", _neis_text(doc.get("sheet"), 60)).strip()[:31] or "출결"
+    end = f"{parse_settings._column_name(last)}{row_no}"
+    col_xml = "".join(f'<col min="{i}" max="{i}" width="{w}" customWidth="1"/>' for i, w in enumerate(widths, 1))
+    orientation = "landscape" if mode == "day" else "portrait"
+    sheet = (f'<worksheet xmlns="{ns}"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><dimension ref="A1:{end}"/>'
+             '<sheetViews><sheetView workbookViewId="0" showGridLines="0"/></sheetViews>'
+             f'<sheetFormatPr defaultRowHeight="16.5"/><cols>{col_xml}</cols><sheetData>{"".join(rows)}</sheetData>'
+             + (f'<mergeCells count="{len(merges)}">' + "".join(f'<mergeCell ref="{m}"/>' for m in merges) + '</mergeCells>' if merges else '')
+             + '<printOptions horizontalCentered="1"/>'
+             '<pageMargins left="0.39" right="0.39" top="0.39" bottom="0.39" header="0.2" footer="0.2"/>'
+             f'<pageSetup paperSize="9" orientation="{orientation}" fitToWidth="1" fitToHeight="0"/></worksheet>')
+    quoted = sheet_name.replace("'", "''")
+    workbook = (f'<workbook xmlns="{ns}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+                f'<sheets><sheet name="{escape(sheet_name)}" sheetId="1" r:id="rId1"/></sheets>'
+                f'<definedNames><definedName name="_xlnm.Print_Area" localSheetId="0">\'{escape(quoted)}\'!$A$1:${parse_settings._column_name(last)}${row_no}</definedName></definedNames></workbook>')
+    rels = ('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+            '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>'
+            '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>')
+    # Written next to the chosen file and moved over it only when complete; no other copy is kept.
+    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".xlsx", delete=False) as temporary:
+        temp_path = Path(temporary.name)
+    try:
+        with zipfile.ZipFile(temp_path, 'w', compression=zipfile.ZIP_DEFLATED) as target:
+            target.writestr('[Content_Types].xml', parse_settings._xlsx_content_types())
+            target.writestr('_rels/.rels', parse_settings._xlsx_root_rels())
+            target.writestr('xl/workbook.xml', workbook)
+            target.writestr('xl/_rels/workbook.xml.rels', rels)
+            target.writestr('xl/styles.xml', _NEIS_XLSX_STYLES)
+            target.writestr('xl/worksheets/sheet1.xml', sheet)
         os.replace(temp_path, path)
     finally:
         temp_path.unlink(missing_ok=True)

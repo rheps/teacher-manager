@@ -37,15 +37,15 @@ SPACE_NAME_EMPTY_MESSAGE = "방 이름을 적어 주세요."
 # 403(SPACE_CREATE_FORBIDDEN)·409(SPACE_NAME_TAKEN)가 아닌 나머지 실패는 전부 이 코드로 온다
 # (services/central-chat-sender의 spaceCreateError 기본값).
 SPACE_CREATE_FAILED_MESSAGE = "방 만들기 결과를 확인하지 못했어요. Google Chat에서 방이 만들어졌는지 확인해 주세요."
-SPACE_CREATE_STALE_MESSAGE = "학급 단톡방 선택이 다른 창에서 바뀌었어요. 현재 상태를 다시 확인해 주세요."
+SPACE_CREATE_STALE_MESSAGE = "학급 단체톡 선택이 다른 창에서 바뀌었어요. 현재 상태를 다시 확인해 주세요."
 GROUP_CHAT_TOO_MANY_MESSAGE = "Google Chat 그룹 채팅에는 선생님 외에 학생을 최대 49명까지 넣을 수 있어요."
 GROUP_CHAT_EMAIL_INVALID_MESSAGE = (
     "학생 이메일 가운데 형식이 맞지 않는 주소가 있어 그룹 채팅을 만들지 않았어요. "
-    "학생-학부모 명단에서 학생 이메일을 확인해 주세요."
+    "학생·학부모 명단에서 학생 이메일을 확인해 주세요."
 )
 GROUP_CHAT_MEMBERS_REJECTED_MESSAGE = (
     "Google에서 학생 이메일 가운데 받을 수 없는 주소가 있다고 알려 왔어요. "
-    "그룹 채팅은 만들지 않았어요. 학생-학부모 명단에서 학생 이메일을 확인해 주세요."
+    "그룹 채팅은 만들지 않았어요. 학생·학부모 명단에서 학생 이메일을 확인해 주세요."
 )
 GOEDU_ACCOUNT_REQUIRED_MESSAGE = google_account.GOEDU_ACCOUNT_REQUIRED_MESSAGE
 CHAT_AUTH_UNKNOWN_MESSAGE = "Google Chat 발송 권한을 확인하지 못했어요. 기존 연결은 그대로입니다."
@@ -76,7 +76,7 @@ UNKNOWN_SERVER_ANSWER_MESSAGE = (
     "Google Chat 연결 요청을 처리하지 못했어요."
 )
 CHAT_STATUS_FAILURE_MESSAGE = (
-    "학급 단톡방 상태를 확인하지 못했어요. Google Chat에서 방을 열어 확인해 주세요."
+    "학급 단체톡 상태를 확인하지 못했어요. Google Chat에서 방을 열어 확인해 주세요."
 )
 CHAT_HANDOVER_RECOVERY_REQUIRED_MESSAGE = (
     "Google Chat 연결이 중간에 멈춰 원래 대상 출석부 설정을 안전하게 확인할 수 없어요. "

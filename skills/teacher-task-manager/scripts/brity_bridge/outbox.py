@@ -10,6 +10,7 @@ from pathlib import Path
 from brity_bridge import account_sessions, component_lock, paths
 from dataclasses import dataclass
 
+from brity_bridge.message_operation import MessageOperationBusy, message_operation_lock
 from brity_bridge.proposal_check import CheckedAction
 
 # The outbox is the only route to Google (P6): these types moved here from the removed gws module.
@@ -27,6 +28,12 @@ class ActionResult:
     google_id: str = ""
     detail: str = ""
     retry_allowed: bool = True
+    # What the server told about the Drive files of a registered calendar item (DRIVE-ATT-01):
+    # attached | unverified | dropped | not-added, and how many files its payload asked for. "" and 0 otherwise.
+    attachment_state: str = ""
+    attachment_count: int = 0
+    # The Drive links in the payload that was handed over for this item. Kept in memory only, never saved.
+    attachment_links: tuple = ()
 
 
 @dataclass
@@ -56,6 +63,36 @@ KST = timezone(timedelta(hours=9))
 WAITING = "로그인하면 등록돼요"
 UNKNOWN = "Google에 이미 만들었을 수 있으니 같은 메시지를 다시 누르지 말고 기록에서 확인해 주세요."
 TERMINAL = {"created", "duplicate", "rejected", "refused", "unknown", "needs-decision", "not-registered"}
+ATTACHMENT_STATES = frozenset({"attached", "unverified", "dropped", "not-added"})
+
+
+def attachment_result(action, result) -> tuple[str, int]:
+    """(state, count) of the Drive files of one registered calendar item, as the server answered it
+    (DRIVE-ATT-01). action is the entry's own action, whose payload is the one that was handed over.
+    ("", 0) when that payload asked for no file or the answer tells no state."""
+    payload = action.get("payload") if isinstance(action, dict) else None
+    files = payload.get("attachments") if isinstance(payload, dict) else None
+    state = str(result.get("attachmentState") or "") if isinstance(result, dict) else ""
+    if not isinstance(action, dict) or action.get("kind") != "calendar" or not isinstance(files, list) or not files:
+        return "", 0
+    if state not in ATTACHMENT_STATES or result.get("status") not in {"created", "duplicate"}:
+        return "", 0
+    return state, len(files)
+
+
+def handed_links(action) -> tuple:
+    """The Drive links of the payload that was handed over for one calendar item, () when it has none."""
+    payload = action.get("payload") if isinstance(action, dict) else None
+    files = payload.get("attachments") if isinstance(payload, dict) else None
+    if not isinstance(action, dict) or action.get("kind") != "calendar" or not isinstance(files, list):
+        return ()
+    return tuple(str(item.get("fileUrl")) for item in files if isinstance(item, dict) and item.get("fileUrl"))
+
+
+def attachment_fields(action, result) -> dict:
+    """The same as fields of a saved result row; nothing at all for an item without a state."""
+    state, count = attachment_result(action, result)
+    return {"attachment_state": state, "attachment_count": count} if state else {}
 
 
 def make_entry(account, subject_key, source_hash, actions, captured_at=None):
@@ -87,6 +124,20 @@ class Outbox:
                 raise ValueError("Outbox identity invalid")
             rows.append(value)
         return rows
+
+    def entry(self, source_hash):
+        """One message's entry, read by its own file name. None when the message has no entry."""
+        source = str(source_hash or "")
+        if len(source) != 64 or any(ch not in "0123456789abcdef" for ch in source):
+            return None
+        path = component_lock.prepare_direct_file_path(self.directory / (source + ".json"))
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        if value.get("capture", {}).get("sourceHash") != source:
+            raise ValueError("Outbox identity invalid")
+        return value
 
     def save(self, entry):
         source = str(entry["capture"]["sourceHash"])
@@ -178,13 +229,16 @@ def execute(folder, actions, history, source_hash, captured_at=None, client=None
         except (OSError, ValueError, account_sessions.AccountSessionError):
             pass  # Durable entry remains. Never fall back to gws or another account.
     by_key = {r["actionKey"]: r for r in entry["results"]}
+    handed = {a["actionKey"]: a for a in entry["actions"]}  # the payloads that were handed over, fixed at the first enqueue
     results = []
     for action in actions:
         result = by_key.get(action.action_key, {}); status = result.get("status", "deferred")
         if status in {"created", "duplicate"}:
             if result.get("googleId") or action.kind == "notice":
                 history.record_action(source_hash, action.action_key, action.kind, result.get("googleId", "")); history.save()
-            results.append(ActionResult(action, status, result.get("googleId", "")))
+            files, count = attachment_result(handed.get(action.action_key), result)
+            results.append(ActionResult(action, status, result.get("googleId", ""), attachment_state=files, attachment_count=count,
+                                        attachment_links=handed_links(handed.get(action.action_key))))
         else:
             detail = UNKNOWN if status in {"unknown", "needs-decision"} else PERMISSION_FAILURE_DETAIL if result.get("code") == "GOOGLE_PERMISSION_REQUIRED" else GENERAL_FAILURE_DETAIL if status in {"rejected", "refused"} else WAITING
             results.append(ActionResult(action, "failed", result.get("googleId", ""), detail, retry_allowed=False))
@@ -206,26 +260,44 @@ def drain_active(root):
                         history.record_action(entry["capture"]["sourceHash"], result["actionKey"], actions[result["actionKey"]]["kind"], result.get("googleId", ""))
                 history.save()
                 complete = len(entry["results"]) == len(actions) and all(r["status"] in {"created", "duplicate"} for r in entry["results"])
-                message_archive.save_recovery_stage(paths.bridge_state_dir(folder), entry["capture"]["sourceHash"],
-                    "google_complete" if complete else "google_partial", google_results=[{
-                        "action_key": r["actionKey"], "kind": actions[r["actionKey"]]["kind"], "target": actions[r["actionKey"]]["target"],
-                        "google_id": r.get("googleId", ""), "status": r["status"], "detail": "",
-                    } for r in entry["results"]])
+                state_dir, source_hash = paths.bridge_state_dir(folder), entry["capture"]["sourceHash"]
+                stage = "google_complete" if complete else "google_partial"
+                google_results = [{
+                    "action_key": r["actionKey"], "kind": actions[r["actionKey"]]["kind"], "target": actions[r["actionKey"]]["target"],
+                    "google_id": r.get("googleId", ""), "status": r["status"], "detail": "",
+                    **attachment_fields(actions[r["actionKey"]], r),
+                } for r in entry["results"]]
+                # DUP-LAYOUT-01 (record write race, 2026-11-26): this runs every minute for every finished
+                # message. Nothing is written when the checkpoint already says it, and a write takes the
+                # message's own lock, the one the 종합 정리 save holds, so neither loses the other's change.
+                recovery = message_archive.recovery_state(state_dir, source_hash)
+                if recovery.get("stage") == stage and recovery.get("google_results") == google_results:
+                    continue
+                try:
+                    with message_operation_lock(state_dir, source_hash, timeout=1):
+                        message_archive.save_recovery_stage(state_dir, source_hash, stage, google_results=google_results)
+                except MessageOperationBusy:
+                    pass  # the message is being saved now: the next minute writes it
             return rows
 
 
-def local_state(folder, source_hash):
-    entry = next((e for e in Outbox(folder).entries() if e["capture"]["sourceHash"] == source_hash), None)
-    if not entry:
-        return None
+def read_entry(folder, source_hash):
+    """The saved entry of one message. The board reads only this file, never the whole folder."""
+    return Outbox(folder).entry(source_hash)
+
+
+def entry_state(entry):
+    """What one saved entry says now, for the screen. No file access."""
     results = {r["actionKey"]: r for r in entry["results"]}
     pending = any(results.get(a["actionKey"], {}).get("status", "deferred") not in TERMINAL for a in entry["actions"])
     old = pending and datetime.now(KST) - datetime.fromisoformat(entry["capture"]["capturedAt"]) > timedelta(days=7) and entry.get("choice") is None
     return {"old": old, "skipped": entry.get("choice") == "skip", "actions": [{
-        "key": a["actionKey"], "title": a["payload"].get("summary") or a["payload"].get("title") or a["payload"].get("content", ""),
+        "key": a["actionKey"], "kind": a["kind"], "target": a["target"],
+        "title": a["payload"].get("summary") or a["payload"].get("title") or a["payload"].get("content", ""),
         "status": results.get(a["actionKey"], {}).get("status", "deferred"),
         "code": results.get(a["actionKey"], {}).get("code", ""),
         "at": results.get(a["actionKey"], {}).get("at", ""), "device": results.get(a["actionKey"], {}).get("updatedBy", {}).get("deviceLabel", ""),
+        **attachment_fields(a, results.get(a["actionKey"], {})),
     } for a in entry["actions"]]}
 
 
@@ -266,11 +338,15 @@ def decide(folder, source_hash, action_key, choice):
         if claim["phase"] in {"CONFIRMED_RESULT", "CONFIRMED_REJECTED"}:
             result["status"] = "duplicate" if claim["phase"] == "CONFIRMED_RESULT" else "not-registered" if (claim.get("resolution") or {}).get("choice") == "not-registered" else "rejected"
             result["googleId"] = claim.get("googleId", "")
+            # The status read does not say whose files a kept attachment state is about, so an item settled
+            # here takes none and shows no attachment line (DRIVE-ATT-01).
+            result.pop("attachmentState", None)
             box.save(entry)
             return {"status": "applied"}
         response = client.data_call("/v1/data/registrations", {"decide": {"claimKey": claim_key, "updatedAt": claim["updatedAt"], "choice": choice}})
         if response.status == 200:
             result["status"] = "duplicate" if choice == "confirmed" else "not-registered"
             result["googleId"] = claim.get("googleId", "")
+            result.pop("attachmentState", None)  # as above: never taken from the status read
             box.save(entry)
         return {"status": "applied" if response.status == 200 else "deferred"}

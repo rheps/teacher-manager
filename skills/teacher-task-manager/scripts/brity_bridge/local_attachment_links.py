@@ -7,6 +7,10 @@ from pathlib import Path
 from brity_bridge.proposal_check import BODY_MAX, CheckError, CheckedAction
 
 LOCAL_ATTACHMENT_HEADER = "📎 첨부파일"
+# DRIVE-LINK-01 (owner 2026-11-26): beside a file that is not in Google Drive, so its link opens on this PC only.
+LOCAL_ONLY_NOTE = " (이 컴퓨터에서만 열려요)"
+# HWP-DOWNLOAD-01 (owner 2026-11-27): beside a 한글 file that is in Google Drive, followed by its download link.
+DOWNLOAD_NOTE = " 내려받기"
 LOCAL_ATTACHMENT_HOST = "127.0.0.1"
 LOCAL_ATTACHMENT_PORT = 49271
 SHORT_LINK_ID_LENGTH = 16
@@ -72,6 +76,11 @@ def _without_existing_attachment_lines(description: object, names: tuple[str, ..
         if stripped in exact_names:
             continue
         if stripped.startswith("- ") and stripped[2:].strip() in exact_names:
+            continue
+        # DRIVE-LINK-01: a file line of the block with its Drive link or its "this PC only" note.
+        if stripped.startswith("- ") and any(
+                stripped[2:].startswith(name + suffix) for name in exact_names
+                for suffix in (": ", LOCAL_ONLY_NOTE, DOWNLOAD_NOTE + ": ")):
             continue
         if stripped.startswith(_LEGACY_LINK_PREFIX) or _SHORT_LINK_RE.fullmatch(stripped):
             continue
@@ -156,5 +165,65 @@ def add_local_attachment_links(
         if len(payload["description"]) > BODY_MAX:
             raise CheckError(["첨부파일 안내를 넣으면 일정 설명이 너무 길어짐"])
         payload.pop("attachments", None)
+        result.append(replace(action, payload=payload))
+    return result
+
+
+def relink_attachment_block(
+    actions: list[CheckedAction], names: tuple[str, ...], source_hash: str, drive_links: dict,
+    download_links: dict | None = None,
+) -> list[CheckedAction]:
+    """DRIVE-ATT-01 (owner 2026-11-26, replaces DRIVE-LINK-01's description rule): a file that is put on
+    the calendar item as a Google Drive attachment (its Drive link, drive_links: file name -> link, is in
+    that item's payload "attachments") is not written in the description at all: the event shows it as a
+    file. Only the files that are not on the event (upload failed, Drive switch off, not known, over
+    Calendar's 25 limit) keep the 📎 block with "(이 컴퓨터에서만 열려요)" and the local link. When every
+    file is on the event there is no 📎 block. Run before the payloads are handed over, so the description
+    is registered once. Tasks and notices are left as they are; a description that would become too long
+    keeps its block as it was.
+
+    HWP-DOWNLOAD-01 (owner 2026-11-27): the file shown on the event opens Google Drive's viewer, which cannot
+    show a 한글 file. Such a file that is in Drive (download_links: file name -> its download link) also gets
+    a line "- 이름 내려받기: 주소" in the 📎 block; pressing that link downloads the file."""
+    if not names or not any(action.kind == "calendar" for action in actions):
+        return list(actions)
+    unique_names = tuple(dict.fromkeys(str(name) for name in names))
+    display_names = tuple(attachment_display_name(name) for name in unique_names)
+    try:
+        local_link = build_local_attachment_url(source_hash)
+    except ValueError:
+        return list(actions)
+    result: list[CheckedAction] = []
+    for action in actions:
+        if action.kind != "calendar":
+            result.append(action)
+            continue
+        payload = dict(action.payload)
+        on_event = {
+            str(entry.get("fileUrl") or "")
+            for entry in (payload.get("attachments") or ())
+            if isinstance(entry, dict)
+        }
+        local_lines = [
+            f"- {shown}{LOCAL_ONLY_NOTE}"
+            for name, shown in zip(unique_names, display_names)
+            if not (drive_links or {}).get(name) or str(drive_links[name]) not in on_event
+        ]
+        download_lines = [
+            f"- {shown}{DOWNLOAD_NOTE}: {download_links[name]}"
+            for name, shown in zip(unique_names, display_names)
+            if (download_links or {}).get(name)
+        ]
+        old = _without_existing_attachment_lines(payload.get("description", ""), unique_names + display_names)
+        if local_lines or download_lines:
+            block = "\n".join([LOCAL_ATTACHMENT_HEADER, *download_lines, *local_lines,
+                               *([local_link] if local_lines else [])])
+            description = f"{old}\n\n{block}" if old else block
+        else:
+            description = old
+        if len(description) > BODY_MAX:
+            result.append(action)
+            continue
+        payload["description"] = description
         result.append(replace(action, payload=payload))
     return result

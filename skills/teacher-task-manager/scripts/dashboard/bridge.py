@@ -15,10 +15,11 @@ import platform
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -30,14 +31,19 @@ from brity_bridge import (
     account_sessions,
     bundle_paths,
     capture_store,
+    capture_view,
+    structure_summary,
     component_lock,
     dns_warm,
     error_reports,
     google_account,
+    note_merge,
     paths,
     pipeline,
     process_win,
     recovery,
+    reregister,
+    status_log,
 )
 from brity_bridge.settings import load_settings
 from dashboard import attendance_ai
@@ -77,8 +83,8 @@ _SCREEN_FAILURES = {
     "apply_all": "이 컴퓨터 설정을 저장하고 적용하지 못했어요.",
     "choose_attachment_folder": "첨부파일 폴더를 열지 못했어요.",
     "check_attachment_folder": "첨부파일 폴더 상태를 확인하지 못했어요.",
-    "attendance_chat_status": "학급 단톡방 상태를 확인하지 못했어요.",
-    "attendance_chat_spaces": "학급 단톡방 목록을 가져오지 못했어요.",
+    "attendance_chat_status": "학급 단체톡 상태를 확인하지 못했어요.",
+    "attendance_chat_spaces": "학급 단체톡 목록을 가져오지 못했어요.",
     "attendance_chat_start": "학생들과 채팅을 시작하지 못했어요.",
     "open_attendance_chat": "Google Chat을 열지 못했어요.",
     "student_chat_connect_status": "학생 연결 상태를 읽지 못했어요.",
@@ -93,9 +99,23 @@ _SCREEN_FAILURES = {
     "ensure_calendar_named": "캘린더를 만들지 못했어요.",
     "ensure_tasklist_named": "할 일 목록을 만들지 못했어요.",
     "open_url": "안전한 https 주소만 열 수 있어요.",
+    "open_ai_limit": "한도 페이지를 열지 못했어요.",
     "open_sms": "문자 앱을 열지 못했어요.",
     "open_picture_guide": "방법 안내를 기본 브라우저에서 열지 못했어요.",
     "retry_capture": "실패한 항목을 다시 처리하지 못했어요.",
+    "capture_board_page": "경기도교육청 Brity messenger 쪽지 기록을 읽지 못했어요.",
+    "capture_detail": "경기도교육청 Brity messenger 쪽지 내용을 읽지 못했어요.",
+    "capture_open_attachment": "첨부파일을 열지 못했어요.",
+    "capture_summary_start": "내용 요약정리를 시작하지 못했어요.",
+    "capture_summary_status": "내용 요약정리 상태를 읽지 못했어요.",
+    "ai_cli_check": "설치된 AI CLI의 상태를 확인하지 못했어요.",
+    "ai_cli_install": "AI CLI 설치를 시작하지 못했어요.",
+    "ai_cli_update": "AI CLI 업데이트를 시작하지 못했어요.",
+    "ai_cli_programs": "AI CLI의 설치 상태를 읽지 못했어요.",
+    "ai_cli_login": "AI CLI의 로그인 화면을 열지 못했어요.",
+    "ai_cli_switch_account": "AI CLI를 다른 계정으로 로그인하는 것을 시작하지 못했어요.",
+    "ai_cli_set_auto_update": "자동 업데이트 선택을 저장하지 못했어요.",
+    "hotkey_outputs_set": "단축키로 만들 것 선택을 저장하지 못했어요.",
 }
 
 
@@ -272,6 +292,8 @@ _ATTENDANCE_UI_LOG_LOCK = threading.Lock()
 _ATTENDANCE_UI_LOG_MAX_BYTES = 256 * 1024
 _ATTENDANCE_UI_EVENTS = frozenset({
     "mount", "unmount", "submit", "queued", "pump_start", "answer", "settled", "removed", "page_exception",
+    # REFRESH-LOG-01: the start (state running) and the end (success, error, stale) of a connection refresh.
+    "connection_refresh",
 })
 _ATTENDANCE_UI_STAGES = _ATTENDANCE_UI_EVENTS | frozenset({"error", "unhandledrejection"})
 _ATTENDANCE_UI_STATES = frozenset({
@@ -493,7 +515,7 @@ def _screen_safe_user_issue(error, operation: str) -> recovery.UserIssue:
         )
         return recovery.UserIssue.needs_user(
             operation=str(operation or "attendance_chat_status"),
-            title="학급 단톡방 상태를 확인하지 못했어요.",
+            title="학급 단체톡 상태를 확인하지 못했어요.",
             message=guidance.reason,
             change_status="기존 출결 자료와 현재 연결은 그대로입니다.",
             actions=guidance.actions,
@@ -524,27 +546,57 @@ def _screen_safe_user_issue(error, operation: str) -> recovery.UserIssue:
 
 _SESSION_TRANSITIONS = frozenset({
     "google_status", "gws_login_start", "gws_login_status", "gws_login_cancel",
-    "gws_login_submit_code", "gws_reapprove_start", "gws_logout", "get_app_info",
+    "gws_login_submit_code", "gws_login_first_setup", "gws_reapprove_start", "gws_logout", "get_app_info",
 })
 _SESSION_GLOBAL = _SESSION_TRANSITIONS | frozenset({
     "get_update_info", "update_offer", "decline_update", "start_update", "quit_app", "error_report_status",
-    "computer_status", "network_status", "open_url", "open_sms", "open_picture_guide",
+    "computer_status", "network_status", "open_url", "open_ai_limit", "open_sms", "open_picture_guide",
     "restart_helper",
     "log_attendance_ui_event",
+    # VOICE-WINH-01: sends Win+H to this program's own front window; no account data is read or written.
+    "voice_typing_press",
+    # CHAT-IMAGE-01: a screenshot of the card the page itself drew; no account data is read.
+    "capture_card_images", "save_card_images",
+    # NEIS-SAVE-01: the month the page drew, saved where the teacher chooses; no account data is read.
+    "neis_save", "neis_open_folder",
 })
+# AI-SHOWN-01: progress token of a running [AI로 입력] press -> "Claude (opus)" (memory only).
+_AI_INPUT_LABELS: dict[str, str] = {}
+
 _SESSION_EMPTY_READS = frozenset({
     "read_profile", "read_grid", "get_messenger_settings",
-    "recent_captures", "capture_history_page", "capture_progress",
+    "capture_board_page", "capture_detail", "capture_progress",
 })
 
 _SESSION_READS = _SESSION_EMPTY_READS | frozenset({
+    # ATT-OPEN-01: opens one file of a saved note of this account; nothing is written.
+    "capture_open_attachment",
+    # REREG-01: writes one small request file and posts a window message; the helper does the run under
+    # its own account work lock (a press holding that lock must not make the button wait or fail).
+    "capture_reregister",
+    # REANALYZE-01: the same kind of request file and window message as capture_reregister.
+    "capture_reanalyze",
+    # NOTE-MERGE-01: the plan reads this PC's records; the request is one small file and a window message,
+    # as for capture_reregister (the helper does the removing and registering under its own work lock).
+    "capture_merge_plan", "capture_merge",
     "home_checks", "attendance_chat_status", "attendance_chat_spaces",
     "list_calendars", "list_tasklists", "google_target_statuses", "verify_google_target_candidate",
-    "verify_gemini_key", "probe_hotkey", "check_attachment_folder", "choose_attachment_folder",
+    "verify_gemini_key", "ai_check_key", "ai_cli_check", "ai_state",
+    # AI-CLI-02: installing a program and waiting for its own sign-in touch no Google account data.
+    "ai_cli_install", "ai_cli_install_status", "ai_cli_install_cancel", "ai_cli_programs", "ai_cli_update",
+    "ai_cli_login", "ai_cli_switch_account", "ai_cli_login_status", "ai_cli_login_cancel", "capture_summary_start", "capture_summary_status", "probe_hotkey", "check_attachment_folder", "choose_attachment_folder",
     "open_attendance_chat", "student_chat_connect_status", "student_chat_connect_progress",
     # Their writes run on the server under this account's session, so they take no local write
     # lock. The account token is still compared before and after the call.
     "data_call", "attendance_ai_input",
+    # AI-SHOWN-01: which AI and model a running [AI로 입력] press sends to (memory only, nothing written).
+    "attendance_ai_progress",
+    # CHAT-IMAGE-01: today's notices out of the saved 종합 정리, and this PC's own record of what was sent
+    # (small files of their own, replaced whole; the send itself runs on the server under this account's session).
+    "daily_notices", "notice_notes", "notice_begin", "notice_finish", "notice_skip",
+    # SENT-LOG-GROUP-01: the pictures of a notice send, kept on this PC only (files of their own under
+    # brity-bridge/notice-sent-img; never uploaded, never logged).
+    "notice_images_save", "notice_images_list", "notice_images_read", "notice_images_prune",
 })
 
 
@@ -594,6 +646,201 @@ def _auth_batch_id(name, args, kwargs):
     return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,64}", value) else ""
 
 
+# ---- CHAT-IMAGE-01: PNG pictures of parts of the page the app window shows ----------------------
+# The class-notice card is drawn by the attendance window itself. This only asks the WebView2 control
+# that pywebview owns for a screenshot of the rectangles the page names:
+#   window.native -> winforms.BrowserForm, .webview -> Microsoft.Web.WebView2.WinForms.WebView2,
+#   .CoreWebView2.CallDevToolsProtocolMethodAsync("Page.captureScreenshot", json)
+# The pictures exist only in memory: nothing is written to disk and no byte of a picture is logged.
+# A failure raises CardCaptureError; the page then draws the card itself (attendance.js ncDraw).
+_CARD_MAX_CLIPS = 9                  # pages of one notice (attendance.js NC_MAX_PAGES)
+_CARD_MAX_SIDE_CSS = 4200.0          # one page of the card, in CSS px
+_CARD_MAX_PICTURE_BYTES = 6 * 1024 * 1024
+_CARD_REPLY_SECONDS = 20.0
+_CARD_COVER_LINGER_SECONDS = 0.3     # the page needs a frame or two to draw its normal view again
+_CARD_PNG = b"\x89PNG\r\n\x1a\n"
+_NOTICE_SEND_ROUTES = ("/v1/data/chat/send-notice-image", "/v1/data/chat/send-guardian-image", "/v1/data/chat/send-student-image")
+
+
+class CardCaptureError(RuntimeError):
+    """The control gave no usable picture. The message is a short code, never page content."""
+
+
+def _card_clips(clips, scale):
+    """Numbers only, inside sane bounds: the page is trusted, but a wrong call must not hang the UI."""
+    if not isinstance(clips, list) or not 1 <= len(clips) <= _CARD_MAX_CLIPS:
+        raise CardCaptureError("clips")
+    try:
+        factor = float(scale)
+    except (TypeError, ValueError) as error:
+        raise CardCaptureError("scale") from error
+    if not 0.25 <= factor <= 4.0:
+        raise CardCaptureError("scale")
+    out = []
+    for clip in clips:
+        if not isinstance(clip, dict):
+            raise CardCaptureError("clips")
+        try:
+            x, y, width, height = (float(clip[key]) for key in ("x", "y", "width", "height"))
+        except (KeyError, TypeError, ValueError) as error:
+            raise CardCaptureError("clips") from error
+        if not (0 <= x <= 100000 and 0 <= y <= 100000 and 16 <= width <= _CARD_MAX_SIDE_CSS and 16 <= height <= _CARD_MAX_SIDE_CSS):
+            raise CardCaptureError("clips")
+        out.append({"x": x, "y": y, "width": width, "height": height, "scale": factor})
+    return out
+
+
+def _card_devtools(window, method, params, timeout=_CARD_REPLY_SECONDS):
+    """One DevTools protocol call on the UI thread; the parsed reply."""
+    from System import Action, Func, Object, String  # pythonnet, loaded by pywebview on Windows
+    from System.Threading.Tasks import Task
+
+    form = window.native
+    done, box = threading.Event(), {}
+
+    def finished(task):
+        try:
+            box["value"] = json.loads(task.Result)
+        except Exception as error:  # noqa: BLE001 - a faulted task or an unreadable reply
+            box["error"] = type(error).__name__
+        done.set()
+
+    def start():
+        form.webview.CoreWebView2.CallDevToolsProtocolMethodAsync(method, json.dumps(params)).ContinueWith(
+            Action[Task[String]](finished))
+        return None
+
+    form.Invoke(Func[Object](start))
+    if not done.wait(timeout):
+        raise CardCaptureError("timeout")
+    if "error" in box:
+        raise CardCaptureError("devtools-" + box["error"])
+    return box["value"]
+
+
+def _card_cover(window):
+    """Hold the window's picture still while Chromium takes the screenshots; returns the call that lifts it.
+
+    Page.captureScreenshot with a clip makes Chromium move and scale the visible view to the clip for the
+    time of the capture (its own device emulation; the page cannot prevent it and nothing inside the page
+    can cover it, because the whole view is moved). Without a cover the teacher saw the card at 2x fill
+    the app window for about 0.3 s. The cover is a plain picture of the pixels the control shows on screen
+    right now, in a PictureBox laid over the WebView2 control. It is lifted a moment after the last
+    screenshot, when the page has drawn its normal view again. The picture is only in memory.
+    Any failure here means no cover: the capture itself still runs.
+    """
+    try:
+        from System import Action, Func, Object  # pythonnet, loaded by pywebview on Windows
+        from System.Drawing import Bitmap, Graphics, Point, Rectangle
+        from System.Windows.Forms import PictureBox
+
+        form = window.native
+        box = {}
+
+        def lay():
+            view = form.webview
+            size = view.ClientSize
+            if size.Width < 1 or size.Height < 1 or not view.Visible:
+                return None
+            still = Bitmap(size.Width, size.Height)
+            pen = Graphics.FromImage(still)
+            try:
+                pen.CopyFromScreen(view.PointToScreen(Point(0, 0)), Point(0, 0), size)
+            finally:
+                pen.Dispose()
+            cover = PictureBox()
+            cover.Visible = False
+            cover.TabStop = False
+            cover.Image = still
+            cover.Bounds = view.Bounds
+            view.Parent.Controls.Add(cover)
+            cover.BringToFront()
+            box["cover"], box["still"] = cover, still
+            # From the moment the cover is shown until it has painted, its place shows the bare window
+            # (white): seen once as one white frame on a busy PC. So everything slow happens while the
+            # cover is still hidden (its window, one small practice paint, the two calls looked up and
+            # run once), and showing and painting are then two calls with nothing between them.
+            show, paint = cover.Show, cover.Update
+            try:
+                cover.Handle  # noqa: B018 - makes the hidden window now
+                tiny = Bitmap(8, 8)
+                try:
+                    cover.DrawToBitmap(tiny, Rectangle(0, 0, 8, 8))
+                finally:
+                    tiny.Dispose()
+                paint()
+            except Exception:  # noqa: BLE001 - only a warm-up
+                pass
+            show()
+            paint()
+            return None
+
+        form.Invoke(Func[Object](lay))
+        if "cover" not in box:
+            return None
+
+        def remove():
+            try:
+                cover = box.pop("cover", None)
+                if cover is not None:
+                    if cover.Parent is not None:
+                        cover.Parent.Controls.Remove(cover)
+                    cover.Image = None
+                    cover.Dispose()
+                    box.pop("still").Dispose()
+            except Exception:  # noqa: BLE001 - a window closed meanwhile
+                pass
+
+        def lift():
+            def later():
+                try:
+                    form.BeginInvoke(Action(remove))
+                except Exception:  # noqa: BLE001 - a window closed meanwhile
+                    pass
+
+            timer = threading.Timer(_CARD_COVER_LINGER_SECONDS, later)
+            timer.daemon = True
+            timer.start()
+
+        return lift
+    except Exception:  # noqa: BLE001 - no cover; the pictures are still taken
+        return None
+
+
+def capture_card_pictures(window, clips, scale, *, devtools=None, cover=None):
+    """base64 PNG texts, one per clip, in order."""
+    import base64
+
+    if cover is None and devtools is None:
+        cover = _card_cover
+    devtools = devtools or _card_devtools
+    pictures = []
+    checked = _card_clips(clips, scale)
+    lift = cover(window) if cover else None
+    try:
+        for clip in checked:
+            try:
+                reply = devtools(window, "Page.captureScreenshot", {"format": "png", "captureBeyondViewport": True, "clip": clip})
+            except CardCaptureError:
+                raise
+            except Exception as error:  # noqa: BLE001 - no control, no pythonnet, a closed window
+                raise CardCaptureError("control-" + type(error).__name__) from error
+            data = reply.get("data") if isinstance(reply, dict) else None
+            if not isinstance(data, str) or not data:
+                raise CardCaptureError("empty")
+            try:
+                head = base64.b64decode(data[:64], validate=True)
+            except ValueError as error:
+                raise CardCaptureError("not-png") from error
+            if not head.startswith(_CARD_PNG) or len(data) * 3 // 4 > _CARD_MAX_PICTURE_BYTES:
+                raise CardCaptureError("not-png")
+            pictures.append(data)
+    finally:
+        if lift:
+            lift()
+    return pictures
+
+
 def guarded(method):
     @functools.wraps(method)
     def wrapper(self, *args, **kwargs):
@@ -625,7 +872,7 @@ def guarded(method):
                     request_dir = account_sessions.active_config_dir(self._account_root, state)
                 except account_sessions.AccountSessionStorageError:
                     if name not in {"google_status", "gws_login_start", "gws_login_status", "gws_login_cancel",
-                                    "gws_login_submit_code", "gws_reapprove_start"}:
+                                    "gws_login_submit_code", "gws_login_first_setup", "gws_reapprove_start"}:
                         raise
                     state = {"managed": True, "phase": "unavailable"}
                     request_dir = self._account_root
@@ -702,6 +949,10 @@ class BridgeDeps:
     """전 필드 주입 가능. None이면 engine/표준 기본 구현을 쓴다."""
 
     gemini_transport: object = None
+    # AI-CLI-01: replaces the real program status check in tests (no process is started).
+    ai_cli_checker: object = None
+    # AI-CLI-02: replaces downloads, signature checks and started programs in a check.
+    ai_cli_setup_deps: object = None
     hotkey_register: object = None
     hotkey_unregister: object = None
     hotkey_modifier_probe: object = None
@@ -718,6 +969,10 @@ class BridgeDeps:
     autostart_enable: object = None
     autostart_disable: object = None
     url_opener: object = None
+    # ATT-OPEN-01: replaces os.startfile when an attachment of 처리한 메시지 is opened (a check opens nothing).
+    file_opener: object = None
+    # REREG-01: replaces the window message to the helper (a check posts nothing).
+    helper_reregister_sender: object = None
     edge_exe_url_opener: object = None
     edge_url_opener: object = None
     external_url_platform: object = None
@@ -741,6 +996,7 @@ class BridgeDeps:
     error_report_poster: object = None        # (url, body) -> HTTP 상태 코드
     error_report_flush_runner: object = None  # fn -> None; 기본은 데몬 스레드
     windows_version: object = None            # () -> str
+    voice_typing_presser: object = None       # () -> {"sent": bool, ...} (VOICE-WINH-01)
 
 
 class Api:
@@ -762,15 +1018,22 @@ class Api:
         self._session_ended_code = ""
         # (account, hasAnyYear) from the last answer of the server. A failed read changes nothing (MAIN §7.14).
         self._known_year = None
+        # The account whose teacher pressed [학년도 다시 설정하기] on Home (owner 2026-12-02). Only then
+        # does a missing year open the wizard; kept in memory, so a restart shows Home again.
+        self._year_setup_asked = ""
         self._auth_batch_lock = threading.Lock()
         self._auth_batch_results = {}
         self._app_update_offer = None
         self._app_update_offer_key = ""
         self._gws_login_start_lock = threading.Lock()
         self._capture_retry_lock = threading.Lock()
+        self._reregister_lock = threading.Lock()   # REREG-01: a double click asks once
         self._support_mail_opener = self._deps.support_mail_opener
         self._error_report_flush_lock = threading.Lock()
         self._error_report_retry_ids: set[str] = set()
+        # CHAT-IMAGE-01: the request ids of notice sends this program is running now.
+        self._notice_lock = threading.Lock()
+        self._notice_sends: list[str] = []
 
     @property
     def _config_dir(self):
@@ -780,7 +1043,8 @@ class Api:
     def _signed_out_read(self, name, token):
         empty = {
             "read_profile": {}, "read_grid": [], "get_messenger_settings": {},
-            "recent_captures": [], "capture_history_page": {"items": [], "total": 0, "page": 1},
+            "capture_board_page": {"items": [], "total": 0, "page": 1, "total_pages": 0},
+            "capture_detail": {"found": False},
             "capture_progress": {},
         }
         return {"ok": True, "data": empty[name], "session": list(token)}
@@ -985,11 +1249,25 @@ class Api:
             state["max_step"] = max(3, state.get("max_step", 1))
         elif self._year_missing_for_homeroom(session):
             # MAIN §7.14: ACCT-01 reuses a finished folder, which would open Home with no year.
-            # The state file is not rewritten; the wizard's own saves replace it.
-            state = {**state, "completed": False, "step": 3, "max_step": 3, "draft": self._saved_values_draft()}
+            # Owner 2026-12-02: one answer of the server does not replace Home with the wizard. Home
+            # stays and says so in one amber line; the wizard opens when the teacher asks for it
+            # (begin_year_setup). The state file is not rewritten; the wizard's own saves replace it.
+            if self._year_setup_asked == session.get("account"):
+                state = {**state, "completed": False, "step": 3, "max_step": 3, "draft": self._saved_values_draft()}
         # 켤 때 못 보낸 오류 보고가 남아 있으면 이 기회에 다시 보낸다(화면을 막지 않음).
         if not inactive:
             self._start_error_report_flush()
+        if not inactive and not state["completed"]:
+            # HOTKEY-OUT-01: the boxes are saved when changed, so the wizard shows the saved values
+            # and not the defaults of an older draft. The state file is not rewritten here.
+            try:
+                saved = engine.read_messenger_settings(self._config_dir)
+                draft = dict(state.get("draft") or {})
+                draft["bridge"] = {**(draft.get("bridge") or {}),
+                                   **{key: getattr(saved, key) for key in engine.HOTKEY_OUTPUT_SETTING_FIELDS}}
+                state = {**state, "draft": draft}
+            except Exception:  # noqa: BLE001 - unreadable settings: the draft is shown as it is
+                pass
         return {
             "version": version.APP_VERSION,
             "branding": dict(version.BRANDING),
@@ -1021,6 +1299,19 @@ class Api:
             return engine.read_profile_values(self._config_dir).get("담임여부") == "예"
         except (OSError, ValueError):
             return False
+
+    @guarded
+    def begin_year_setup(self):
+        """[학년도 다시 설정하기] on Home: the next get_app_info opens the wizard at step 3.
+
+        The screen reads the account status once more before it calls this, and this only records
+        the request when the server's last answer for this account still says there is no year.
+        """
+        session = account_sessions.read_state(self._account_root)
+        if not self._year_missing_for_homeroom(session):
+            return False
+        self._year_setup_asked = session.get("account") or ""
+        return True
 
     def _saved_values_draft(self) -> dict:
         """The wizard's fields filled from this folder's saved files."""
@@ -1273,6 +1564,7 @@ class Api:
         state["max_step"] = SETUP_LAST_STEP
         state["draft"] = self._fresh_state()["draft"]
         self._write_state(state)  # draft(키 포함)를 비운 채 기록
+        self._year_setup_asked = ""
         return True
 
 
@@ -1344,7 +1636,7 @@ class Api:
         if value.get("connected") is False:
             raise ScreenSafeError("Google 권한을 다시 승인해 주세요.")
         if value.get("groupState") in {"unverified", "denied"}:
-            raise ScreenSafeError("학급 단톡방 확인하지 못했어요")
+            raise ScreenSafeError("학급 단체톡 확인하지 못했어요")
         space = value.get("classSpace")
         return [space] if space else []
 
@@ -1478,6 +1770,12 @@ class Api:
                 identity = _signed_in_identity(answer["email"], answer)
                 self._remember_year(identity)
                 return self._status_payload(identity, account_sessions.read_state(self._account_root))
+            if not getattr(flow, "first_setup_accepted", False) and self._signin_replaces_home_with_setup(email):
+                # Owner 2026-12-02: Home is open and this account would start first setup. Nothing
+                # is activated until the teacher answers (gws_login_first_setup); the redeemed answer waits.
+                return {**self._status_payload(_identity_unread(server_unreachable=False),
+                                               account_sessions.read_state(self._account_root)),
+                        "signin_finishing": True, "first_setup_confirm": str(answer["email"])}
             try:
                 with account_sessions.auth_observation(self._account_root, flow.account_token, email, timeout=self._session_timeout()):
                     switched = account_sessions.activate_verified(self._account_root, email, explicit_login=True)
@@ -1509,6 +1807,17 @@ class Api:
                 flow.forget_answer()
                 self._server_session_client().revoke_unheld(answer)
                 return None
+
+    def _signin_replaces_home_with_setup(self, email) -> bool:
+        """Home of a finished setup is on screen and this account has no finished setup on this PC.
+
+        Only a question before ACCT-01's unchanged folder choice. A read that fails asks nothing.
+        """
+        try:
+            return bool(self._load_state().get("completed")) and account_sessions.signin_starts_first_setup(
+                self._account_root, email)
+        except Exception:  # noqa: BLE001 - the question never stops a sign-in
+            return False
 
     def _google_status_payload(self):
         finished = self._finish_signin()
@@ -1696,11 +2005,74 @@ class Api:
 
     @guarded
     def verify_gemini_key(self, key, model=None):
-        saved = load_settings(paths.settings_path(self._config_dir))
-        status, detail = engine.verify_gemini_key(
-            key, model or saved.gemini_model, transport=self._deps.gemini_transport
-        )
-        return {"status": status, "detail": detail}
+        """The Gemini row's [키 확인]: reads Flash-Lite's metadata only (AI-KEY-04), no model list.
+        `model` is accepted for older callers and not used."""
+        return engine.check_ai_key(self._config_dir, "gemini", key, transport=self._deps.gemini_transport)
+
+    @guarded
+    def ai_check_key(self, provider, key):
+        """[키 확인] / [모델 목록 새로 받기] for one AI company, no generation. Gemini has no list (AI-KEY-04)."""
+        return engine.check_ai_key(self._config_dir, str(provider or ""), key, transport=self._deps.gemini_transport)
+
+    @guarded
+    def ai_cli_check(self, provider):
+        """[확인] for Claude Code, Codex or Antigravity (AI-CLI-01): program found, signature, version and its
+        own sign-in status command. No model is called and nothing about the account is returned."""
+        return engine.check_ai_cli(self._config_dir, str(provider or ""), checker=self._deps.ai_cli_checker)
+
+    # AI-CLI-02: [설치하기], [로그인하러 가기], their [취소] and the daily update box. Each start
+    # returns at once; the work runs on a background thread and the screen asks for its state.
+    @guarded
+    def ai_cli_programs(self):
+        """설정의 AI 프로그램 줄 (AI-INSTALL-01): file existence and install job state; nothing is run."""
+        return engine.ai_cli_programs(self._config_dir)
+
+    @guarded
+    def ai_cli_install(self, provider):
+        return engine.start_ai_cli_install(self._config_dir, str(provider or ""), deps=self._deps.ai_cli_setup_deps)
+
+    @guarded
+    def ai_cli_update(self, provider):
+        return engine.start_ai_cli_update(self._config_dir, str(provider or ""), deps=self._deps.ai_cli_setup_deps)
+
+    @guarded
+    def ai_cli_install_status(self, provider):
+        return engine.ai_cli_install_status(self._config_dir, str(provider or ""))
+
+    @guarded
+    def ai_cli_install_cancel(self, provider):
+        return engine.cancel_ai_cli_install(self._config_dir, str(provider or ""))
+
+    @guarded
+    def ai_cli_login(self, provider):
+        return engine.start_ai_cli_login(self._config_dir, str(provider or ""), deps=self._deps.ai_cli_setup_deps)
+
+    @guarded
+    def ai_cli_switch_account(self, provider):
+        # AI-CLI-ACCT-01: [다른 계정으로 로그인] = the program's own sign-out, then its own sign-in.
+        return engine.start_ai_cli_switch(self._config_dir, str(provider or ""), deps=self._deps.ai_cli_setup_deps)
+
+    @guarded
+    def ai_cli_login_status(self, provider):
+        return engine.ai_cli_login_status(self._config_dir, str(provider or ""))
+
+    @guarded
+    def ai_cli_login_cancel(self, provider):
+        return engine.cancel_ai_cli_login(self._config_dir, str(provider or ""))
+
+    @guarded
+    def ai_cli_set_auto_update(self, enabled):
+        return engine.set_ai_cli_auto_update(self._config_dir, enabled)
+
+    @guarded
+    def hotkey_outputs_set(self, updates):
+        # HOTKEY-OUT-01: saved when a box is changed, read back, no helper restart.
+        return engine.set_hotkey_outputs(self._config_dir, dict(updates or {}))
+
+    @guarded
+    def ai_state(self):
+        """Cached model lists, fetch times, last key checks and rough costs. No network, no key."""
+        return engine.ai_view(self._config_dir)
 
     @guarded
     def probe_hotkey(self, text):
@@ -1713,26 +2085,149 @@ class Api:
             )
         }
 
+    # The Home board of captured messages (owner 2026-11-20). Both reads stay on this PC:
+    # capture_view makes every label, date and state, so the screen only draws them.
     @guarded
-    def recent_captures(self, limit=20):
-        rows = self._local_read(
-            "recent_captures", "처리한 메시지 기록을 읽지 못했어요.",
-            lambda: capture_store.read_captures(paths.bridge_state_dir(self._config_dir), int(limit)),
+    def capture_board_page(self, page=1, page_size=10):
+        return self._local_read(
+            "capture_board_page", "경기도교육청 Brity messenger 쪽지 기록을 읽지 못했어요.",
+            lambda: capture_view.board_page(self._config_dir, int(page), int(page_size)),
         )
-        return [self._capture_retry_state(row) for row in rows]
 
-    def _capture_retry_state(self, row):
-        shown = dict(row)
-        from brity_bridge import outbox
-        delivery = outbox.local_state(self._config_dir, str(shown.get("source_hash") or ""))
-        if delivery is not None:
-            return {**shown, "retryable": False, "outbox": delivery}
-        shown["retryable"] = pipeline.saved_capture_retry_available(
-            self._config_dir,
-            str(shown.get("source_hash") or ""),
-            str(shown.get("when") or ""),
+    @guarded
+    def capture_detail(self, source_hash, capture_when=""):
+        return self._local_read(
+            "capture_detail", "경기도교육청 Brity messenger 쪽지 내용을 읽지 못했어요.",
+            lambda: capture_view.detail(self._config_dir, str(source_hash or ""), str(capture_when or "")),
         )
-        return shown
+
+    # ATT-OPEN-01 (owner 2026-11-26): a file name in 원문, 종합 정리 or 등록 내역 opens the note's own file
+    # on this PC with Windows' default program. Only a file of this note's record, inside its download
+    # folder, of no program type, and byte for byte the file the note was read with. Otherwise the file's
+    # Google Drive link in the browser, otherwise a sentence. The webview itself never navigates.
+    @guarded
+    def capture_open_attachment(self, source_hash, name):
+        target = capture_view.attachment_open_target(self._config_dir, str(source_hash or ""), str(name or ""))
+        if target["state"] == "local":
+            opener = self._deps.file_opener or os.startfile  # noqa: S606 - a checked file in the note's folder
+            try:
+                opener(str(target["path"]))
+            except OSError as error:
+                raise ScreenSafeError("이 컴퓨터에서 파일을 열지 못했어요. Brity 다운로드 폴더에서 파일을 직접 열어 주세요.") from error
+            return {"opened": "local", "message": ""}
+        if target["state"] == "drive":
+            self._open_external_url(target["url"])
+            return {"opened": "drive", "message": capture_view.ATTACHMENT_OPEN_DOWNLOAD_TEXT
+                    if target.get("download") else capture_view.ATTACHMENT_OPEN_DRIVE_TEXT}
+        if target["state"] == "blocked":
+            return {"opened": "", "message": capture_view.ATTACHMENT_OPEN_BLOCKED_TEXT}
+        return {"opened": "", "message": capture_view.ATTACHMENT_OPEN_MISSING_TEXT}
+
+    # REREG-01 (owner 2026-11-26 「tm 안에서 재등록하는 버튼 하나로」): [다시 등록하기] of a note that ended
+    # 등록 못 함. Checked again here, then handed to the helper, which runs it as a press of that note.
+    @guarded
+    def capture_reregister(self, source_hash):
+        source_hash = str(source_hash or "")
+        with self._reregister_lock:
+            view = capture_view.reregister_state(self._config_dir, source_hash)
+            if not view.get("available"):
+                return {"state": "refused", "message": view.get("reason") or reregister.REASON_UNKNOWN}
+            reregister.ask(self._config_dir, source_hash, getattr(self._session_context, "observed", None))
+            sender = self._deps.helper_reregister_sender
+            if not engine.post_helper_reregister(sender=sender):
+                reregister.withdraw(self._config_dir, source_hash)
+                return {"state": "helper-off", "message": reregister.HELPER_OFF_TEXT}
+        try:
+            status_log.append_log(paths.logs_dir(self._config_dir), True, "capture", source_hash, "reregister asked")
+        except (OSError, ValueError):
+            pass
+        return {"state": "queued", "message": ""}
+
+    # REANALYZE-01 (owner 2026-12-03): [다시 분석] of a handled note. Checked again here, then handed to the helper (the
+    # Office programs that read the files run there): it re-reads the files, re-makes the 요약정리 and fills the note's
+    # Google Drive folder (DRIVE-NOTE-FOLDER-01). Nothing is registered in Google Calendar or Tasks.
+    @guarded
+    def capture_reanalyze(self, source_hash):
+        from brity_bridge import reanalyze
+
+        source_hash = str(source_hash or "")
+        with self._reregister_lock:
+            detail = capture_view.detail(self._config_dir, source_hash, "")
+            view = detail.get("reanalyze") if isinstance(detail, dict) else None
+            if not isinstance(view, dict) or not view.get("available"):
+                return {"state": "refused", "message": (view or {}).get("reason") or reregister.REASON_UNKNOWN}
+            reregister.ask(self._config_dir, source_hash, getattr(self._session_context, "observed", None), reanalyze=True)
+            sender = self._deps.helper_reregister_sender
+            if not engine.post_helper_reregister(sender=sender):
+                reregister.withdraw(self._config_dir, source_hash)
+                return {"state": "helper-off", "message": reanalyze.HELPER_OFF_TEXT}
+        try:
+            status_log.append_log(paths.logs_dir(self._config_dir), True, "capture", source_hash, "reanalyze asked")
+        except (OSError, ValueError):
+            pass
+        return {"state": "queued", "message": ""}
+
+    # NOTE-MERGE-01 (owner 2026-12-02 쪽지 통합). capture_merge_plan: what [통합] would merge, for the confirm
+    # window (titles and head values of the picked notes in sending order; no body text), or why it cannot.
+    # capture_merge: checked again, then handed to the helper like [AI로 처음부터 다시 등록]: the helper removes
+    # what the picked notes registered, then analyses and registers the combined text as one note.
+    @guarded
+    def capture_merge_plan(self, source_hashes):
+        picked = [str(item or "") for item in (source_hashes if isinstance(source_hashes, list) else [])][:60]
+
+        def read():
+            planned = note_merge.plan(self._config_dir, picked)
+            return {key: planned.get(key) for key in ("ok", "reason", "source_hash", "count", "picks")}
+
+        return self._local_read("capture_merge_plan", "통합할 쪽지를 확인하지 못했어요.", read)
+
+    @guarded
+    def capture_merge(self, source_hashes):
+        picked = [str(item or "") for item in (source_hashes if isinstance(source_hashes, list) else [])][:60]
+        with self._reregister_lock:
+            planned = note_merge.plan(self._config_dir, picked)
+            if not planned["ok"]:
+                return {"state": "refused", "message": planned["reason"], "source_hash": ""}
+            merged = planned["source_hash"]
+            if reregister.processing(self._config_dir, merged):
+                return {"state": "refused", "message": note_merge.BUSY, "source_hash": merged}
+            reregister.ask(self._config_dir, merged, getattr(self._session_context, "observed", None),
+                           merge=planned["picked"])
+            sender = self._deps.helper_reregister_sender
+            if not engine.post_helper_reregister(sender=sender):
+                reregister.withdraw(self._config_dir, merged)
+                return {"state": "helper-off", "message": note_merge.HELPER_OFF, "source_hash": merged}
+        try:
+            status_log.append_log(paths.logs_dir(self._config_dir), True, "capture", merged,
+                                  f"merge asked notes={planned['count']}")
+        except (OSError, ValueError):
+            pass
+        return {"state": "queued", "message": "", "source_hash": merged, "count": planned["count"]}
+
+    # The outline summary of one saved note (SUMMARY-OUTLINE-01). It is made only by this button
+    # press: one generation request on a background thread, the checked outline saved in the
+    # message's own file. The window may close; the run ends and saves while the app is open.
+    @guarded
+    def capture_summary_start(self, source_hash):
+        source_hash = str(source_hash or "")
+        config_dir = Path(self._config_dir)
+        root = self._account_root
+        token = getattr(self._session_context, "observed", None)
+
+        def still_current():
+            try:
+                return token is None or account_sessions.token(root) == tuple(token)
+            except account_sessions.AccountSessionError:
+                return False
+
+        started = structure_summary.start(
+            config_dir, source_hash, transport=self._deps.gemini_transport, still_current=still_current,
+        )
+        return {"state": started["state"], "started": bool(started.get("started"))}
+
+    @guarded
+    def capture_summary_status(self, source_hash):
+        return structure_summary.status(Path(self._config_dir), str(source_hash or ""))
 
     @guarded
     def brity_outbox_decide(self, source_hash, action_key, choice):
@@ -1742,22 +2237,19 @@ class Api:
             return outbox.decide(self._config_dir, str(source_hash), str(action_key), str(choice))
 
     @guarded
-    def capture_history_page(self, page=1, page_size=10):
-        result = self._local_read(
-            "capture_history_page", "처리한 메시지 기록을 읽지 못했어요.",
-            lambda: capture_store.read_capture_page(
-                paths.bridge_state_dir(self._config_dir), int(page), int(page_size)
-            ),
-        )
-        result["items"] = [self._capture_retry_state(row) for row in result["items"]]
-        return result
-
-    @guarded
     def capture_progress(self):
-        return self._local_read(
-            "capture_progress", "처리 상태를 읽지 못했어요.",
-            lambda: capture_store.read_progress(paths.bridge_state_dir(self._config_dir)),
-        )
+        def read():
+            state_dir = paths.bridge_state_dir(self._config_dir)
+            progress = capture_store.read_progress(state_dir)
+            # BOARD-STAMP-01 (OBS-01): a run with no progress card (the helper's later AI send, AI-RETRY-01)
+            # still adds its row to captures.jsonl. Home reads the board again when this stamp changes, so a
+            # row's 「AI 대기 중」 ends when the retries end instead of when the window is opened.
+            try:
+                stamp = capture_store.captures_path(state_dir).stat().st_mtime_ns
+            except OSError:
+                stamp = 0
+            return {**progress, "board_stamp": str(stamp)}
+        return self._local_read("capture_progress", "처리 상태를 읽지 못했어요.", read)
 
     @guarded
     def retry_capture(self, source_hash, capture_when=""):
@@ -1866,7 +2358,11 @@ class Api:
                 flow = self._signin = self._new_signin_flow(self._server_session_client(), on_complete=lease.release)
                 # The server answers first. If it cannot, nothing changes and this PC's session
                 # stays (SIGN-IN 'What the teacher sees': server unreachable at sign-in).
-                if flow.start(login_hint=state.get("account", "")):
+                # LOGIN-HINT-SIGNEDOUT-01: only a PC whose saved phase is still 'active' preselects its
+                # account. Signed out (and a login started from there, 'login_pending') sends no hint,
+                # so Google shows its account chooser instead of going straight to that account's SSO.
+                hint = state.get("account", "") if state.get("phase") == "active" else ""
+                if flow.start(login_hint=hint):
                     account_sessions.begin_login(self._account_root)
                     self._reset_account_results()
                     flow.account_token = account_sessions.token(self._account_root)
@@ -1903,7 +2399,10 @@ class Api:
         status = self._google_status_payload()
         if status.get("signin_finishing"):
             # A local write holds the lock. That wait is no failure, so the screen keeps polling.
-            return {**snapshot, "running": True, "ok": None, "phase": "redeeming"}
+            waiting = {**snapshot, "running": True, "ok": None, "phase": "redeeming"}
+            if status.get("first_setup_confirm"):
+                waiting["first_setup_confirm"] = status["first_setup_confirm"]
+            return waiting
         return {**snapshot, "google_status": status,
                 "local_settings_error": status.get("local_settings_error", "")}
 
@@ -1912,6 +2411,24 @@ class Api:
         cancelled = self._signin.cancel() if self._signin is not None else False
         # An unredeemed attempt changes nothing at the server and expires by itself.
         return {"cancelled": cancelled}
+
+    @guarded
+    def gws_login_first_setup(self, accept=False):
+        """The teacher's answer to 「이 계정은 처음 설정부터 해요」. Yes lets the waiting sign-in finish
+        as ACCT-01 always did; no ends it: nothing on this PC changed and its server family is revoked."""
+        flow = self._signin
+        if flow is None:
+            return {"accepted": False}
+        with self._signin_finish_lock:
+            answer = flow.answer()
+            if answer is None:
+                return {"accepted": False}
+            if accept is True:
+                flow.first_setup_accepted = True
+                return {"accepted": True}
+            flow.forget_answer()
+            self._server_session_client().revoke_unheld(answer)
+            return {"accepted": False}
 
     @guarded
     def gws_login_submit_code(self, code=""):
@@ -1948,10 +2465,27 @@ class Api:
         401 means sign in again. Only /v1/data/* and /v1/me* go through here.
         """
         account, call = self._bound_server_call()
-        reply = call(route, body)
+        with self._notice_send(route, body):
+            reply = call(route, body)
         if route == "/v1/data/years/setup" and reply.get("status") == 200:
             self._known_year = (account, True)
         return reply
+
+    @contextmanager
+    def _notice_send(self, route, body):
+        """CHAT-IMAGE-01: while a notice send runs, its request id is known as running (daily_notices
+        shows "sending" for it instead of an unknown result)."""
+        request_id = body.get("requestId") if route in _NOTICE_SEND_ROUTES and isinstance(body, dict) else None
+        if not isinstance(request_id, str):
+            yield
+            return
+        with self._notice_lock:
+            self._notice_sends.append(request_id)
+        try:
+            yield
+        finally:
+            with self._notice_lock:
+                self._notice_sends.remove(request_id)
 
     def _bound_server_call(self):
         """The server call of the account this request began under, and that account (ACCT-01).
@@ -1978,6 +2512,11 @@ class Api:
         return token[0], call
 
     @guarded
+    def attendance_ai_progress(self, token=""):
+        """AI-SHOWN-01: "Claude (opus)" once the running press named its AI, else ""."""
+        return _AI_INPUT_LABELS.get(str(token or "")[:80], "")
+
+    @guarded
     def attendance_ai_input(self, args=None):
         """One press of [AI로 입력], or with `resume` one replay of a lost apply (attendance_ai.py).
 
@@ -1988,17 +2527,31 @@ class Api:
         _account, call = self._bound_server_call()
         config_dir = self._config_dir
         options = {}
+        token = str(args.get("progress_token") or "")[:80]
+        if token:
+            # AI-SHOWN-01: the AI and model the request below is sent with, read by the window while it runs.
+            options["on_ai"] = lambda label: _AI_INPUT_LABELS.update({token: str(label)[:60]})
         if self._deps.gemini_transport is not None:
             options["transport"] = self._deps.gemini_transport
         if self._deps.recovery_sleeper is not None:
             options["sleep"] = self._deps.recovery_sleeper
         resume = args.get("resume")
-        return attendance_ai.run_attendance_ai_input(
-            call,
-            lambda: load_settings(paths.settings_path(config_dir)).gemini_api_key,
-            str(args.get("sentence") or ""),
-            year=args.get("year"), resume=resume if isinstance(resume, dict) else None, **options,
-        )
+        if not isinstance(resume, dict):
+            # AI-ATT-01: the teacher's chosen AI reads the sentence. Gemini = None = as before.
+            settings_path = paths.settings_path(config_dir)
+            chosen = load_settings(settings_path)
+            from brity_bridge import ai_provider
+            options["other_ai"] = attendance_ai.chosen_ai_sender(
+                chosen, ai_provider.cached_model_ids(settings_path, chosen.ai_provider))
+        try:
+            return attendance_ai.run_attendance_ai_input(
+                call,
+                lambda: load_settings(paths.settings_path(config_dir)).gemini_api_key,
+                str(args.get("sentence") or ""),
+                month=args.get("month"), year=args.get("year"), resume=resume if isinstance(resume, dict) else None, **options,
+            )
+        finally:
+            _AI_INPUT_LABELS.pop(token, None)
 
 
     def _attendance_remote_lock_options(self):
@@ -2057,7 +2610,9 @@ class Api:
 
     @guarded
     def get_messenger_settings(self):
-        return self._messenger_settings_view()
+        # "ai": cached model lists, last key checks and rough costs (no key, no network), so the
+        # connection window needs no extra read when it opens (AI-PROVIDER-01).
+        return {**self._messenger_settings_view(), "ai": engine.ai_view(self._config_dir)}
 
     def _messenger_settings_view(self) -> dict:
         checker = self._deps.autostart_checker or engine.autostart_enabled
@@ -2068,6 +2623,29 @@ class Api:
         return {
             "gemini_api_key": saved.gemini_api_key,
             "gemini_model": saved.gemini_model,
+            # AI-PROVIDER-01. Keys go only to the password fields that already show the Gemini key.
+            "ai_provider": saved.ai_provider,
+            "google_account_kind": saved.google_account_kind,  # AI-CHOICE-01: guidance only
+            "gemini_effort": saved.gemini_effort,
+            "openai_api_key": saved.openai_api_key,
+            "openai_model": saved.openai_model,
+            "openai_effort": saved.openai_effort,
+            "anthropic_api_key": saved.anthropic_api_key,
+            "anthropic_model": saved.anthropic_model,
+            "anthropic_effort": saved.anthropic_effort,
+            # AI-CLI-01: the teacher's own program has a model and an effort, never a key.
+            "claude_cli_model": saved.claude_cli_model,
+            "claude_cli_effort": saved.claude_cli_effort,
+            "codex_cli_model": saved.codex_cli_model,
+            "codex_cli_effort": saved.codex_cli_effort,
+            "agy_cli_model": saved.agy_cli_model,
+            "agy_cli_effort": saved.agy_cli_effort,
+            # SUMMARY-OUTLINE-01: the outline summary's own model choice (empty = the default).
+            "summary_provider": saved.summary_provider,
+            "summary_model": saved.summary_model,
+            "summary_effort": saved.summary_effort,
+            # HOTKEY-OUT-01: what one hotkey press makes.
+            **{key: getattr(saved, key) for key in engine.HOTKEY_OUTPUT_SETTING_FIELDS},
             "hotkey": saved.hotkey,
             "autostart": autostart,
             "brity_download_dir": saved.brity_download_dir,
@@ -2344,6 +2922,205 @@ class Api:
 
 
     @guarded
+    def daily_notices(self, today=""):
+        """CHAT-IMAGE-01: the notices of today out of the saved 종합 정리 of the notes read today, with what
+        this PC knows was sent of each (capture_view.daily_notices). Local files only; no request is made."""
+        with self._notice_lock:
+            running = tuple(self._notice_sends)
+        try:
+            return capture_view.daily_notices(self._config_dir, today if isinstance(today, str) else "", running)
+        except Exception:  # noqa: BLE001 - what cannot be read is not offered; the window says it could not read
+            return {"notes": [], "making": 0, "missing": 0, "switches": {"students": True, "parents": True},
+                    "homeroom": True, "auto_outline": True, "failed": True}
+
+    @guarded
+    def notice_notes(self, keys=None):
+        """LOG-VIEW-01: the notes this PC still has for the note keys of a past send (capture_view.notices_by_key).
+        Local files only; no request is made."""
+        try:
+            return capture_view.notices_by_key(self._config_dir, keys)
+        except Exception:  # noqa: BLE001 - what cannot be read is not drawn again; the view says pictures are not kept
+            return {"notes": []}
+
+    @guarded
+    def notice_begin(self, keys=None, reader="", today="", more=False, students=None, sig=""):
+        """CHAT-IMAGE-01: before a notice send, this PC's record of it ("pending") and the send's request id.
+        reader "personal" (NOTICE-TAB-01): one note to the given students, sig naming which of its lines."""
+        return capture_view.notice_begin(self._config_dir, keys, reader, today, more, students, sig)
+
+    @guarded
+    def notice_finish(self, keys=None, reader="", request_id="", outcome="", counts=None, students=None):
+        """CHAT-IMAGE-01: after the answer of a notice send, what is known of it (students: per student, 개인톡)."""
+        return capture_view.notice_finish(self._config_dir, keys, reader, request_id, outcome, counts, students)
+
+    @guarded
+    def notice_skip(self, key="", reader="", students=None):
+        """NOTICE-TAB-01 [삭제]: one note's notice is taken off today's list for one reader (this PC's record only)."""
+        return capture_view.notice_skip(self._config_dir, key, reader, students)
+
+    @guarded
+    def notice_images_save(self, request_id="", images=None, names=None, year=0):
+        """SENT-LOG-GROUP-01: at send time, the PNGs of one notice request are kept on this PC (once a request id).
+        Local files only: nothing is uploaded and nothing is logged. A failure never stops the send."""
+        try:
+            return capture_view.notice_images_save(self._config_dir, request_id, images, names, year)
+        except Exception:  # noqa: BLE001 - no picture is kept; the send goes on
+            return {"saved": 0}
+
+    @guarded
+    def notice_images_list(self, request_ids=None):
+        """SENT-LOG-GROUP-01: which sends of the log have pictures on this PC, with the notes' kind and title."""
+        try:
+            return capture_view.notice_images_list(self._config_dir, request_ids)
+        except Exception:  # noqa: BLE001 - the rows are then named by what the log itself says
+            return {"sends": {}}
+
+    @guarded
+    def notice_images_read(self, request_id=""):
+        """SENT-LOG-GROUP-01: the saved pictures of one send, for the view of what was sent."""
+        try:
+            return capture_view.notice_images_read(self._config_dir, request_id)
+        except Exception:  # noqa: BLE001 - the view says no picture is saved on this PC
+            return {"images": []}
+
+    @guarded
+    def notice_images_prune(self, keep=None, year=0, older_than=0):
+        """SENT-LOG-GROUP-01: removes the pictures of sends that fell out of the 300-row send log."""
+        try:
+            return capture_view.notice_images_prune(self._config_dir, keep, year, older_than)
+        except Exception:  # noqa: BLE001 - what could not be removed is tried again at the next read
+            return {"removed": 0}
+
+    @guarded
+    def save_card_images(self, images=None, name=""):
+        """CHAT-IMAGE-01: the teacher saves the notice pictures (PNG, base64) where she chooses, to
+        pass them on to parents herself. {"saved": n}; 0 when she closed the dialog. Written only
+        to the chosen place, only on this press; nothing is logged."""
+        import base64
+        import webview
+        pictures = []
+        if not isinstance(images, list) or not 1 <= len(images) <= _CARD_MAX_CLIPS:
+            raise ScreenSafeError("이미지를 저장하지 못했어요.")
+        for value in images:
+            try:
+                data = base64.b64decode(value, validate=True) if isinstance(value, str) else b""
+            except ValueError:
+                data = b""
+            if not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data) > 5 * 1024 * 1024:
+                raise ScreenSafeError("이미지를 저장하지 못했어요.")
+            pictures.append(data)
+        if not webview.windows:
+            raise ScreenSafeError("저장할 창을 확인하지 못했어요.")
+        stem = "".join(ch for ch in str(name or "")[:40] if ch.isalnum() or ch in " -_()").strip() or "학부모 안내"
+        selected = webview.windows[0].create_file_dialog(webview.FileDialog.SAVE, save_filename=stem + ".png", file_types=("PNG (*.png)",))
+        if not selected:
+            return {"saved": 0}
+        path = Path(selected if isinstance(selected, str) else selected[0])
+        if path.suffix.lower() != ".png":
+            path = path.with_name(path.name + ".png")
+        try:
+            for number, data in enumerate(pictures, 1):
+                (path if number == 1 else path.with_name(f"{path.stem}-{number}.png")).write_bytes(data)
+        except OSError as error:
+            raise ScreenSafeError("이미지를 저장하지 못했어요. 다른 곳을 골라 주세요.") from error
+        return {"saved": len(pictures)}
+
+    @guarded
+    def neis_save(self, kind="", name="", doc=None):
+        """NEIS-SAVE-01: the 나이스 모양 month saved where the teacher chooses, as xlsx or PDF.
+
+        xlsx: engine.write_neis_xlsx from what the page drew (no Excel needed). PDF: Chromium prints the
+        page's print-only copy of the month (attendance.js puts it in the page before this call) with
+        DevTools Page.printToPDF, the same pages as [인쇄]. {"saved": False} when the dialog was closed.
+        Only the chosen file is written (a temporary file beside it is replaced or removed); nothing is logged.
+        """
+        import base64
+        import webview
+        if kind not in ("xlsx", "pdf"):
+            raise ScreenSafeError("저장할 파일 종류를 확인하지 못했어요.")
+        if not webview.windows:
+            raise ScreenSafeError("저장할 창을 확인하지 못했어요.")
+        stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", str(name or ""))[:120].strip().rstrip(".") or "출결 (나이스 모양)"
+        label = "Excel (*.xlsx)" if kind == "xlsx" else "PDF (*.pdf)"
+        selected = webview.windows[0].create_file_dialog(webview.FileDialog.SAVE, save_filename=f"{stem}.{kind}", file_types=(label,))
+        if not selected:
+            return {"saved": False}
+        path = Path(selected if isinstance(selected, str) else selected[0])
+        if path.suffix.lower() != "." + kind:
+            path = path.with_name(path.name + "." + kind)
+        try:
+            if kind == "xlsx":
+                engine.write_neis_xlsx(path, doc)
+            else:
+                try:
+                    reply = _card_devtools(webview.windows[0], "Page.printToPDF", {
+                        "printBackground": True, "preferCSSPageSize": True, "displayHeaderFooter": False,
+                        "paperWidth": 8.27, "paperHeight": 11.69, "marginTop": 0.39, "marginBottom": 0.39,
+                        "marginLeft": 0.39, "marginRight": 0.39}, timeout=60.0)
+                    data = base64.b64decode((reply or {}).get("data") or "", validate=True)
+                except Exception as error:  # noqa: BLE001 - no control, a closed window, an unreadable reply
+                    raise ScreenSafeError("PDF를 만들지 못했어요. 창을 닫지 말고 다시 저장해 주세요.") from error
+                if not data.startswith(b"%PDF"):
+                    raise ScreenSafeError("PDF를 만들지 못했어요. 창을 닫지 말고 다시 저장해 주세요.")
+                with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".pdf", delete=False) as temporary:
+                    temp_path = Path(temporary.name)
+                try:
+                    temp_path.write_bytes(data)
+                    os.replace(temp_path, path)
+                finally:
+                    temp_path.unlink(missing_ok=True)
+        except PermissionError as error:
+            raise ScreenSafeError("그 자리에 저장하지 못했어요. 같은 이름의 파일이 다른 프로그램에서 열려 있으면 닫고, "
+                                  "아니면 다른 곳을 골라 주세요.") from error
+        except OSError as error:
+            raise ScreenSafeError("파일을 저장하지 못했어요. 다른 곳을 골라 주세요.") from error
+        except ValueError as error:
+            raise ScreenSafeError(str(error) or "파일을 저장하지 못했어요.") from error
+        self._neis_saved = path
+        return {"saved": True, "name": path.name}
+
+    @guarded
+    def voice_typing_press(self):
+        """VOICE-WINH-01 (owner 2026-12-04): the microphone button of the attendance AI box.
+
+        The page puts the caret in its box first; this sends Win+H so Windows voice typing turns on.
+        Windows listens and recognises (the sound goes to Microsoft through Windows itself); the program
+        hears nothing and cannot know whether a word was recognised. Returns what was done:
+        {"sent": True, "panel": "opened" | "was_open" | "unknown"} or {"sent": False, "why": sentence}.
+        """
+        from brity_bridge import voice_typing_win
+
+        presser = self._deps.voice_typing_presser or voice_typing_win.press_voice_typing
+        return presser()
+
+    @guarded
+    def neis_open_folder(self):
+        """NEIS-SAVE-01 [폴더 열기]: Explorer on the folder of the file this window just saved, with it selected."""
+        path = getattr(self, "_neis_saved", None)
+        if path is None or not Path(path).exists():
+            raise ScreenSafeError("저장한 파일을 찾지 못했어요.")
+        explorer = Path(os.environ.get("WINDIR", r"C:\Windows")) / "explorer.exe"
+        subprocess.Popen([str(explorer), "/select,", str(path)])
+        return {"opened": True}
+
+    @guarded
+    def capture_card_images(self, clips=None, scale=2):
+        """CHAT-IMAGE-01: PNG pictures (base64) of the class-notice card pages the window drew.
+
+        {"images": [...]} or {"images": [], "failed": code}: on a failure the page draws the card
+        itself. The pictures stay in memory; nothing is written to disk or to a log.
+        """
+        try:
+            import webview
+            if not webview.windows:
+                raise CardCaptureError("no-window")
+            return {"images": capture_card_pictures(webview.windows[0], clips, scale)}
+        except CardCaptureError as error:
+            return {"images": [], "failed": str(error)}
+        except Exception as error:  # noqa: BLE001 - the fallback in the page takes over
+            return {"images": [], "failed": "capture-" + type(error).__name__}
+
+    @guarded
     def open_picture_guide(self, kind):
         """Open one bundled, account-independent guide in the default browser."""
         import webbrowser
@@ -2374,6 +3151,20 @@ class Api:
             return external_url.open_sms(number, text)
         except (ValueError, RuntimeError) as error:
             raise ScreenSafeError(str(error)) from None
+
+    @guarded
+    def open_ai_limit(self):
+        """P6f (owner 2026-12-01): the AI Studio limit page in the Google account signed in to Teacher Manager,
+        through the same account chooser as the Google files (LOGIN-23). Not signed in: the page as it was."""
+        url = "https://aistudio.google.com/rate-limit"
+        state = account_sessions.read_state(self._account_root)
+        account = str(state.get("account") or "") if state.get("phase") == "active" else ""
+        if account:
+            try:
+                url = external_url.with_google_account(url, account)
+            except ValueError:
+                pass
+        return self._open_external_url(url)
 
     @guarded
     def open_url(self, url):

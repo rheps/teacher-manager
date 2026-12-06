@@ -1,6 +1,8 @@
 """첨부파일 내용 읽기 — 화면에서 감지한 파일명을 다운로드 폴더와 맞춰 텍스트를 뽑는다.
 
-읽는 형식: .hwpx(ZIP+XML), .hwp(hwp_text), .xlsx(ZIP+XML). 지원하지 않는 형식은 제외 목록에 남긴다.
+읽는 형식: .hwpx(ZIP+XML), .xlsx·.docx·.pptx(ZIP+XML), .odt·.ods·.odp(ZIP+XML), .pdf, 그림, 글자 파일.
+.hwp·.doc·.xls·.ppt는 office_read.READ_ORDER의 차례(프로그램 → 다른 오피스 → 직접 읽기)로 읽는다(READ-ORDER-01).
+지원하지 않는 형식은 제외 목록에 남긴다.
 무료 등급 토큰·메모리 보호를 위해 파일당 50MB 상한을 둔다 — zip 형식은
 압축 해제 크기 기준이라 zip bomb도 부풀리기 전에 거절된다.
 """
@@ -15,7 +17,7 @@ import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-from brity_bridge import hwp_text, office_read
+from brity_bridge import office_read
 from brity_bridge.message_parse import MediaPart
 
 UNSUPPORTED_MESSAGE = "아직 읽을 수 없는 첨부파일 형식이에요."
@@ -26,9 +28,14 @@ IMAGE_MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
 SUPPORTED_SUFFIXES = {
     ".hwp", ".hwpx", ".pdf", ".doc", ".docx", ".xls", ".xlsx",
     ".ppt", ".pptx", ".txt", ".csv", ".jpg", ".jpeg", ".png",
+    ".odt", ".ods", ".odp",   # ODF-READ-01 (2026-12-02)
 }
+# ODF-READ-01: OpenDocument files were an unsupported format before 2026-12-02, and an unsupported file is no
+# part of a message's identity. They stay out of it, so a note handled before they were read is still the same
+# note when its hotkey is pressed again (C7: nothing is registered twice).
+IDENTITY_EXCLUDED_SUFFIXES = frozenset({".odt", ".ods", ".odp"})
 MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024  # PDF와 같은 상한 — zip은 압축 해제 크기 기준
-_ZIP_SUFFIXES = {".hwpx", ".docx", ".xlsx", ".pptx"}
+_ZIP_SUFFIXES = {".hwpx", ".docx", ".xlsx", ".pptx", ".odt", ".ods", ".odp"}
 _COPY_SUFFIX_RE = re.compile(r"\s+\(\d+\)$")
 _ELLIPSIS_RE = re.compile(r"(?:…|\.\.+)+$")
 
@@ -41,7 +48,18 @@ def _zip_inflated_size(path: Path) -> int:
 def _too_large(path: Path, suffix: str) -> bool:
     if path.stat().st_size > MAX_ATTACHMENT_BYTES:
         return True
-    return suffix in _ZIP_SUFFIXES and _zip_inflated_size(path) > MAX_ATTACHMENT_BYTES
+    if suffix not in _ZIP_SUFFIXES:
+        return False
+    try:
+        return _zip_inflated_size(path) > MAX_ATTACHMENT_BYTES
+    except zipfile.BadZipFile:
+        if suffix not in office_read.ODF_SUFFIXES:
+            raise
+        # ODF-REASON-01: an OpenDocument file that is no zip (a plain-text file named .odt, or a zip whose directory
+        # cannot be read) has nothing to inflate, and the raw-size cap above already covered it. It goes on to
+        # office_read's reading order, where 한글 may read it as text, or it is left out alone with its reason; the
+        # rest of the message goes on. The other zip formats stop here as before.
+        return False
 
 
 @dataclass(frozen=True)
@@ -64,6 +82,14 @@ class AttachmentBundle:
     media_parts: tuple[MediaPart, ...] = ()
     skipped_names: tuple[str, ...] = ()
     attempt_count: int = 0
+    # Of skipped_names: files of a supported old Office format that this PC could not open (ATT-OFFICE-01).
+    unread_names: tuple[str, ...] = ()
+    # One (method, milliseconds) per file of local_names: what read its content, for the record and the
+    # log only (ATT-OFFICE-01). Never shown on a screen and never part of the message identity (fingerprints).
+    reads: tuple[tuple[str, int], ...] = ()
+    # One step code per file of local_names (XLS-DIRECT-01): "" for a file that was read, else its size and
+    # what each reader found ("size:79360;direct:encrypted;excel:absent;hcell:timeout-80"). No file name.
+    read_steps: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -73,6 +99,19 @@ class AttachmentReadResult:
     media: MediaPart | None = None
     reason: str = ""
     message: str = ""
+    # What read the content (ATT-OFFICE-01, record and log only): "hwpx-xml", "xlsx-xml", "hwp-text",
+    # "docx-xml", "pptx-xml", "text", "pdf-text", "pdf-media", "image", or office_read's
+    # "ms-office-com", "hancom-com", "doc-text", "docx-as-doc", "xls-direct". Empty when the file was not read.
+    method: str = ""
+    # XLS-DIRECT-01: office_read's step codes of an old Office file nothing read ("" otherwise).
+    steps: str = ""
+
+
+def read_method_code(result: AttachmentReadResult) -> str:
+    """The fixed code kept for one file: the reader, or "skipped:<reason>" when nothing read it."""
+    if result.ok:
+        return result.method or "native"
+    return "skipped:" + (result.reason or "unreadable")
 
 
 class AttachmentBlocked(Exception):
@@ -82,11 +121,21 @@ class AttachmentBlocked(Exception):
         names: tuple[str, ...],
         message: str,
         attempt_count: int = 1,
+        read_names: tuple[str, ...] = (),
+        skipped_names: tuple[str, ...] = (),
+        unread_names: tuple[str, ...] = (),
+        reads: tuple[tuple[str, int], ...] = (),
     ):
         super().__init__(message)
         self.reason = reason
         self.names = names
         self.message = message
+        # What was settled for the files before the one that stopped the bundle.
+        self.read_names = tuple(read_names)
+        self.skipped_names = tuple(skipped_names)
+        self.unread_names = tuple(unread_names)
+        # (method, milliseconds) of the files handled so far, the one that stopped the bundle last.
+        self.reads = tuple(reads)
         self.attempt_count = min(3, max(1, int(attempt_count or 1)))
 
 
@@ -236,10 +285,11 @@ def _read_pdf(path: Path) -> AttachmentReadResult:
         return AttachmentReadResult(False, reason="too-large", message=TOO_LARGE_MESSAGE)
     text = "\n".join((page.extract_text() or "").strip() for page in reader.pages).strip()
     if len(text) >= 20:
-        return AttachmentReadResult(True, text=text)
+        return AttachmentReadResult(True, text=text, method="pdf-text")
     return AttachmentReadResult(
         True,
         media=MediaPart(path.name, "application/pdf", path.read_bytes()),
+        method="pdf-media",
     )
 
 
@@ -251,32 +301,25 @@ def read_attachment(path: Path) -> AttachmentReadResult:
     try:
         if suffix != ".pdf" and _too_large(path, suffix):
             return AttachmentReadResult(False, reason="too-large", message=TOO_LARGE_MESSAGE)
-        if suffix == ".hwpx":
-            return AttachmentReadResult(True, text=extract_hwpx_text(path))
-        if suffix == ".xlsx":
-            return AttachmentReadResult(True, text=extract_xlsx_text(path))
-        if suffix == ".hwp":
-            ok, text = hwp_text.extract_hwp_text(path.read_bytes())
-            return AttachmentReadResult(ok, text=text if ok else "", reason="unreadable", message=BROKEN_MESSAGE)
-        if suffix == ".docx":
-            return AttachmentReadResult(True, text=office_read.extract_docx_text(path))
-        if suffix == ".pptx":
-            return AttachmentReadResult(True, text=office_read.extract_pptx_text(path))
+        # READ-ORDER-01 (owner 2026-12-03): .hwpx .xlsx .docx .pptx go through office_read.READ_ORDER below too
+        # (installed programs first, the built-in reader last).
         if suffix in (".txt", ".csv"):
-            return AttachmentReadResult(True, text=_read_text_file(path))
+            return AttachmentReadResult(True, text=_read_text_file(path), method="text")
         if suffix == ".pdf":
             return _read_pdf(path)
         if suffix in IMAGE_MIME:
             return AttachmentReadResult(
-                True, media=MediaPart(path.name, IMAGE_MIME[suffix], path.read_bytes())
+                True, media=MediaPart(path.name, IMAGE_MIME[suffix], path.read_bytes()), method="image"
             )
-        if suffix in (".doc", ".xls", ".ppt"):
+        if suffix in office_read.READ_ORDER:   # programs first, the built-in reader last (READ-ORDER-01)
             legacy = office_read.extract_legacy_office_text(path)
             return AttachmentReadResult(
                 legacy.ok,
                 text=legacy.text,
-                reason="office-required" if legacy.message == office_read.OFFICE_REQUIRED_MESSAGE else "unreadable",
+                reason="office-required" if office_read.is_left_out(legacy) else "unreadable",
                 message=legacy.message,
+                method=legacy.method if legacy.ok else "",
+                steps=legacy.steps if not legacy.ok else "",
             )
     except OSError:
         return AttachmentReadResult(
@@ -326,6 +369,9 @@ def prepare_resolved_attachment_bundle(paths: tuple[Path, ...]) -> AttachmentBun
     fingerprints: list[str] = []
     media_parts: list[MediaPart] = []
     skipped_names: list[str] = []
+    unread_names: list[str] = []
+    reads: list[tuple[str, int]] = []
+    read_steps: list[str] = []
     bundle_attempt_count = 0
     for path in paths:
         path = Path(path)
@@ -334,6 +380,7 @@ def prepare_resolved_attachment_bundle(paths: tuple[Path, ...]) -> AttachmentBun
         )
         fingerprint = ""
         attempt_count = 0
+        read_started = time.monotonic()
         for delay in (0.0, 0.1, 0.3):
             if delay:
                 time.sleep(delay)
@@ -353,22 +400,53 @@ def prepare_resolved_attachment_bundle(paths: tuple[Path, ...]) -> AttachmentBun
             if result.reason != "temporary-read":
                 break
         bundle_attempt_count = max(bundle_attempt_count, attempt_count)
+        # Record and log only (ATT-OFFICE-01): not in the fingerprints, so the message identity is unchanged.
+        reads.append((read_method_code(result), int((time.monotonic() - read_started) * 1000)))
+        read_steps.append(_step_facts(path, result))
         if not result.ok:
             if result.reason == "unsupported":
                 skipped_names.append(path.name)
+                continue
+            if result.reason == "office-required":
+                # ATT-OFFICE-01: nothing on this PC read this old Office file (.xls/.ppt: Microsoft Office, then
+                # Hancom Office; .doc: Microsoft Word, then the built-in reader doc_text). Only this file's content
+                # is left out; the message and its other files go on to registration. A .doc that could not be
+                # opened just now (OSError) is not here: it is temporary-read above and is tried again.
+                # Its bytes still join the message identity, so a later press that does read it is the same message (C7).
+                try:
+                    if path.suffix.lower() not in IDENTITY_EXCLUDED_SUFFIXES:
+                        fingerprints.append(_fingerprint(path))
+                except OSError:
+                    raise AttachmentBlocked(
+                        "temporary-read",
+                        (path.name,),
+                        TEMPORARY_READ_MESSAGE,
+                        attempt_count=attempt_count,
+                        read_names=tuple(actual_names),
+                        skipped_names=tuple(skipped_names),
+                        unread_names=tuple(unread_names),
+                        reads=tuple(reads),
+                    )
+                skipped_names.append(path.name)
+                unread_names.append(path.name)
                 continue
             raise AttachmentBlocked(
                 result.reason,
                 (path.name,),
                 result.message,
                 attempt_count=attempt_count,
+                read_names=tuple(actual_names),
+                skipped_names=tuple(skipped_names),
+                unread_names=tuple(unread_names),
+                reads=tuple(reads),
             )
         content = result.text.strip() if result.text else "(파일 화면을 함께 읽음)"
         sections.append(f"[첨부파일: {path.name}]\n{content}")
         if result.media is not None:
             media_parts.append(result.media)
         actual_names.append(path.name)
-        fingerprints.append(fingerprint)
+        if path.suffix.lower() not in IDENTITY_EXCLUDED_SUFFIXES:
+            fingerprints.append(fingerprint)
     return AttachmentBundle(
         block="\n\n".join(sections),
         count=len(actual_names),
@@ -378,6 +456,48 @@ def prepare_resolved_attachment_bundle(paths: tuple[Path, ...]) -> AttachmentBun
         media_parts=tuple(media_parts),
         skipped_names=tuple(skipped_names),
         attempt_count=bundle_attempt_count,
+        unread_names=tuple(unread_names),
+        reads=tuple(reads),
+        read_steps=tuple(read_steps),
+    )
+
+
+def _step_facts(path: Path, result: AttachmentReadResult) -> str:
+    """XLS-DIRECT-01: the facts kept for a file nothing on this PC read ("" for any other file)."""
+    if result.ok or result.reason != "office-required":
+        return ""
+    try:
+        size = f"size:{path.stat().st_size}"
+    except OSError:
+        size = "size:unknown"
+    return ";".join(part for part in (size, result.steps) if part)
+
+
+def fingerprint_bundle(paths: tuple[Path, ...]) -> AttachmentBundle | None:
+    """The identity part of prepare_resolved_attachment_bundle() alone: the same fingerprints in the same
+    order, with no file's text read (DUP-LAYOUT-01). It is used only to see whether this very message was
+    already completed; None (a file that is locked, missing or over the limit) means: read the files as usual.
+    """
+    fingerprints: list[str] = []
+    skipped: list[str] = []
+    try:
+        for path in paths:
+            path = Path(path)
+            # An unsupported format is told by its extension alone and is no part of the identity; every
+            # other file either joins it (read, or left out as office-required) or stops the message.
+            if path.suffix.lower() not in SUPPORTED_SUFFIXES:
+                skipped.append(path.name)
+                continue
+            if path.suffix.lower() in IDENTITY_EXCLUDED_SUFFIXES:
+                continue   # read now, but no part of the identity (ODF-READ-01)
+            if path.stat().st_size > MAX_ATTACHMENT_BYTES:
+                return None
+            fingerprints.append(_fingerprint(path))
+    except OSError:
+        return None
+    return AttachmentBundle(
+        block="", count=0, names=(), fingerprints=tuple(fingerprints),
+        local_names=tuple(Path(path).name for path in paths), skipped_names=tuple(skipped),
     )
 
 

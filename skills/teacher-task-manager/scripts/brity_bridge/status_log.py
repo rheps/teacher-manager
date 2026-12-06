@@ -22,6 +22,8 @@ STAGES = (
     "check",
     "execute",
     "done",
+    "outline",  # the outline summary of one saved note (SUMMARY-OUTLINE-01)
+    "cli-setup",  # install, sign-in wait and daily update of an AI program (AI-CLI-02)
 )
 
 _HASH_PREFIX_LEN = 12

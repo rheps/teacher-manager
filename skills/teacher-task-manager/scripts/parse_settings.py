@@ -69,7 +69,8 @@ HOMEROOM_LINK_REQUIRED_KEYS = ["담임안내Tasks목록ID"]
 TIME_KEYS = ["출근시간", "퇴근시간", "조회시작", "1교시시작", "점심종료시간"]
 
 
-def parse_config_dir(config_dir: str | Path, *, require_links: bool = True) -> Path:
+def parse_config_dir(config_dir: str | Path, *, require_links: bool = True, optional_links=()) -> Path:
+    """optional_links: link fields of hotkey outputs the teacher switched off (HOTKEY-OUT-01)."""
     config_dir = Path(config_dir)
     _reject_reparse_components(config_dir, "개인 설정 폴더")
     profile_path = config_dir / "teacher-profile.csv"
@@ -84,7 +85,7 @@ def parse_config_dir(config_dir: str | Path, *, require_links: bool = True) -> P
         profile["점심종료시간"] = profile["5교시시작"]
     timetable_rows = _read_timetable(config_dir)
 
-    _require_profile_values(profile, require_links=require_links)
+    _require_profile_values(profile, require_links=require_links, optional_links=optional_links)
     for key in TIME_KEYS:
         _parse_time(profile[key], key)
     homeroom_enabled = _is_homeroom_teacher(profile["담임여부"])
@@ -98,6 +99,10 @@ def parse_config_dir(config_dir: str | Path, *, require_links: bool = True) -> P
             "name": profile["선생님이름"],
             "work_start": profile["출근시간"],
             "work_end": profile["퇴근시간"],
+            # PROFILE-DUTY-01: optional free text ("" when not given). Used only to tell the AI
+            # whose work a note's item is; nothing requires them.
+            "department": " ".join(profile.get("부서직책", "").split())[:60],
+            "duties": " ".join(profile.get("담당업무", "").split())[:200],
         },
         "school": {
             "name": profile["학교명"],
@@ -526,11 +531,12 @@ def _read_timetable_csv(path: Path) -> dict[str, dict[str, str]]:
     return rows
 
 
-def _require_profile_values(profile: dict[str, str], *, require_links: bool = True) -> None:
+def _require_profile_values(profile: dict[str, str], *, require_links: bool = True, optional_links=()) -> None:
     required_keys = list(BASE_REQUIRED_PROFILE_KEYS)
     homeroom_keys = list(HOMEROOM_BASE_REQUIRED_KEYS)
     if require_links:
-        required_keys.extend(LINK_REQUIRED_PROFILE_KEYS)
+        # A calendar whose hotkey output is switched off is not asked for; the homeroom list always is.
+        required_keys.extend(key for key in LINK_REQUIRED_PROFILE_KEYS if key not in optional_links)
         homeroom_keys.extend(HOMEROOM_LINK_REQUIRED_KEYS)
     missing = [key for key in required_keys if not profile.get(key)]
     if profile.get("담임여부") and _is_homeroom_teacher(profile["담임여부"]):

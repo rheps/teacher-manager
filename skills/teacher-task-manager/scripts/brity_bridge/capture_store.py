@@ -9,7 +9,8 @@ from pathlib import Path
 from brity_bridge import atomic_io
 
 # 리치 기록(등록 항목 제목 포함)과 진행 상태는 설정폴더 로컬 파일에만 남는다. 외부 전송 없음.
-PROGRESS_STEPS = ("capture", "analyze", "register", "done", "fail")
+# "upload": the message files are going to the Google Drive of the teacher (DRIVE-ATT-01).
+PROGRESS_STEPS = ("capture", "analyze", "upload", "register", "done", "fail")
 TIME_FORMAT = "%Y-%m-%d %H:%M:%S"
 ACTIVE_MAX_AGE = timedelta(minutes=3)
 FINISHED_LINGER = timedelta(seconds=10)
@@ -132,9 +133,16 @@ def _merged_retry_capture(previous: dict, retry: dict) -> dict:
         "attachment_names",
         "attachment_analyzed_names",
         "attachment_skipped_names",
+        "attachment_unread_names",
+        "attachment_unread_note",
+        "attachment_reason_code",
         "attachment_link_status",
         "attachment_link_detail",
         "attachment_files",
+        "attachment_cloud_status",
+        "attachment_cloud_detail",
+        "merged_from",
+        "merge",
     ):
         if field not in shown and field in previous:
             shown[field] = previous[field]
@@ -227,6 +235,95 @@ def read_capture_page(state_dir: Path, page: int = 1, page_size: int = 10) -> di
         "total": total,
         "total_pages": total_pages,
     }
+
+
+def merged_from_hashes(rows) -> set[str]:
+    """NOTE-MERGE-01: the source hashes that a merged note's capture row names in `merged_from`."""
+    hidden: set[str] = set()
+    for row in rows:
+        named = row.get("merged_from") if isinstance(row, dict) else None
+        if isinstance(named, list):
+            hidden.update(item for item in named if isinstance(item, str) and len(item) == 64)
+    return hidden
+
+
+def _require_readable_captures(state_dir: Path) -> None:
+    """No file yet is an empty board. A file that cannot be opened is a failed read, not an empty one."""
+
+    try:
+        with captures_path(state_dir).open("rb"):
+            pass
+    except FileNotFoundError:
+        return
+
+
+def read_board_page(state_dir: Path, page: int = 1, page_size: int = 10) -> dict:
+    """One board row per message, newest first (owner 2026-11-20).
+
+    Attempts with the same source hash fold into the newest one. A row without a hash
+    (the screen was not read) stays its own row. Nothing in the saved file is rewritten.
+    The message keeps the place of its FIRST processing (owner 2026-11-26): a later press on
+    the same note updates the row but does not move it to the top.
+    """
+
+    size = max(1, int(page_size))
+    _require_readable_captures(state_dir)
+    groups: dict[str, dict] = {}
+    rows = _current_capture_rows(state_dir)
+    # NOTE-MERGE-01: a note that a merged note's row names is not a row of its own any more; a later press on
+    # it folds into nothing here (its record stays in the file). The merged note is ordered by its own first
+    # row, the time of the merge.
+    merged_away = merged_from_hashes(rows)
+    for index, row in enumerate(rows):
+        key = str(row.get("source_hash") or "") or f"#{index}"
+        if key in merged_away:
+            continue
+        previous = groups.get(key)  # updated in place, so the first processing orders the message
+        groups[key] = {
+            "row": row,
+            "attempts": (previous["attempts"] if previous else 0) + 1,
+            "first_when": previous["first_when"] if previous
+            else str(row.get("original_when") or row.get("when") or ""),
+        }
+    ordered = list(groups.values())
+    total = len(ordered)
+    total_pages = (total + size - 1) // size
+    current = min(max(1, int(page)), total_pages or 1)
+    newest_end = total - ((current - 1) * size)
+    selected = ordered[max(0, newest_end - size):newest_end]
+    selected.reverse()
+    return {
+        "items": selected,
+        "page": current,
+        "page_size": size,
+        "total": total,
+        "total_pages": total_pages,
+    }
+
+
+def read_board_attempts(state_dir: Path, source_hash: str, when: str = "") -> list[dict]:
+    """Every attempt behind one board row, oldest first."""
+
+    _require_readable_captures(state_dir)
+    source_hash = str(source_hash or "")
+    rows = _current_capture_rows(state_dir)
+    if source_hash:
+        return [row for row in rows if str(row.get("source_hash") or "") == source_hash]
+    when = str(when or "")
+    return [
+        row for row in rows
+        if not str(row.get("source_hash") or "") and str(row.get("when") or "") == when
+    ][-1:]
+
+
+def files_attempt(attempts) -> dict | None:
+    """The attempt whose attachment rows tell a message's files (2026-11-26): the newest one that made the
+    registration, not a later repeat press, whose own reading said "read" of a file the registering run had
+    left out. Else the newest one with files. The message window and the outline's file facts use this one."""
+    with_files = [row for row in attempts or () if isinstance(row, dict)
+                  and isinstance(row.get("attachment_files"), list) and row["attachment_files"]]
+    return next((row for row in reversed(with_files) if row.get("ok") is True and row.get("stage") != "duplicate"),
+                with_files[-1] if with_files else None)
 
 
 class ProgressWriter:

@@ -145,9 +145,13 @@ class HistoryStore:
 
     def save(self) -> None:
         self.require_usable()
-        atomic_io.atomic_write_text(
-            self.path, json.dumps(self.data, ensure_ascii=False, indent=2) + "\n"
-        )
+        text = json.dumps(self.data, ensure_ascii=False, indent=2) + "\n"
+        try:
+            unchanged = self.path.read_text(encoding="utf-8") == text
+        except (OSError, UnicodeDecodeError):
+            unchanged = False
+        if not unchanged:   # the helper saves every minute; an unchanged file is not written again
+            atomic_io.atomic_write_text(self.path, text)
         self.load_state = "valid"
 
     def entry(self, source_hash: str) -> dict | None:

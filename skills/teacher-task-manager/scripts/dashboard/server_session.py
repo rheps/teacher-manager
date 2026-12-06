@@ -48,7 +48,9 @@ _ROUTE = re.compile(r"/v1/(?:data/[A-Za-z0-9_\-/]+|me(?:/[A-Za-z0-9_\-/]+)?)")
 _GET_ROUTES = frozenset({"/v1/me", "/v1/me/devices", "/v1/data/export"})
 _SAFE_READS = frozenset({"/v1/data/read", "/v1/data/check", "/v1/me", "/v1/me/devices", "/v1/data/chat/status", "/v1/data/greetings",
                          "/v1/data/student-links/current", "/v1/data/students/contacts",
-                         "/v1/data/student-links/current-all", "/v1/data/phone-handoff/status"})
+                         "/v1/data/student-links/current-all", "/v1/data/phone-handoff/status",
+                         # CHAT-IMAGE-01: what the server holds for one notice request id; it sends nothing.
+                         "/v1/data/chat/notice-status"})
 # No screen offers the full disconnect in this release (SIGN-IN 'Revocation').
 _REFUSED_ROUTES = frozenset({"/v1/me/disconnect"})
 # Database writes (MAIN §6.2, §12 OBS-04): for the same requestId and body the server returns the
@@ -194,6 +196,18 @@ def _http_request(method, url, body, headers, timeout):
 def _code(value) -> str:
     code = value.get("error") if isinstance(value, dict) else ""
     return code if isinstance(code, str) else ""
+
+
+def _within(own: float, deadline) -> float | None:
+    """The wait for one exchange: its own limit, or what is left of the caller's time when that is less.
+
+    deadline is on the clock of ``time.monotonic``; None means the caller set no limit. The result is
+    None when less than a second is left: then nothing is sent.
+    """
+    if deadline is None:
+        return own
+    left = deadline - time.monotonic()
+    return min(own, left) if left >= 1.0 else None
 
 
 def _server_decided(value) -> bool:
@@ -372,11 +386,14 @@ class ServerSessionClient:
     def open_post(self, path, body, timeout=SESSION_TIMEOUT_SECONDS):
         return self._send("POST", path, body, "", timeout)
 
-    def _refresh_call(self, resume_token):
+    def _refresh_call(self, resume_token, deadline=None):
         body = {"resumeToken": resume_token}
         if self._app_version:
             body["appVersion"] = self._app_version
-        return self.open_post("/v1/signin/refresh", body)
+        timeout = _within(SESSION_TIMEOUT_SECONDS, deadline)
+        if timeout is None:
+            return 0, None  # the caller's time is used up: not sent, read as a failed check
+        return self.open_post("/v1/signin/refresh", body, timeout)
 
     # ----- refresh (SIGNIN-06) --------------------------------------------------------------
 
@@ -394,7 +411,7 @@ class ServerSessionClient:
             return None
         return current if saved == current else saved
 
-    def _refresh(self, observed):
+    def _refresh(self, observed, deadline=None):
         """None when a newer session is in place. Otherwise the final answer for the caller."""
         with self._refresh_lock:
             with self._lock:
@@ -411,7 +428,7 @@ class ServerSessionClient:
                 self._session = current = newest
             if current["sessionToken"] != observed["sessionToken"] and _still_valid(current["expiresAt"], self._clock()):
                 return None
-            status, value = self._refresh_call(current["resumeToken"])
+            status, value = self._refresh_call(current["resumeToken"], deadline)
             if status == 401 and _code(value) in _ENDED_CODES:
                 # A refused resume token is the logout (LOGIN-32). Everything else is a failed check.
                 with self._lock:
@@ -438,31 +455,41 @@ class ServerSessionClient:
                 self._session = updated
             return None
 
-    def _authenticated(self, method, path, body, timeout) -> ServerAnswer:
-        """One send, with one refresh when the session is past its time or refused."""
+    def _authenticated(self, method, path, body, timeout, deadline=None) -> ServerAnswer:
+        """One send, with one refresh when the session is past its time or refused.
+
+        With a deadline every wait, the refresh included, is its own limit or what is left of the
+        caller's time; when none is left nothing is sent and the answer says so (sent=False).
+        """
         with self._lock:
             session = self._session
         if session is None:
             return ServerAnswer(401, {"error": "SIGNIN_REQUIRED"}, sent=False)
         if not _still_valid(session["expiresAt"], self._clock()):
-            stopped = self._refresh(session)
+            stopped = self._refresh(session, deadline)
             if stopped is not None:
                 return stopped
             with self._lock:
                 session = self._session
             if session is None:
                 return self._ended()
-        status, value = self._send(method, path, body, session["sessionToken"], timeout)
+        wait = _within(timeout, deadline)
+        if wait is None:
+            return ServerAnswer(0, None, sent=False)
+        status, value = self._send(method, path, body, session["sessionToken"], wait)
         if status == 401 and _code(value) == "SIGNIN_REQUIRED":
             # requireFamily refused it before any work, so sending it again repeats nothing.
-            stopped = self._refresh(session)
+            stopped = self._refresh(session, deadline)
             if stopped is not None:
                 return stopped
             with self._lock:
                 session = self._session
             if session is None:
                 return self._ended()
-            status, value = self._send(method, path, body, session["sessionToken"], timeout)
+            wait = _within(timeout, deadline)
+            if wait is None:
+                return ServerAnswer(0, None, sent=False)
+            status, value = self._send(method, path, body, session["sessionToken"], wait)
         return ServerAnswer(status, value)
 
     def me(self) -> ServerAnswer:
@@ -512,7 +539,9 @@ class ServerSessionClient:
 
     # ----- the contract of Api.data_call ----------------------------------------------------
 
-    def data_call(self, route, body=None) -> ServerAnswer:
+    def data_call(self, route, body=None, *, deadline=None) -> ServerAnswer:
+        """deadline (on the clock of ``time.monotonic``) bounds every wait of this call, for a caller
+        with one time budget for several calls (the Brity file uploads, DRIVE-ATT-01)."""
         refusal = _route_refusal(route, body)
         if refusal is not None:
             return refusal
@@ -524,7 +553,9 @@ class ServerSessionClient:
         delays = recovery.NETWORK_DELAYS if safe_read or replayable else (0.0,)
         timeout = READ_TIMEOUT_SECONDS if method == "GET" or safe_read else (
             REPLAYABLE_TIMEOUT_SECONDS if replayable else EFFECT_TIMEOUT_SECONDS)
-        if route in {"/v1/data/chat/send", "/v1/data/registrations", "/v1/data/tasks", "/v1/data/reports", "/v1/data/years/report-files"}:
+        # The picture sends (CHAT-IMAGE-01, NOTICE-TAB-01) upload the pictures before they send; like every send they
+        # are posted once here and never repeated (not a replayable write).
+        if route in {"/v1/data/chat/send", "/v1/data/chat/send-notice-image", "/v1/data/chat/send-guardian-image", "/v1/data/chat/send-student-image", "/v1/data/registrations", "/v1/data/tasks", "/v1/data/reports", "/v1/data/years/report-files"}:
             timeout = 300.0
         uncertain = False
         answer = None
@@ -532,7 +563,7 @@ class ServerSessionClient:
             if delay:
                 self._sleeper(delay)
             try:
-                answer = self._authenticated(method, route, payload, timeout)
+                answer = self._authenticated(method, route, payload, timeout, deadline)
             except ServerSessionStorageError:
                 if uncertain and not safe_read:
                     return ServerAnswer(0, None, unknown=True)

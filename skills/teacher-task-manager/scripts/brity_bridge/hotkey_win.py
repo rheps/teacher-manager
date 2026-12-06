@@ -5,6 +5,7 @@ import sys
 from ctypes import wintypes
 
 from brity_bridge.hotkey import HotkeySpec
+from brity_bridge.voice_typing_win import INJECT_MARK as VOICE_INJECT_MARK
 
 WH_KEYBOARD_LL = 13
 HC_ACTION = 0
@@ -88,7 +89,8 @@ class ModifierHotkeyListener:
             if code == HC_ACTION:
                 event = ctypes.cast(pointer, ctypes.POINTER(_KBDLLHOOKSTRUCT)).contents
                 name = _VK_NAMES.get(int(event.vkCode))
-                if name:
+                # VOICE-WINH-01: the Win key this program itself sends for Windows voice typing is not a hotkey press.
+                if name and int(event.dwExtraInfo) != VOICE_INJECT_MARK:
                     if message in (WM_KEYDOWN, WM_SYSKEYDOWN):
                         self.tracker.feed(name, True)
                     elif message in (WM_KEYUP, WM_SYSKEYUP):

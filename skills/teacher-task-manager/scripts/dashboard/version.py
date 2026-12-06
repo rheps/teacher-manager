@@ -114,7 +114,9 @@
 # v5.06: attendance on the Teacher Manager server (no Sheet, Apps Script or gws), server Google sign-in,
 # student absence-report link, AI tab removed (P6-RULES-01).
 # v5.07: student DM intake dropped (Q-L12), 학생 출결신고 and 미제출 서류 독려 tabs.
-APP_VERSION = "5.07"
+# v5.08: note merge, per-note Google Drive folder, [다시 분석], office-program-first attachment reading,
+# AI CLI choice, voice-typing microphone, grouped send log; signed-out sign-in sends no account hint.
+APP_VERSION = "5.08"
 
 BRANDING = {
     "name": "Teacher Manager",

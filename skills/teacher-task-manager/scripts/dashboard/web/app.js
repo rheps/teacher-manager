@@ -4,7 +4,7 @@
 /* ---------- 상태 ---------- */
 const S = {
   network: null,  // 배경 이름 확인(예열) 상태 — 느린 컴퓨터에서 기다려 달라는 안내에 쓴다
-  mode: "loading",           // loading | wizard | home | edit | about | attendance
+  mode: "loading",           // loading | wizard | home | edit | about | attendance | message
   step: 1,
   draft: { profile: {}, grid: null, bridge: {} },
   info: null,                // get_app_info data
@@ -38,15 +38,17 @@ const S = {
   progress: null,            // capture_progress 스냅샷 (active일 때만)
   lastLiveStep: null,        // 실패 시 어느 단계에서 멈췄는지 표시용
   doneShown: "",             // 결과 카드를 이미 보여준 run_id
-  caps: null,                // recent_captures 목록 (null=미로딩)
+  caps: null,                // capture_board_page 목록 — 메시지 한 건이 한 줄 (null=미로딩)
   capsPage: 1,
+  capPicks: new Set(),       // NOTE-MERGE-01: 통합하려고 고른 쪽지의 source_hash — 쪽을 넘겨도 남는다
+  mergeAsk: null,            // 통합 확인 창 {hashes, plan}
   capsTotalPages: 0,
   capsLoading: false,
-  capsOpen: {},              // 펼친 기록 줄 key -> true
+  capDetail: null,           // 열어 둔 메시지 창 {sourceHash, when, tab, phase, data}
   freshWhen: "",             // "방금" 배지를 달 기록의 when
   fieldIssues: {},           // target -> {key, target, message, tab}
-  connectTab: "messenger",   // messenger | attendance
-  classYear: null,           // 서버의 학년도 읽기 하나 — 홈 타일, 출결 탭, 출결·메신저 창이 함께 쓴다
+  connectTab: "ai",          // ai | messenger | attendance (CONNECT-AI-TAB-01: the AI tab comes first)
+  classYear: null,           // 서버의 학년도 읽기 하나 — 홈 타일, 출결 탭, 출결 창과 Google Chat 보내기 창이 함께 쓴다
   classTaskSaving: false,    // Google Tasks 목록을 연결하는 중
   workspaceGuideOpen: false,   // 1단계 "화면에서 찾기"로 뜨는 구글 워크스페이스 위치 캡처
   chatStatus: null,          // attendance_chat_status 응답 (null=미조회, "loading"=질의 중)
@@ -60,7 +62,7 @@ const S = {
 
 const WIZARD_STEPS = [
   "시작 전 준비", "Google 로그인", "내 정보", "하루 일과", "시간표",
-  "담임학급 학생-학부모 명단", "이 컴퓨터 설정", "Google 연결", "모두 저장",
+  "담임학급 학생·학부모 명단", "이 컴퓨터 설정", "Google Workspace · AI 연결", "모두 저장",
 ];
 const GOEDU_REQUIRED_MESSAGE = "Google 계정으로 다시 로그인해 주세요.";
 function isGoeduGoogleStatus(status) {
@@ -261,7 +263,9 @@ function clearAccountScreen() {
   S.draft = { profile: {}, grid: null, bridge: {} };
   S.profileCache = null;
   S.caps = null;
-  S.capsOpen = {};
+  S.capPicks.clear(); S.mergeAsk = null;   // another account's rows are never merged
+  S.capDetail = null; capDetailRequest += 1;
+  if (S.mode === "message") S.mode = "home";
   S.progress = null;
   S.doneShown = "";
   S.applyResults = null;
@@ -270,6 +274,7 @@ function clearAccountScreen() {
   S.maps = { calendars: {}, tasklists: {} };
   S.classYear = null;
   S.devices = null;
+  S.finishFailure = null;
   yearSetupRun = null;
   // The window closes through this handling (SCREENS, `Account changed`).
   leaveAttendanceWindow();
@@ -283,6 +288,17 @@ function reloadAccountProfile() {
   accountProfileReloadPromise = (async () => {
     const info = await call("get_app_info");
     if (epoch !== accountUiEpoch) return false;
+    // Owner 2026-12-02: the screen is not replaced under an open card window. The window closes
+    // first through the same door as ✕ (closeWindow -> flushEditSave), so a waiting save ends
+    // before the saved screen is adopted. If it cannot close (a save failed, the roster is busy)
+    // it stays with its reason and the reread waits: the next account check or closing the
+    // window reads again.
+    if (["edit", "about", "message"].includes(S.mode)) {
+      let closed = false;
+      try { closed = await closeWindow(true); } catch (error) { console.error(error); }
+      if (epoch !== accountUiEpoch) return false;
+      if (closed !== true || ["edit", "about", "message"].includes(S.mode)) return false;
+    }
     adoptAppInfo(info);
     // ACCT-01: the reread folder belongs to the account now signed in (its own finished
     // folder or a new empty one), so its saved Calendar/Tasks choices are not the previous account's.
@@ -384,7 +400,7 @@ const DIRECT_ISSUE_ACTIONS = {
   "google-login": "Google 로그인 설정 열기",
   "reauthorize-google": "권한 다시 승인",
   "chat-permission": "Google Chat 권한 확인",
-  "chat-space-list": "학급 단체톡방 다시 확인",
+  "chat-space-list": "학급 단체톡 다시 확인",
   "attachment-download": "첨부파일 상태 다시 확인",
   "inspect-calendar-candidates": "Google Calendar에서 직접 확인",
   "inspect-tasklist-candidates": "Google Tasks에서 직접 확인",
@@ -394,7 +410,7 @@ const DIRECT_ISSUE_ACTIONS = {
 const GOOGLE_TARGET_ID_FIELDS = [
   "업무캘린더ID", "학사일정캘린더ID", "업무Tasks목록ID", "담임안내Tasks목록ID",
 ];
-const LIVE_CONNECT_TARGETS = new Set([...GOOGLE_TARGET_ID_FIELDS, "gemini_api_key"]);
+const LIVE_CONNECT_TARGETS = new Set([...GOOGLE_TARGET_ID_FIELDS, "gemini_api_key", "openai_api_key", "anthropic_api_key"]);
 function clearDraftGoogleTargetIds(fields = GOOGLE_TARGET_ID_FIELDS) {
   if (!S.draft?.profile) return;
   fields.forEach((field) => { S.draft.profile[field] = ""; });
@@ -534,6 +550,8 @@ const FIELD_MESSAGES = {
   "업무Tasks목록ID": "개인 업무를 등록할 Tasks 목록을 골라 주세요.",
   "담임안내Tasks목록ID": "조종례 전달사항을 등록할 Tasks 목록을 골라 주세요.",
   "gemini_api_key": "Gemini 연결 API 키가 입력되지 않았어요. 발급받은 값을 붙여넣어 주세요.",
+  "openai_api_key": "OpenAI (GPT) API 키가 입력되지 않았어요. 발급받은 값을 붙여넣어 주세요.",
+  "anthropic_api_key": "Anthropic (Claude) API 키가 입력되지 않았어요. 발급받은 값을 붙여넣어 주세요.",
   "google-login": "Google 로그인이 필요해요. 설정에서 Google 계정으로 로그인해 주세요.",
 };
 // 사용자가 직접 고치는 입력칸의 name — 편집 중엔 저장된 점검 대신 현재 입력을 본다.
@@ -543,7 +561,7 @@ const EDITABLE_TARGETS = new Set([
   "월요일마지막교시", "화요일마지막교시", "수요일마지막교시", "목요일마지막교시", "금요일마지막교시",
   "업무캘린더ID", "학사일정캘린더ID", "업무Tasks목록ID", "담임안내Tasks목록ID",
   "업무캘린더이름", "학사일정캘린더이름", "업무Tasks목록이름", "담임안내Tasks목록이름",
-  "gemini_api_key", "hotkey", "brity_download_dir",
+  "gemini_api_key", "openai_api_key", "anthropic_api_key", "hotkey", "brity_download_dir",
 ]);
 function issue(key, target, message, tab) {
   return { key, target, message, tab: tab || "" };
@@ -603,7 +621,8 @@ function fieldInner(name, value, opts) {
   const invalid = error ? ' aria-invalid="true"' : "";
   const placeholder = o.placeholder ? ` placeholder="${esc(o.placeholder)}"` : "";
   const disabled = o.disabled ? " disabled" : "";
-  const input = `<input name="${esc(name)}" type="${esc(type)}" value="${esc(value == null ? "" : value)}"${placeholder}${invalid}${disabled}>`;
+  const maxlength = o.maxlength ? ` maxlength="${Number(o.maxlength) || 200}"` : "";
+  const input = `<input name="${esc(name)}" type="${esc(type)}" value="${esc(value == null ? "" : value)}"${placeholder}${invalid}${disabled}${maxlength}>`;
   const note = error ? `<span class="field-error">${esc(error)}</span>` : hint;
   // 가려진 칸에는 눈 단추를 붙인다 — 붙여넣은 값이 맞는지 눈으로 확인할 방법이 있어야 한다.
   const box = type === "password"
@@ -728,14 +747,103 @@ function railHtml() {
     const mark = n < S.step ? "✓" : String(n);
     // 한 번이라도 지나간 단계는 앞뒤 어디로든 바로 이동할 수 있다.
     const skipped = n === 6 && !isHomeroomTeacher();
-    const attr = skipped ? " disabled" : n !== S.step && n <= reached ? ` data-action="go-step" data-step="${n}"` : "";
+    // WIZARD-STEP-LOCK-01 (owner 2026-12-03): a step never reached does not open from the list; a click says so.
+    const attr = skipped ? " disabled" : n !== S.step && n <= reached ? ` data-action="go-step" data-step="${n}"`
+      : n > reached ? ` data-action="step-locked"` : "";
     const current = n === S.step ? ' aria-current="step"' : "";
-    return `<button class="step ${cls}"${attr}${current}><span class="n">${mark}</span><span class="step-label">${esc(title)}</span></button>`;
+    return `<button class="step ${cls}"${attr}${current} data-n="${n}"><span class="n">${mark}</span><span class="step-label">${esc(title)}</span></button>`;
   }).join("");
-  const info = S.info || { version: "", branding: { name: "" } };
-  return `<div class="rail">${rows}` +
-    `<div class="rail-tail">${esc(info.branding.name)} v${esc(info.version)}</div></div>`;
+  return `<nav class="rail" aria-label="처음 설정 단계">${rows}</nav>`;
 }
+/* WIZARD-STEPS-ROW-01 (owner 2026-12-02): the step list is a row above the page at every width, with an
+   arrow between steps. When one line does not hold the nine steps it becomes a snake: the fewest lines
+   that fit, the longest line as short as possible; odd lines run right to left, and an arrow turns down
+   from the end of a line to the start of the next. Drawn right after every wizard paint, in the same frame. */
+const RAIL_ARROW_W = 34, RAIL_TURN_W = 30;
+function railArrowSvg(left) {
+  return left ? `<svg viewBox="0 0 22 12" aria-hidden="true"><path d="M21 6H2M7 1 2 6l5 5"/></svg>`
+    : `<svg viewBox="0 0 22 12" aria-hidden="true"><path d="M1 6h19M15 1l5 5-5 5"/></svg>`;
+}
+function layoutRail() {
+  const rail = document.querySelector(".shell > .rail");
+  if (!rail || rail.dataset.rows) return;
+  const steps = [...rail.querySelectorAll(":scope > .step")];
+  if (!steps.length) return;
+  const style = getComputedStyle(rail);
+  const room = rail.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  const widths = steps.map(el => el.getBoundingClientRect().width);
+  const count = widths.length;
+  const rowWidth = (a, b) => widths.slice(a, b).reduce((sum, w) => sum + w, 0) + (b - a - 1) * RAIL_ARROW_W;
+  const passed = (i) => i + 1 < S.step;   // the arrow from step i+1 to step i+2 is behind the teacher
+  let rows = null;
+  if (rowWidth(0, count) <= room) rows = [[0, count]];
+  for (let lines = 2; lines <= count && !rows; lines++) {
+    // A turn arrow needs its width on the right, and from the third line on also on the left.
+    const fit = room - RAIL_TURN_W * (lines > 2 ? 2 : 1);
+    const memo = new Map();
+    const split = (start, left) => {
+      const key = start + ":" + left;
+      if (memo.has(key)) return memo.get(key);
+      let best = null;
+      if (left === 1) { const w = rowWidth(start, count); best = w <= fit ? { max: w, cuts: [count] } : null; }
+      else for (let end = start + 1; end <= count - left + 1; end++) {
+        const w = rowWidth(start, end);
+        if (w > fit) break;
+        const rest = split(end, left - 1);
+        if (rest) { const max = Math.max(w, rest.max); if (!best || max < best.max) best = { max, cuts: [end, ...rest.cuts] }; }
+      }
+      memo.set(key, best);
+      return best;
+    };
+    const found = split(0, lines);
+    if (found) { rows = []; let start = 0; for (const cut of found.cuts) { rows.push([start, cut]); start = cut; } }
+  }
+  if (!rows) return;   // narrower than one step: the plain wrapped list stays
+  const html = rows.map(([a, b], r) => {
+    const reverse = r % 2 === 1;
+    const items = [];
+    for (let i = a; i < b; i++) {
+      items.push(steps[i].outerHTML);
+      if (i < b - 1) items.push(`<span class="rail-arrow${passed(i) ? " passed" : ""}">${railArrowSvg(reverse)}</span>`);
+    }
+    return `<div class="rail-row${reverse ? " rev" : ""}">${items.join("")}</div>`;
+  }).join("");
+  rail.dataset.rows = String(rows.length);
+  if (rows.length > 1) rail.dataset.turnRight = "1";
+  if (rows.length > 2) rail.dataset.turnLeft = "1";
+  rail.innerHTML = `<div class="rail-rows">${html}</div><svg class="rail-turns" aria-hidden="true"></svg>`;
+  if (rows.length < 2) return;
+  const box = rail.getBoundingClientRect(), R = 9, paths = [];
+  for (let r = 0; r < rows.length - 1; r++) {
+    const last = rows[r][1], first = rows[r + 1][0] + 1;
+    const from = rail.querySelector(`.step[data-n="${last}"]`).getBoundingClientRect();
+    const to = rail.querySelector(`.step[data-n="${first}"]`).getBoundingClientRect();
+    const y1 = from.top + from.height / 2 - box.top, y2 = to.top + to.height / 2 - box.top;
+    const cls = passed(last - 1) ? ' class="passed"' : "";
+    if (r % 2 === 0) {
+      // From the right end of this line round to the next line, which starts at the right.
+      const xs = from.right - box.left + 6, xe = to.right - box.left + 4, xr = Math.max(xs, xe) + 16;
+      paths.push(`<path${cls} d="M${xs},${y1} H${xr - R} Q${xr},${y1} ${xr},${y1 + R} V${y2 - R} Q${xr},${y2} ${xr - R},${y2} H${xe}"/>`
+        + `<path${cls} d="M${xe + 5},${y2 - 5} L${xe},${y2} L${xe + 5},${y2 + 5}"/>`);
+    } else {
+      const xs = from.left - box.left - 6, xe = to.left - box.left - 4, xl = Math.min(xs, xe) - 16;
+      paths.push(`<path${cls} d="M${xs},${y1} H${xl + R} Q${xl},${y1} ${xl},${y1 + R} V${y2 - R} Q${xl},${y2} ${xl + R},${y2} H${xe}"/>`
+        + `<path${cls} d="M${xe - 5},${y2 - 5} L${xe},${y2} L${xe - 5},${y2 + 5}"/>`);
+    }
+  }
+  const svg = rail.querySelector(".rail-turns");
+  svg.setAttribute("width", box.width); svg.setAttribute("height", box.height);
+  svg.innerHTML = paths.join("");
+}
+// The widths change with the window and when the bundled font arrives: draw the list again and lay it out.
+function relayoutRail() {
+  const rail = document.querySelector(".shell > .rail");
+  if (!rail || S.mode !== "wizard") return;
+  rail.outerHTML = railHtml();
+  layoutRail();
+}
+window.addEventListener("resize", relayoutRail);
+document.fonts?.ready?.then(relayoutRail).catch(() => {});
 
 /* ---------- 로그인 상시 감시 — 끊어지면 끊어졌다고 말한다 ---------- */
 const LOGIN_WATCH_INTERVAL_MS = 30 * 60 * 1000;  // 로그인 해제를 알리는 주기. 토큰 유지와 무관하며 설정 열기·창 복귀·작업 시작 때 따로 확인한다
@@ -767,7 +875,6 @@ function verifiedGoogleAccount(status) {
 function googleReadContext() {
   return JSON.stringify([screenKey(), googleContextVersion, googleLoginEpoch, verifiedGoogleAccount(S.google)]);
 }
-let yearReloadEpoch = -1;
 function adoptGoogleStatus(status) {
   const previousAuthorizationMessage = S.google?.authorization_detail;
   // An unknown check cannot replace the last confirmed account identity.
@@ -814,12 +921,8 @@ function adoptGoogleStatus(status) {
       && !googleLoginVerificationPending && !accountProfileReloadPromise) {
     accountProfileNeedsReload = true;
   }
-  // MAIN §7.14: Home with no year goes back to the wizard. get_app_info decides, from the saved
-  // 담임 여부; one read per sign-in, so a non-homeroom teacher's Home is not reread every check.
-  if (S.mode === "home" && status?.logged_in && status.hasAnyYear === false && yearReloadEpoch !== googleLoginEpoch) {
-    yearReloadEpoch = googleLoginEpoch;
-    accountProfileNeedsReload = true;
-  }
+  // MAIN §7.14, owner 2026-12-02: Home with no year stays Home. It says so in one amber line with
+  // [학년도 다시 설정하기] (homeYearMissing); the wizard opens only when the teacher presses it.
   if (isGoogleReady(status)) {
     S.loginUnreachable = false;
     delete S.fieldIssues["google-login"];
@@ -947,7 +1050,9 @@ function wizardFootHtml() {
   const nextLabel = S.step === WIZARD_STEPS.length ? ""
     : S.step === 1 ? "준비됐어요, 시작하기"
       : hasPendingWizardNext() ? "확인 중…" : "다음";
-  const nextLocked = (S.step === 6 && !rosterSavedForNext()) || hasPendingWizardNext() || (S.step === 2 && (Boolean(S.login) || !isGoogleReady(S.google) || Boolean(S.google?.local_settings_error)))
+  // Step 7 (owner 2026-12-03): [다음] waits until every automatic AI CLI install has ended, in success or after its
+  // last automatic try; a failure does not keep the teacher here.
+  const nextLocked = (S.step === 6 && !rosterSavedForNext()) || (S.step === 7 && aiProgramsInstalling()) || hasPendingWizardNext() || (S.step === 2 && (Boolean(S.login) || !isGoogleReady(S.google) || Boolean(S.google?.local_settings_error)))
     || (attendanceUiEnabled() && S.step === 8 && S.connectTab === "attendance" && !attendanceWizardGateOpen());
   const disabled = nextLocked ? " disabled" : "";
   const nextClass = "btn";
@@ -994,6 +1099,7 @@ function renderWizard() {
     // unchanged navigation buttons attached so that click is not discarded.
     currentBody.innerHTML = `<div class="page">${bannerHtml()}${body}</div>`;
     document.querySelector(".shell > .rail").outerHTML = railHtml();
+    layoutRail();
     const template = document.createElement("template");
     template.innerHTML = foot;
     const nextFoot = template.content.firstElementChild;
@@ -1010,6 +1116,7 @@ function renderWizard() {
   root().innerHTML =
     `<div class="shell">${railHtml()}` +
     `<div class="body"><div class="body-inner"><div class="page">${bannerHtml()}${body}</div></div>${foot}</div></div>` + toastHtml();
+  layoutRail();
 }
 
 function currentState() {
@@ -1050,13 +1157,13 @@ function attendanceWizardGateMessage() {
   if (year.taskState === "unavailable") return "저장된 할 일 목록을 사용할 수 없어요. 접근 권한을 확인하거나 다른 목록을 골라 주세요.";
   // Not read or not readable now: the Tasks row says the same, and ↻ or [다음] reads it again (C6, C8).
   if (year.taskState !== "ready") return googleTargetCheckFailedMessage();
-  return "학생-학부모 명단 화면에서 번호·이름·이메일을 입력하고 [명단 저장]을 눌러 주세요.";
+  return "학생·학부모 명단 화면에서 번호·이름·이메일을 입력하고 [명단 저장]을 눌러 주세요.";
 }
 function setAttendanceGateBanner(message = attendanceWizardGateMessage()) {
   S.banner = { kind: attendanceWizardGateTone(), text: message, topic: "attendance-gate" };
   render();
 }
-async function goStepAsync(n) {
+async function goStepAsync(n, firstConnectTab = false) {
   const owner = screenKey(), epoch = accountUiEpoch;
   const current = () => owner === screenKey() && epoch === accountUiEpoch;
   let target = Math.max(1, Math.min(WIZARD_STEPS.length, n));
@@ -1085,6 +1192,8 @@ async function goStepAsync(n) {
       }
     }
   }
+  // Entering step 8 from an earlier step opens its first tab, AI 연결 (CONNECT-AI-TAB-01).
+  if (firstConnectTab && target === 8) S.connectTab = "ai";
   S.step = target;
   S.maxStep = Math.max(S.maxStep || 1, S.step);
   await saveDraft();
@@ -1110,6 +1219,17 @@ async function advanceWizardNext() {
   const owner = screenKey(), epoch = accountUiEpoch;
   const mode = S.mode, step = S.step, edit = S.edit;
   const current = () => owner === screenKey() && epoch === accountUiEpoch;
+  // CONNECT-AI-TAB-01 (owner 2026-12-03): step 8 starts on the AI 연결 tab. Its [다음] keeps the AI choice and opens
+  // the Brity 메신저 tab; the step's checks (validateConnect, the attendance gate) run on the later tabs as before.
+  if (S.step === 8 && S.connectTab === "ai") {
+    syncGeminiDraft();
+    await saveDraft();
+    if (!current()) return;
+    S.banner = null;
+    S.connectTab = "messenger";
+    render();
+    return;
+  }
   const validate = validators[S.step];
   const problem = validate ? await validate() : "";
   if (problem) {
@@ -1147,7 +1267,8 @@ async function advanceWizardNext() {
     render();
     return;
   }
-  await goStepAsync(S.step + 1);
+  // Step 7 → 8: step 8 opens on its first tab, AI 연결 (CONNECT-AI-TAB-01).
+  await goStepAsync(S.step + 1, S.step === 7);
 }
 
 bindActions({
@@ -1157,9 +1278,18 @@ bindActions({
       render();
       return;
     }
+    if (S.step === 8 && S.connectTab === "messenger") {
+      syncConnectFields();
+      S.banner = null;
+      S.connectTab = "ai";
+      render();
+      return;
+    }
     goStepAsync(S.step - 1);
   },
   "go-next": () => goNextAsync(),
+  // WIZARD-STEP-LOCK-01: only [다음] moves on to a step not reached yet.
+  "step-locked": () => showToast("아직 이 단계로 갈 수 없어요. [다음] 버튼으로 한 단계씩 진행해 주세요."),
   "go-step": async (el) => {
     const target = Number(el.dataset.step);
     if (target > S.step) {
@@ -1169,7 +1299,7 @@ bindActions({
       const problem = validate ? await validate() : "";
       if (problem) { setBanner(wizardProblemKind(problem), problem); return; }
     }
-    goStepAsync(target);
+    goStepAsync(target, target === 8 && S.step < 8);
   },
 });
 
@@ -1186,7 +1316,7 @@ stepBodies[1] = function stepStart() {
   return `
     <p class="start-eyebrow">처음 설치하는 선생님</p>
     <h1>Google 계정을 준비해 주세요</h1>
-    <p class="sub start-lede">학교 계정이나 개인 Gmail 등 Google에 로그인할 수 있는 계정으로 시작할 수 있어요. 이미 Google 계정이 있으면 아래 가입 없이 다음 단계로 진행하세요. 경기도교육청 학교 계정을 새로 만들려면 아래 순서를 따라 주세요.</p>
+    <p class="sub start-lede">티처 매니저는 <span class="nowrap">Google Workspace(Calendar·Tasks·Drive·Chat)를</span> 바탕으로 만든 앱이에요. 경기도교육청 학교 <span class="nowrap">계정(Google Workspace)에</span> 맞춰 만들었지만, 개인 <span class="nowrap">계정(gmail.com)으로도</span> 똑같이 쓸 수 있어요. 이미 Google 계정이 있으면 아래 가입 없이 다음 단계로 넘어가세요. 학교 계정을 새로 만들려면 아래 순서를 따라 주세요.</p>
     <div class="prep-list">
       ${prepRow(1, "교육디지털원패스 교직원 회원가입", "https://edupass.neisplus.kr/에서 교직원 계정을 준비합니다.", linkButton("https://edupass.neisplus.kr/", "교육디지털원패스 열기"))}
       ${prepRow(2, "경기도교육청 교육용 클라우드 지원시스템 가입", "https://www.goedu.kr/에서 디지털원패스 계정을 통해 교직원 가입을 마칩니다.", linkButton("https://www.goedu.kr/", "공식 사이트 열기"))}
@@ -1274,6 +1404,18 @@ async function pollLoginOnce(request) {
       return false;
     }
     setBanner("error", snap.detail || "Google 로그인을 끝내지 못했어요. 실패 원인은 아직 확인하지 못했습니다.", "google-login");
+    return false;
+  }
+  if (snap.first_setup_confirm) {
+    // Owner 2026-12-02: Home is open and this account has no finished setup on this PC. The redeemed
+    // sign-in waits in the bridge until the teacher answers; ACCT-01 itself is unchanged.
+    const accept = window.confirm(`이 계정은 처음 설정부터 해요.\n\n${snap.first_setup_confirm} 계정은 이 컴퓨터에서 설정을 마친 적이 없어요. 로그인하면 지금 화면 대신 처음 설정이 열려요. 지금 보이는 자료는 지워지지 않고, 원래 계정으로 다시 로그인하면 그대로 써요.\n\n이 계정으로 로그인할까요?`);
+    await call("gws_login_first_setup", accept);
+    if (!current()) return false;
+    if (accept) return true;
+    S.login = null;
+    S.loginCode = "";
+    setBanner("warn", "로그인하지 않았어요. 이 컴퓨터의 설정과 화면은 그대로예요.", "google-login");
     return false;
   }
   const viewChanged = !S.login
@@ -1434,7 +1576,7 @@ document.addEventListener("input", (event) => {
 });
 
 /* ---------- 2단계: 내 정보 ---------- */
-const IDENTITY_FIELDS = ["선생님이름", "학교명", "반이름"];
+const IDENTITY_FIELDS = ["선생님이름", "학교명", "반이름", "부서직책", "담당업무"];
 function radioGroup(name, value, options) {
   const buttons = options.map(([v, label]) =>
     `<label><input type="radio" name="${esc(name)}" value="${esc(v)}" ${value === v ? "checked" : ""}> ${esc(label)}</label>`
@@ -1462,6 +1604,8 @@ function displayedSchoolYear(now = new Date()) {
   const month = Number(parts.find(part => part.type === "month").value);
   return month >= 3 ? year : year - 1;
 }
+// X3 (owner 2026-12-02): the 내 정보 row names, also the step 9 summary's.
+const IDENTITY_ROW_NAMES = { name: "이름", school: "학교 이름", homeroom: "담임 학년 · 반" };
 function stepIdentity() {
   const p = S.draft.profile;
   const homeroom = p["담임여부"] || "";
@@ -1472,7 +1616,7 @@ function stepIdentity() {
   const serverClass = attendanceUiEnabled() && S.mode === "edit" ? currentClassYear() : null;
   const classUnavailable = attendanceUiEnabled() && S.mode === "edit" && (!serverClass || serverClass.phase !== "ready" || serverClass.stale);
   const locked = homeroom !== "예" || classUnavailable;
-  const homeroomRow = rawRow("담임 학년 · 반",
+  const homeroomRow = rawRow(IDENTITY_ROW_NAMES.homeroom,
     `<span class="pair-cell homeroom-cell${locked ? " row-off" : ""}">
       ${fieldInner("담임학년", locked ? "" : p["담임학년"], { placeholder: "2", disabled: locked })}<span class="suffix">학년</span>
       ${fieldInner("담임반", locked ? "" : p["담임반"], { placeholder: "3", disabled: locked })}<span class="suffix">반</span>
@@ -1484,13 +1628,18 @@ function stepIdentity() {
     <p class="sub">캘린더 제목과 안내 문구에 쓰여요</p>
     ${classUnavailable ? `<p class="sub" role="status">${serverClass?.phase === "failed" ? esc(serverClass.detail || "학급 정보를 확인하지 못했어요.") : "학급 정보를 확인 중…"}</p>` : ""}
     ${formTable(
-      fieldRow("선생님이름", "이름", p["선생님이름"], { disabled: classUnavailable }) +
+      fieldRow("선생님이름", IDENTITY_ROW_NAMES.name, p["선생님이름"], { disabled: classUnavailable }) +
       rawRow("학년도", `<div class="field"><span data-school-year="automatic">${esc(year)}학년도</span><span class="hint">한국 시간 기준으로 자동 적용</span></div>`) +
-      fieldRow("학교명", "학교 이름", p["학교명"], { placeholder: "예: OO고등학교", disabled: classUnavailable }) +
+      fieldRow("학교명", IDENTITY_ROW_NAMES.school, p["학교명"], { placeholder: "예: OO고등학교", disabled: classUnavailable }) +
       rawRow("학교급 (수업 시간을 자동 계산해요)",
         choiceCell("학교급", [["초", "초등 (40분)"], ["중", "중학 (45분)"], ["고", "고등 (50분)"]])) +
       rawRow("담임을 맡고 있나요?", choiceCell("담임여부", [["예", "예"], ["아니오", "아니오"]])) +
-      homeroomRow
+      homeroomRow +
+      // PROFILE-DUTY-01: two optional lines the AI uses to tell this teacher's work from others'. Never required.
+      fieldRow("부서직책", "부서 · 직책 (선택)", p["부서직책"], { placeholder: "예: 생활안전부 기획", maxlength: 60,
+        hint: "AI가 쪽지에서 내 일을 가려낼 때 써요. 비워 둬도 돼요." }) +
+      fieldRow("담당업무", "담당 업무 (선택)", p["담당업무"], { placeholder: "예: 봉사활동, 독서교육, 학교폭력", maxlength: 200,
+        hint: "여러 개면 쉼표로 나눠 적어요. 비워 둬도 돼요." })
     )}`;
 }
 function syncProfileFields() {
@@ -1738,9 +1887,10 @@ let rosterEditorRequest = 0;
 let rosterEditorPending = null;
 function isHomeroomTeacher() { return (S.draft.profile["담임여부"] || S.profileCache?.["담임여부"]) === "예"; }
 function rosterEditorContext() { return JSON.stringify([accountUiEpoch, accountWireToken?.[0] || S.google?.user || ""]); }
-// A row is [number, name, email, status, studentId, version, phone, relation, guardianEmail, guardianPhone]:
-// studentId and version are never shown. The four contact cells (owner 2026-11-16) hold one guardian per
-// student and the phones; phones come from /v1/data/students/contacts only while the editor is open (R17).
+// A row is [number, name, email, status, studentId, version, (unused), relation, guardianEmail, guardianHasPhone]:
+// studentId and version are never shown. PHONE-GONE-01 (owner 2026-12-01): the two phone columns are gone from
+// the screen. No phone is read (/v1/data/students/contacts is not called) and none is sent, so a phone the
+// server already holds stays as it is; guardianHasPhone only tells a save to keep it (keepPhone).
 function rosterEditableRows(rows = [], minimum = 30) {
   const result = rows.map(row => [...row]);
   let next = Math.max(0, ...result.map(row => Number(row[0]) || 0)) + 1;
@@ -1751,35 +1901,24 @@ function rosterRowHasStudent(row) { return [row[1], row[2]].some(value => String
 // 학적: 재적만 우리 반 학생이다. 재적은 세 칸 행으로 저장해 학적 열이 없던 명단과 같은 모양을 쓴다.
 const ROSTER_STATUSES = ["재적", "전출", "자퇴(퇴학)"];
 const GUARDIAN_RELATIONS = ["부", "모", "보호자"];
+// The stored value stays 보호자; the screen calls it 학부모 (owner 2026-12-01).
+const guardianRelationLabel = value => value === "보호자" ? "학부모" : value;
 function rosterCells(row) {
   const [number, name, email] = row.slice(0, 3).map(value => String(value ?? "").trim());
-  const contact = [6, 7, 8, 9].map(index => String(row[index] ?? "").trim());
+  const contact = [7, 8].map(index => String(row[index] ?? "").trim());
+  // 학부모 is the default relation, and it is saved only with a parent email.
+  if (!contact[0] && contact[1]) contact[0] = "보호자";
   return [number, name, email, String(row[3] ?? "").trim() || "재적", ...contact];
 }
-function rosterRowsFromServer(students, contacts) {
+function rosterRowsFromServer(students) {
   return [...students].sort((a, b) => (Number(a.number) || 0) - (Number(b.number) || 0))
-    .map(s => {
-      const c = contacts?.[s.id] || {};
-      return [String(s.number ?? ""), String(s.name ?? ""), String(s.email ?? ""), String(s.status || "재적"), String(s.id), s.version,
-        String(c.phone || ""), String(s.guardian?.relation || ""), String(s.guardian?.email || ""), String(c.guardianPhone || "")];
-    });
+    .map(s => [String(s.number ?? ""), String(s.name ?? ""), String(s.email ?? ""), String(s.status || "재적"), String(s.id), s.version,
+      "", String(s.guardian?.relation || ""), String(s.guardian?.email || ""), s.guardian?.hasPhone === true]);
 }
-// contactsLoaded false: the phones could not be opened, so the contact cells are read-only and a save
-// sends no guardian or phone at all (the server keeps what it has).
-function rosterEditorFromRead(answer, context, contacts) {
-  const rows = rosterRowsFromServer(answer.students || [], contacts);
+function rosterEditorFromRead(answer, context) {
+  const rows = rosterRowsFromServer(answer.students || []);
   return { rows: rosterEditableRows(rows), state: "ready", context, dirty: false, busy: false, detail: "", pendingWrite: null,
-    contactsLoaded: contacts !== null,
     baseline: Object.fromEntries(rows.map(row => [row[4], rosterCells(row).join("\u0000")])) };
-}
-async function readRosterContacts(students) {
-  if (!students.some(s => s.hasPhone || s.guardian?.hasPhone)) return {};
-  try {
-    const reply = await dataCall("/v1/data/students/contacts", {});
-    const contacts = reply?.status === 200 ? reply.body?.contacts : null;
-    if (!contacts || typeof contacts !== "object" || Object.values(contacts).some(c => c?.unreadable)) return null;
-    return contacts;
-  } catch (_) { return null; }
 }
 // There is no local-first copy: the roster is read from and saved to the server (MAIN §7.14).
 async function loadRosterEditor(refresh = false) {
@@ -1795,11 +1934,7 @@ async function loadRosterEditor(refresh = false) {
   try {
     const reply = await dataCall("/v1/data/read", {});
     if (version !== rosterEditorRequest || context !== rosterEditorContext() || owner !== screenKey()) return;
-    if (reply?.status === 200 && reply.body?.complete === true) {
-      const contacts = await readRosterContacts(reply.body.students || []);
-      if (version !== rosterEditorRequest || context !== rosterEditorContext() || owner !== screenKey()) return;
-      S.rosterEditor = rosterEditorFromRead(reply.body, context, contacts);
-    }
+    if (reply?.status === 200 && reply.body?.complete === true) S.rosterEditor = rosterEditorFromRead(reply.body, context);
     // A failed read is never an empty roster (C1, C2): no rows to type over, only 다시 불러오기.
     else S.rosterEditor = { rows: [], state: "unavailable", context, detail: dataFailureText(reply) };
   } catch (_) {
@@ -1816,7 +1951,7 @@ async function loadRosterEditor(refresh = false) {
 }
 function rosterInputProblem() {
   const rows = S.rosterEditor?.rows || [];
-  if (!rows.some(rosterRowHasStudent) || rows.length > 199) return "학생-학부모 명단은 1명부터 199명까지 입력해 주세요.";
+  if (!rows.some(rosterRowHasStudent) || rows.length > 199) return "학생·학부모 명단은 1명부터 199명까지 입력해 주세요.";
   const numbers = new Set(), emails = new Set();
   for (let i = 0; i < rows.length; i++) {
     if (!rosterRowHasStudent(rows[i])) continue;
@@ -1826,13 +1961,10 @@ function rosterInputProblem() {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return `${i + 1}번째 학생 이메일을 빠짐없이 입력해 주세요.`;
     if (numbers.has(Number(number)) || emails.has(email.toLowerCase())) return `${i + 1}번째 학생 번호 또는 이메일이 중복돼요.`;
     if (!ROSTER_STATUSES.includes(String(rows[i][3] || "재적").trim())) return `${i + 1}번째 학생 학적은 재적·전출·자퇴(퇴학) 중에서 골라 주세요.`;
-    const [, , , , phone, relation, guardianEmail, guardianPhone] = rosterCells(rows[i]);
-    const phoneOk = value => !value || /^\+?[0-9]{8,15}$/.test(value.replace(/[\s().-]/g, ""));
-    if (!phoneOk(phone)) return `${i + 1}번째 학생 전화번호를 확인해 주세요.`;
-    if ((guardianEmail || guardianPhone) && !GUARDIAN_RELATIONS.includes(relation)) return `${i + 1}번째 학생의 보호자 관계(부·모·보호자)를 골라 주세요.`;
-    if (guardianEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(guardianEmail)) return `${i + 1}번째 학생 보호자 이메일을 올바르게 입력해 주세요.`;
-    if (guardianEmail && guardianEmail.toLowerCase() === email.toLowerCase()) return `${i + 1}번째 학생 보호자 이메일이 학생 이메일과 같아요. 보호자 본인의 Google 이메일을 입력해 주세요.`;
-    if (!phoneOk(guardianPhone)) return `${i + 1}번째 학생 보호자 전화번호를 확인해 주세요.`;
+    const [, , , , relation, guardianEmail] = rosterCells(rows[i]);
+    if (guardianEmail && !GUARDIAN_RELATIONS.includes(relation)) return `${i + 1}번째 학생의 학부모 관계(부·모·학부모)를 골라 주세요.`;
+    if (guardianEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(guardianEmail)) return `${i + 1}번째 학생 학부모 이메일을 올바르게 입력해 주세요.`;
+    if (guardianEmail && guardianEmail.toLowerCase() === email.toLowerCase()) return `${i + 1}번째 학생 학부모 이메일이 학생 이메일과 같아요. 학부모 본인의 Google 이메일을 입력해 주세요.`;
     numbers.add(Number(number)); emails.add(email.toLowerCase());
   }
   return "";
@@ -1841,13 +1973,15 @@ function rosterInputProblem() {
 function rosterChanges(editor) {
   const changes = [], rows = [];
   for (const row of editor.rows) {
-    const [number, name, email, status, phone, relation, guardianEmail, guardianPhone] = rosterCells(row);
+    const [number, name, email, status, relation, guardianEmail] = rosterCells(row);
     const studentId = row[4], version = row[5];
-    // The guardian and phones go only when they were read and changed; '' removes a phone, null the guardian.
+    // The guardian goes only when it changed. No phone key is ever sent, so the server keeps the phones it
+    // holds; a guardian the server holds a phone for is never sent as null (that would drop the phone).
     const before = String(editor.baseline?.[studentId] ?? "").split("\u0000").slice(4).join("\u0000");
-    const changedContact = [phone, relation, guardianEmail, guardianPhone].join("\u0000") !== (studentId ? before : ["", "", "", ""].join("\u0000"));
-    const contact = editor.contactsLoaded === false || !changedContact ? {} : { phone,
-      guardian: relation || guardianEmail || guardianPhone ? { relation, email: guardianEmail, phone: guardianPhone } : null };
+    const changedContact = [relation, guardianEmail].join("\u0000") !== (studentId ? before : ["", ""].join("\u0000"));
+    const keepPhone = row[9] === true;
+    const contact = !changedContact ? {} : { guardian: relation || guardianEmail || keepPhone
+      ? { relation: relation || "보호자", email: guardianEmail, ...(keepPhone ? { keepPhone: true } : {}) } : null };
     if (!studentId) {
       if (rosterRowHasStudent(row)) { changes.push({ number, name, email, status, ...contact }); rows.push(row); }
     } else if (!rosterRowHasStudent(row)) {
@@ -1992,35 +2126,36 @@ async function validateRoster() {
   return rosterSavedForNext() ? "" : "명단 저장을 먼저 눌러 주세요. 저장한 뒤 다음으로 진행할 수 있어요.";
 }
 function stepRoster() {
-  if (!isHomeroomTeacher()) return `<h1>담임학급 학생-학부모 명단</h1><p class="sub">담임을 맡지 않아 이 단계는 사용하지 않아요.</p>`;
+  if (!isHomeroomTeacher()) return `<h1>담임학급 학생·학부모 명단</h1><p class="sub">담임을 맡지 않아 이 단계는 사용하지 않아요.</p>`;
   if (S.rosterEditor?.context !== rosterEditorContext()) loadRosterEditor();
   const editor = S.rosterEditor || { state: "loading", rows: [] };
-  if (editor.state === "loading") return `<h1>담임학급 학생-학부모 명단</h1><p class="sub fill-center">명단을 불러오고 있어요…</p>`;
+  if (editor.state === "loading") return `<h1>담임학급 학생·학부모 명단</h1><p class="sub fill-center">명단을 불러오고 있어요…</p>`;
   const disabled = editor.busy || editor.pendingWrite ? " disabled" : "";
-  const contactDisabled = disabled || (editor.contactsLoaded === false ? " disabled" : "");
   const rows = editor.rows.map((row, index) => {
-    const status = String(row[3] || "재적").trim();
-    const options = (ROSTER_STATUSES.includes(status) ? ROSTER_STATUSES : [...ROSTER_STATUSES, status])
+    // A row without a name shows no 학적 and no relation; a named row shows 재적 and 학부모 by default (owner 2026-12-01).
+    const named = Boolean(String(row[1] || "").trim());
+    const status = String(row[3] || (named ? "재적" : "")).trim();
+    const options = (!status ? ["", ...ROSTER_STATUSES] : ROSTER_STATUSES.includes(status) ? ROSTER_STATUSES : [...ROSTER_STATUSES, status])
       .map(value => `<option value="${esc(value)}"${value === status ? " selected" : ""}>${esc(value)}</option>`).join("");
     const fix = rosterEmailFixActive(row) ? ' class="roster-email-fix"' : "";
     const relation = String(row[7] || "").trim();
+    const shownRelation = relation || (named ? "보호자" : "");
     const relations = ["", ...GUARDIAN_RELATIONS, ...(relation && !GUARDIAN_RELATIONS.includes(relation) ? [relation] : [])]
-      .map(value => `<option value="${esc(value)}"${value === relation ? " selected" : ""}>${value ? esc(value) : "—"}</option>`).join("");
-    const contactInput = (column, label, type) => `<td><input data-roster-cell="${index}:${column}" aria-label="${index + 1}번째 ${label}" ${type} value="${esc(row[column] ?? "")}"${contactDisabled}${editor.contactsLoaded === false && (column === 6 || column === 9) ? ' placeholder="불러오지 못함"' : ""}></td>`;
-    return `<tr>${row.slice(0, 3).map((value, column) => `<td><input data-roster-cell="${index}:${column}" aria-label="${index + 1}번째 학생 ${["번호", "이름", "이메일"][column]}" ${column === 2 ? 'type="email"' + fix : column === 0 ? 'inputmode="numeric"' : ''} value="${esc(value)}"${disabled}></td>`).join("")}<td><select data-roster-cell="${index}:3" aria-label="${index + 1}번째 학생 학적"${disabled}>${options}</select></td>`
-      + contactInput(6, "학생 전화번호", 'type="tel" inputmode="tel"')
-      + `<td><select data-roster-cell="${index}:7" aria-label="${index + 1}번째 학생 보호자 관계"${contactDisabled}>${relations}</select></td>`
-      + contactInput(8, "학생 보호자 이메일", 'type="email"') + contactInput(9, "학생 보호자 전화번호", 'type="tel" inputmode="tel"') + `</tr>`;
+      .map(value => `<option value="${esc(value)}"${value === shownRelation ? " selected" : ""}>${value ? esc(guardianRelationLabel(value)) : "—"}</option>`).join("");
+    const contactInput = (column, label, type) => `<td><input data-roster-cell="${index}:${column}" aria-label="${index + 1}번째 ${label}" ${type} value="${esc(row[column] ?? "")}"${disabled}></td>`;
+    return `<tr>${row.slice(0, 3).map((value, column) => `<td><input data-roster-cell="${index}:${column}" aria-label="${index + 1}번째 학생 ${["번호", "이름", "이메일"][column]}" ${column === 2 ? 'type="email"' + fix : column === 0 ? 'inputmode="numeric"' : ''} value="${esc(value)}"${disabled}></td>`).join("")}`
+      + `<td><select data-roster-cell="${index}:3" aria-label="${index + 1}번째 학생 학적"${disabled}>${options}</select></td>`
+      + `<td><select data-roster-cell="${index}:7" aria-label="${index + 1}번째 학생 학부모 관계"${disabled}>${relations}</select></td>`
+      + contactInput(8, "학생 학부모 이메일", 'type="email"') + `</tr>`;
   }).join("");
   if (S.rosterEmailFix) setTimeout(rosterEmailFixAfterPaint, 0);
   const unavailable = editor.state === "unavailable";
   // After a failed save it is also the way out: the window closes only on a saved or reread roster.
-  const reloadShown = unavailable || Boolean(editor.pendingWrite) || Boolean(editor.saveFailed) || editor.contactsLoaded === false;
+  const reloadShown = unavailable || Boolean(editor.pendingWrite) || Boolean(editor.saveFailed);
   const status = editor.busy ? "명단 저장 결과를 확인하고 있어요." : editor.dirty ? "수정한 명단을 저장해 주세요." : editor.detail || "";
-  return `<h1>담임학급 학생-학부모 명단</h1>
+  return `<h1>담임학급 학생·학부모 명단</h1>
     <p class="sub">학생 이메일은 경기도교육청 클라우드 계정(@goedu.kr)을 권장합니다. 엑셀·구글시트에서 복사·붙여넣기 가능합니다.</p>
-    <div class="roster-scroll"><table class="grid-table roster-table"><thead><tr><th scope="col">번호</th><th scope="col">이름</th><th scope="col">이메일 · 필수</th><th scope="col">학적</th><th scope="col">학생 전화</th><th scope="col">보호자</th><th scope="col">보호자 Google 이메일</th><th scope="col">보호자 전화</th></tr></thead><tbody>${rows}</tbody></table></div>
-    ${editor.contactsLoaded === false ? `<p class="sub">전화번호를 불러오지 못해 보호자·전화 칸은 지금 고칠 수 없어요. [다시 불러오기]를 눌러 주세요.</p>` : ""}
+    <div class="roster-scroll"><table class="grid-table roster-table"><thead><tr><th scope="col">번호</th><th scope="col">이름</th><th scope="col">이메일 · 필수</th><th scope="col">학적</th><th scope="col">학부모</th><th scope="col">학부모 Google 이메일</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="roster-actions"><button class="btn-tonal" data-action="roster-add"${disabled || unavailable || editor.rows.length >= 199 ? " disabled" : ""}>행 추가</button>
       ${reloadShown ? `<button class="btn-quiet" data-action="roster-reload"${editor.busy ? " disabled" : ""}>다시 불러오기</button>` : ""}
       <button class="${S.mode === "wizard" ? "btn-tonal" : "btn"}" data-action="roster-save"${disabled || unavailable || !editor.dirty ? " disabled" : ""}>${editor.busy ? "저장 중…" : "명단 저장"}</button>
@@ -2029,7 +2164,7 @@ function stepRoster() {
 }
 function timetableEditBody() {
   const active = S.timetableTab || "timetable";
-  return `<div class="connect-tabs timetable-tabs" role="tablist" aria-label="시간표와 명단"><button role="tab" aria-selected="${active === "timetable"}" class="connect-tab ${active === "timetable" ? "active" : ""}" data-action="timetable-tab" data-tab="timetable"><span class="tab-title">시간표</span></button><button role="tab" aria-selected="${active === "roster"}" class="connect-tab ${active === "roster" ? "active" : ""}" data-action="timetable-tab" data-tab="roster" ${isHomeroomTeacher() ? "" : "disabled"}><span class="tab-title">담임학급 학생-학부모 명단</span></button><button role="tab" aria-selected="${active === "holidays"}" class="connect-tab ${active === "holidays" ? "active" : ""}" data-action="timetable-tab" data-tab="holidays" ${isHomeroomTeacher() ? "" : "disabled"}><span class="tab-title">휴일·학사일정</span></button></div>${active === "roster" ? stepRoster() : active === "holidays" ? `<div id="attendance-card"></div>` : stepTimetable()}`;
+  return `<div class="connect-tabs timetable-tabs" role="tablist" aria-label="시간표와 명단"><button role="tab" aria-selected="${active === "timetable"}" class="connect-tab ${active === "timetable" ? "active" : ""}" data-action="timetable-tab" data-tab="timetable"><span class="tab-title">시간표</span></button><button role="tab" aria-selected="${active === "roster"}" class="connect-tab ${active === "roster" ? "active" : ""}" data-action="timetable-tab" data-tab="roster" ${isHomeroomTeacher() ? "" : "disabled"}><span class="tab-title">담임학급 학생·학부모 명단</span></button><button role="tab" aria-selected="${active === "holidays"}" class="connect-tab ${active === "holidays" ? "active" : ""}" data-action="timetable-tab" data-tab="holidays" ${isHomeroomTeacher() ? "" : "disabled"}><span class="tab-title">휴일·학사일정</span></button></div>${active === "roster" ? stepRoster() : active === "holidays" ? `<div id="attendance-card"></div>` : stepTimetable()}`;
 }
 document.addEventListener("input", event => {
   const key = event.target.dataset?.rosterCell;
@@ -2053,16 +2188,20 @@ document.addEventListener("paste", event => {
   event.preventDefault();
   const [start, column] = key.split(":").map(Number);
   const pasted = text.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n").map(line => line.split("\t"));
-  // Two paste blocks, left to right: 번호·이름·이메일, and 학생 전화·보호자·보호자 이메일·보호자 전화 (owner 2026-11-16).
-  const visual = [[0, 1, 2], ...(S.rosterEditor.contactsLoaded === false ? [] : [[6, 7, 8, 9]])].find(group => group.includes(column)) || [];
+  // Paste blocks follow the screen, left to right: 번호·이름·이메일, then 학부모·학부모 이메일
+  // (학적 sits between them and is never pasted).
+  const width = Math.max(...pasted.map(row => row.length));
+  const groups = [[0, 1, 2], [7, 8]];
+  const visual = groups.find(group => group.includes(column)) || [];
   const from = visual.indexOf(column);
-  if (from < 0 || pasted.length + start > 199 || pasted.some(row => row.length + from > visual.length)) {
-    setBanner("warn", column < 3 ? "번호·이름·이메일 세 열만 복사해 주세요. 최대 199명까지 입력할 수 있어요." : "학생 전화·보호자·보호자 이메일·보호자 전화 네 열만 복사해 주세요."); return;
+  if (from < 0 || pasted.length + start > 199 || width + from > visual.length) {
+    setBanner("warn", column < 3 ? "번호·이름·이메일 세 열까지만 복사해 주세요. 최대 199명까지 입력할 수 있어요."
+      : "학부모·학부모 Google 이메일 두 열까지만 복사해 주세요."); return;
   }
   S.rosterEditor.rows = rosterEditableRows(S.rosterEditor.rows, Math.max(30, start + pasted.length));
   pasted.forEach((row, offset) => {
     const target = S.rosterEditor.rows[start + offset];
-    row.forEach((value, c) => { target[visual[from + c]] = value.trim(); });
+    row.forEach((value, c) => { target[visual[from + c]] = visual[from + c] === 7 && value.trim() === "학부모" ? "보호자" : value.trim(); });
   });
   S.rosterEditor.dirty = true; render();
   document.querySelector(`[data-roster-cell="${key}"]`)?.focus();
@@ -2103,9 +2242,10 @@ const KEY_MESSAGES = {
   "rate-limited": "Gemini 사용 한도에 도달했어요. 한도가 언제 다시 열리는지는 확인하지 못했습니다. Google AI Studio에서 사용량을 확인해 주세요.",
   network: "Gemini 응답을 받지 못했어요. 잠시 후 다시 확인해 주세요.",
   "service-unavailable": "Google Gemini가 일시적으로 응답하지 못했어요. 키를 바꾸지 말고 잠시 후 다시 확인해 주세요.",
-  "model-unavailable": "선택한 AI 모델을 사용할 수 없어요. 키를 발급한 계정에서 이 모델을 쓸 수 있는지 확인해 주세요.",
+  "model-unavailable": "이 키로 Gemini 3.5 Flash-Lite를 쓸 수 없어요. 키를 발급한 계정에서 이 모델을 쓸 수 있는지 확인해 주세요.",
   forbidden: "Google에서 이 키의 사용을 허용하지 않았어요. Google AI Studio에서 키의 사용 권한을 확인해 주세요.",
   "request-rejected": "Google이 키 확인 요청을 처리하지 못했어요. 키 오류로 확인된 것은 아닙니다. 잠시 후 다시 확인해 주세요.",
+  billing: "Google 결제 한도에 닿았어요. Google AI Studio의 결제 화면에서 확인해 주세요.",
 };
 const PROBE_MESSAGES = {
   available: "사용할 수 있어요",
@@ -2124,6 +2264,8 @@ const hotkeyCapture = {
   down: new Set(), captured: new Set(), timer: null,
 };
 
+// X3 (owner 2026-12-02): the 동작 설정 names of the 설정 window, also the step 9 summary's.
+const SETTINGS_ROW_NAMES = { section: "동작 설정", hotkey: "메신저 단축키", autostart: "Windows 시작 시 자동 실행 (권장)" };
 function ensureHotkeyState(d) {
   if (!d.hotkey) d.hotkey = DEFAULT_HOTKEY;
   if (!S.hk) S.hk = { current: d.hotkey, recording: false, status: null };
@@ -2131,7 +2273,7 @@ function ensureHotkeyState(d) {
 function hotkeyRow(d) {
   ensureHotkeyState(d);
   const msg = S.hk.status ? `<span class="hk-msg ${S.hk.status.kind}">${esc(S.hk.status.text)}</span>` : "";
-  return rawRow("메신저 단축키", `<div class="field">
+  return rawRow(SETTINGS_ROW_NAMES.hotkey, `<div class="field">
     <div class="hk-actions"><b class="now-hk">${esc(prettyHotkey(S.hk.current))}</b>
       <button class="btn-tonal" data-action="hk-record" data-busy-text="준비 중…">${S.hk.recording ? "원하는 조합을 눌러 주세요…" : "다른 조합 직접 누르기"}</button>${msg}</div>
     <span class="hint hk-hint">Ctrl·Alt·Shift·Win 중 두 개 이상만 눌러도 되고, 문자나 숫자를 함께 눌러도 돼요. Esc를 누르면 취소해요.</span>
@@ -2260,105 +2402,605 @@ document.addEventListener("keyup", (event) => {
   if (hotkeyCapture.captured.size && hotkeyCapture.down.size === 0) finishHotkeyRecording();
 }, true);
 
+/* ---------- AI 연결: 회사 · 모델 · 추론 강도 · API 키 (AI-PROVIDER-01) ---------- */
 const API_KEY_URL = "https://aistudio.google.com/apikey";
 const API_KEY_GUIDE_URL = "https://youtube.com/shorts/FMZmdpcLlM0?si=KT-_oblorYxE5ZE4";
-function apiKeyLinkRow() {
-  return `<div class="section-note" style="margin:0 0 4px">Gemini 연결 API 키 발급받기</div>
-    <div class="linkrow"><span class="url" title="${esc(API_KEY_URL)}">${esc(API_KEY_URL)}</span>
-    <span class="acts">
-      <button class="btn-tonal" data-action="link-open" data-url="${esc(API_KEY_URL)}">${icon("external-link", "small blue")} 열기</button>
-      <button class="btn-tonal youtube" data-action="link-open" data-url="${esc(API_KEY_GUIDE_URL)}">${icon("youtube", "small")} 발급방법</button>
-    </span></div>`;
-}
-const GEMINI_MODEL_CHOICES = [
-  ["gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite (기본)", "하루 약 500건 · 가끔 날짜를 틀릴 수 있어요"],
-  ["gemini-3.6-flash", "Gemini 3.6 Flash", "학교 계정 키로 하루 약 20건 · Flash-Lite보다 정확해요"],
+// One entry per AI company. Pages are opened in the browser only when the teacher presses a button.
+const AI_COMPANIES = [
+  { id: "gemini", name: "Google Gemini", sendTo: "Google로", host: "generativelanguage.googleapis.com", keyLabel: "Gemini 연결 API 키",
+    keyUrl: API_KEY_URL, priceUrl: "https://ai.google.dev/gemini-api/docs/pricing",
+    limitUrl: "https://aistudio.google.com/rate-limit", limitButton: "내 한도 보기",
+    limitNote: "무료 키로는 하루 약 500번까지예요(2026년 10월 28일 학교 계정으로 잰 Gemini 3.5 Flash-Lite 값, 계정마다 다를 수 있어요). Teacher Manager에 로그인한 Google 계정의 한도는 [Teacher Manager에 로그인한 Google 계정의 한도 보기]에서 확인해 주세요.",
+    note: "메신저 분석과 출결 창의 AI 출결 입력이 이 키를 써요." },
+  { id: "openai", name: "OpenAI (GPT)", sendTo: "OpenAI로", host: "api.openai.com", keyLabel: "OpenAI (GPT) API 키",
+    keyUrl: "https://platform.openai.com/api-keys", priceUrl: "https://developers.openai.com/api/docs/pricing",
+    limitUrl: "https://developers.openai.com/api/docs/guides/rate-limits", limitButton: "한도 안내 열기",
+    limitNote: "계정 등급에 따라 분당·하루 한도가 있어요.",
+    note: "미리 충전한 만큼 쓰는 방식이에요(쓴 만큼 요금). ChatGPT 구독과는 별개예요. 보낸 내용은 학습에 쓰이지 않고 최대 30일 보관돼요." },
+  { id: "anthropic", name: "Anthropic (Claude)", sendTo: "Anthropic으로", host: "api.anthropic.com", keyLabel: "Anthropic (Claude) API 키",
+    keyUrl: "https://platform.claude.com/settings/keys", priceUrl: "https://platform.claude.com/docs/en/about-claude/pricing",
+    limitUrl: "https://platform.claude.com/docs/en/api/rate-limits", limitButton: "한도 안내 열기",
+    limitNote: "계정 등급에 따라 분당·하루 한도가 있어요.",
+    note: "미리 충전한 만큼 쓰는 방식이에요(쓴 만큼 요금). Claude 구독과는 별개예요. 보낸 내용은 학습에 쓰이지 않고 30일 안에 지워져요." },
 ];
-function geminiModelNote(id) {
-  return (GEMINI_MODEL_CHOICES.find(([value]) => value === id) || GEMINI_MODEL_CHOICES[0])[2];
+// AI-CLI-01: a program the teacher installed and signed in to. No key; the model names, the words
+// and the status come from this PC (ai_state "cli"). These names are the fallback for the list.
+const AI_CLI = [
+  { id: "claude_cli", cli: true, name: "Claude Code (내 PC에 설치된 것)", short: "Claude Code", sendTo: "Claude Code를 거쳐" },
+  { id: "codex_cli", cli: true, name: "Codex (내 PC에 설치된 것, ChatGPT 로그인)", short: "Codex", sendTo: "Codex를 거쳐" },
+  { id: "agy_cli", cli: true, name: "Antigravity (내 PC에 설치된 것, Google 로그인)", short: "Antigravity", sendTo: "Antigravity를 거쳐" },
+];
+function aiIsCli(provider) { return AI_CLI.some(c => c.id === provider); }
+// AI-ACCOUNT-GONE-01 (owner 2026-12-01): google_account_kind is no longer on the screen; the saved value stays as it is.
+const AI_FIELD_NAMES = ["ai_provider", ...AI_COMPANIES.flatMap(c => [`${c.id}_api_key`, `${c.id}_model`, `${c.id}_effort`]),
+  ...AI_CLI.flatMap(c => [`${c.id}_model`, `${c.id}_effort`])];
+// SUMMARY-OUTLINE-01: the outline summary's model and effort. One choice, saved together; it belongs
+// to the company it was made for (summary_provider) and is not used for another company.
+const AI_SUMMARY_FIELDS = ["summary_provider", "summary_model", "summary_effort"];
+// Each name carries the company's own level name: the same word is a different depth at each company.
+const AI_EFFORT_NAMES = { "": "기본 (AI 회사가 정한 값)", none: "없음 (none)", minimal: "최소 (minimal)", low: "낮음 (low)", medium: "보통 (medium)", high: "높음 (high)", xhigh: "매우 높음 (xhigh)", max: "최대 (max)" };
+// Every level each company documents; used only when this PC's table (ai_state "efforts") was not read.
+const AI_EFFORT_ALL = {
+  gemini: ["minimal", "low", "medium", "high", "xhigh"],
+  openai: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
+  anthropic: ["low", "medium", "high", "xhigh", "max"],
+};
+// The levels this model takes (the company's model list or the dated table), or null when nothing says.
+function aiModelEfforts(provider, model) {
+  const listed = S.aiInfo?.efforts?.[provider]?.models?.[model];
+  return Array.isArray(listed) ? listed : null;
 }
-// Static text only (AI-KEY-03): limits and times measured on a goedu.kr key on 2026-10-28.
-// No per-message cost: the user found it misleading.
-const GEMINI_MODEL_HELP_HTML = `<div class="model-help-pop" data-model-help-pop role="dialog" aria-label="모델별 하루 사용량과 특징" hidden>
-  <b class="model-help-title">모델별 하루 사용량과 특징</b>
-  <table class="model-help-table">
-    <thead><tr><th>모델</th><th>학교 계정(무료) 하루 사용량</th><th>처리 시간(쪽지 1건)</th><th>정확도</th></tr></thead>
-    <tbody>
-      <tr><td>Gemini 3.5 Flash-Lite (기본)</td><td>약 500건</td><td>15~30초</td><td>가끔 날짜를 틀릴 수 있어요</td></tr>
-      <tr><td>Gemini 3.6 Flash</td><td>약 20건</td><td>약 30초</td><td>자체 시험에서 Flash-Lite보다 정확했어요</td></tr>
-    </tbody>
-  </table>
-  <ul class="model-help-notes">
-    <li><b>무료 API 키는 하루 사용량에 한도가 있고, 보낸 내용이 서비스 개선에 쓰일 수 있어요. 유료 API 키는 쓸 때마다 요금이 나가지만, 보낸 내용은 서비스 개선에 쓰이지 않아요. 학생 개인정보가 담긴 쪽지를 자주 분석한다면 유료 API 키를 권장해요.</b></li>
-    <li>하루 사용량과 처리 시간은 2026년 10월 28일 학교 계정으로 측정했어요.</li>
-    <li>무료 하루 사용량은 매일 오후 4~5시(한국 시간)쯤 다시 채워져요.</li>
-    <li>이 수치는 Google 정책에 따라 바뀔 수 있어요.</li>
-  </ul>
-</div>`;
-function setModelHelpOpen(button, open) {
-  const pop = button?.closest(".model-field")?.querySelector("[data-model-help-pop]");
-  if (!pop) return;
-  pop.hidden = !open;
-  button.setAttribute("aria-expanded", String(open));
-  if (open && pop.scrollIntoView) pop.scrollIntoView({ block: "nearest" });
+function aiAllEfforts(provider) {
+  const all = S.aiInfo?.efforts?.[provider]?.all;
+  return Array.isArray(all) ? all : AI_EFFORT_ALL[provider];
 }
-function closeModelHelp() {
-  let closed = false;
-  document.querySelectorAll("[data-model-help]").forEach((button) => {
-    if (button.getAttribute("aria-expanded") === "true") { setModelHelpOpen(button, false); closed = true; }
-  });
-  return closed;
+// The model last drawn for each company: a model change compares the effort with that model's default.
+const aiShownModel = {};
+// AI-KEY-04 (owner 2026-11-26): the Gemini API key mode uses Flash-Lite only. No model dropdown,
+// no model list, no 추천/전체 filter; one grey line says which model is used.
+const GEMINI_DEFAULT_MODEL = "gemini-3.5-flash-lite";
+function aiCompany(id) { return AI_COMPANIES.find(c => c.id === id) || AI_CLI.find(c => c.id === id) || AI_COMPANIES[0]; }
+function aiChoice(d, field, fallback) {
+  const value = d?.[field];
+  if (value !== undefined && value !== null) return value;
+  const saved = S.aiInfo?.saved?.[field];
+  return saved !== undefined && saved !== null ? saved : fallback;
 }
-document.addEventListener("click", (event) => {
-  const button = event.target.closest && event.target.closest("[data-model-help]");
-  if (button) { setModelHelpOpen(button, button.getAttribute("aria-expanded") !== "true"); return; }
-  if (!(event.target.closest && event.target.closest("[data-model-help-pop]"))) closeModelHelp();
-});
-// Capture phase: Esc closes the help first and must not also close the window.
-document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && closeModelHelp()) { event.preventDefault(); event.stopPropagation(); }
-}, true);
-document.addEventListener("change", (event) => {
-  if (event.target.name !== "gemini_model") return;
-  S.draft.bridge.gemini_model = event.target.value;
-  const note = event.target.closest(".model-field")?.querySelector("[data-model-note]");
-  if (note) note.textContent = geminiModelNote(event.target.value);
-});
-function geminiSectionHtml(d) {
-  const keyLine = S.keyStatus ? badge(S.keyStatus.kind, S.keyStatus.text) : "";
-  // AI-KEY-03: two explicit ids only (3.8 removed 2026-10-29); the alias that is served as 3.6 is never offered.
-  const chosen = GEMINI_MODEL_CHOICES.some(([id]) => id === d.gemini_model) ? d.gemini_model : GEMINI_MODEL_CHOICES[0][0];
-  const options = GEMINI_MODEL_CHOICES.map(([id, label]) =>
-    `<option value="${esc(id)}"${id === chosen ? " selected" : ""}>${esc(label)}</option>`).join("");
-  const modelRow = rawRow("AI 모델", `<div class="field model-field"><div class="model-line">
-      <select name="gemini_model" aria-label="AI 모델">${options}</select>
-      <button type="button" class="btn-quiet model-help-btn" data-model-help aria-label="모델별 하루 사용량과 특징" aria-expanded="false">?</button>
-    </div><span class="hint" data-model-note>${esc(geminiModelNote(chosen))}</span>${GEMINI_MODEL_HELP_HTML}</div>`);
-  return `<div class="section-h">Gemini 연결 API 키</div>
-    <div class="sheet-guide"><b>API 키는 반드시 경기도교육청 goedu.kr 계정으로 로그인해 발급받아 주세요.</b> API 키는 결제를 연결했는지에 따라 두 가지로 나뉘어요.
+function aiProvider(d) {
+  const value = aiChoice(d, "ai_provider", "gemini");
+  return AI_COMPANIES.some(c => c.id === value) || aiIsCli(value) ? value : "gemini";
+}
+function aiModel(d, provider) { return provider === "gemini" ? GEMINI_DEFAULT_MODEL : aiChoice(d, `${provider}_model`, ""); }
+function aiDefaultEffort(provider, model) { return provider === "gemini" && model === GEMINI_DEFAULT_MODEL ? "high" : ""; }
+function aiEffort(d, provider) {
+  const value = aiChoice(d, `${provider}_effort`, undefined);
+  return value === undefined || value === "legacy" ? aiDefaultEffort(provider, aiModel(d, provider)) : value;
+}
+function aiModelRows(provider) { return S.aiInfo?.companies?.[provider]?.models || []; }
+let aiInfoRequest = null;
+// Cached lists and rough costs come from this PC (no network). Read once per screen visit.
+function ensureAiInfo() {
+  // The 연결 window gets this with get_messenger_settings; only setup step 8 reads it here.
+  if (S.aiInfo || aiInfoRequest || S.mode !== "wizard") return;
+  let reading;
+  // A failed read leaves the section usable with saved values only.
+  try { reading = Promise.resolve(call("ai_state")); } catch (_) { S.aiInfo = {}; return; }
+  aiInfoRequest = reading
+    .then(info => { S.aiInfo = info && typeof info === "object" ? info : {}; return true; },
+      () => { S.aiInfo = {}; return false; })
+    // A failed request is not a painting error; an exception while painting is reported (OBS-09).
+    .then(read => { if (read) paintAiSection(true); })
+    .catch(reportBackgroundFailure)
+    .finally(() => { aiInfoRequest = null; });
+}
+function paintAiSection(syncFirst) {
+  const section = document.querySelector("#ai-section");
+  if (!section) return;
+  if (syncFirst) syncGeminiDraft();
+  // Drawing the section again removes the focused radio, so the next arrow key did nothing. Only
+  // when a radio of this section had the focus and lost it by this repaint, the checked radio of
+  // the same group gets it back. Focus elsewhere is never taken.
+  const focused = document.activeElement;
+  const group = focused?.type === "radio" && section.contains(focused) ? focused.name : "";
+  replaceIfChanged(section, geminiSectionHtml(S.draft.bridge));
+  if (!group || focused.isConnected) return;
+  const again = [...document.querySelectorAll("#ai-section input[type=radio]:checked")].find(radio => radio.name === group);
+  if (again) again.focus({ preventScroll: true });
+}
+function aiKeyMessage(provider, status) {
+  if (provider === "gemini" && KEY_MESSAGES[status]) return KEY_MESSAGES[status];
+  const c = aiCompany(provider);
+  return {
+    ok: "연결 API 키가 정상이에요",
+    missing: `${c.name} API 키가 입력되지 않았어요. 발급받은 값을 붙여넣어 주세요.`,
+    invalid: `${c.name} API 키가 맞지 않아요. [발급 페이지 열기]에서 다시 복사해 주세요.`,
+    billing: `${c.name} 결제 잔액이 없거나 사용 한도에 닿았어요. ${c.name} 결제 화면에서 확인해 주세요.`,
+    "rate-limited": `${c.name} 요청 한도에 걸렸어요. 잠시 뒤 다시 확인해 주세요.`,
+    network: `AI 서버(${c.host})에 닿지 못했어요. 학교 인터넷이 이 주소를 막을 수 있어요.`,
+    "service-unavailable": `${c.name} 서버가 지금 응답하지 못했어요. 키를 바꾸지 말고 잠시 뒤 다시 확인해 주세요.`,
+    forbidden: `${c.name}에서 이 키의 사용을 허용하지 않았어요.`,
+    "request-rejected": `${c.name}가 키 확인 요청을 처리하지 못했어요. 키 오류로 확인된 것은 아닙니다.`,
+  }[status] || status;
+}
+/* Grey = checking or not checked, orange = the teacher must act, green = this exact key was
+   confirmed by a model-list call (this window, or this PC's memory of the saved key). */
+function aiKeyBadgeHtml(d, provider, selected) {
+  if (S.aiChecking?.[provider]) return badge("n", "확인 중…");
+  const key = String(d?.[`${provider}_api_key`] || "").trim();
+  const result = provider === "gemini" ? S.keyStatus : S.aiKeyStatus?.[provider];
+  if (result && (result.key === undefined || result.key === key)) return badge(result.kind, result.text);
+  if (!key) return selected ? badge("y", "키 필요") : badge("n", "입력 안 함");
+  if (!S.aiKeyTouched?.[provider] && S.aiInfo?.companies?.[provider]?.key_status === "ok") return badge("g", "확인됨");
+  return badge("n", "확인 전");
+}
+function aiCostText(provider, model) {
+  const date = S.aiInfo?.price_date ? ` 요금 기준일 ${S.aiInfo.price_date}.` : "";
+  // An old table shows no amount (date comparison only; nothing is fetched).
+  if (S.aiInfo?.price_stale) return `요금이 바뀌었을 수 있어요. [요금 페이지 열기]로 확인해 주세요.${date}`;
+  const info = S.aiInfo?.pricing?.[model];
+  const amount = info?.estimate ? `쪽지 1건에 대략 ${info.estimate[0]}~${info.estimate[1]}원이 들어요(쪽지 길이와 AI 추론 강도에 따라 달라져요).` : "";
+  let text;
+  if (provider === "gemini" && info?.free === true) {
+    text = "무료 등급이 있는 모델이에요." + (amount ? ` 결제를 연결한 유료 API 키로는 ${amount}` : " 유료 API 키의 요금은 [요금 페이지 열기]에서 확인해 주세요.");
+  } else if (provider === "gemini" && info?.free === false) {
+    text = "무료 등급이 없는 유료 전용 모델이에요." + (amount ? ` ${amount}` : " 요금은 [요금 페이지 열기]에서 확인해 주세요.");
+  } else {
+    text = amount ? `이 모델로 ${amount}` : "이 모델의 요금은 [요금 페이지 열기]에서 확인해 주세요.";
+  }
+  return `${text}${date}${amount ? " 실제 요금은 [요금 페이지 열기]에서 확인해 주세요." : ""}`;
+}
+// Rough free requests a day for the chosen Gemini model; other models keep the general sentence.
+function aiLimitText(company, model) {
+  const daily = company.id === "gemini" ? S.aiInfo?.pricing?.[model]?.free_daily : null;
+  if (!daily || !S.aiInfo?.free_limit_date) return company.limitNote;
+  return `무료 키로는 하루 약 ${daily}건까지예요(${S.aiInfo.free_limit_date} 확인, 계정마다 다를 수 있어요). Teacher Manager에 로그인한 Google 계정의 한도는 [Teacher Manager에 로그인한 Google 계정의 한도 보기]에서 확인해 주세요.`;
+}
+function aiLineHtml(text, button, warn) {
+  return `<div class="ai-line${warn ? " ai-warn" : ""}"><span>${esc(text)}</span>${button || ""}</div>`;
+}
+function aiLinkButton(label, url) {
+  return `<button class="btn-tonal" data-action="link-open" data-url="${esc(url)}">${esc(label)}</button>`;
+}
+// P6f (owner 2026-12-01): Gemini's limit page opens in the Google account signed in to Teacher Manager (bridge
+// open_ai_limit, the LOGIN-23 account chooser). The long name only when that account is known; else the old name.
+function aiLimitButtonHtml(company) {
+  if (company.id !== "gemini") return aiLinkButton(company.limitButton, company.limitUrl);
+  const label = verifiedGoogleAccount(S.google) ? "Teacher Manager에 로그인한 Google 계정의 한도 보기" : company.limitButton;
+  return `<button class="btn-tonal" data-action="ai-limit-open">${esc(label)}</button>`;
+}
+bindActions({ "ai-limit-open": () => call("open_ai_limit") });
+/* AI-CHOICE-01 (owner 2026-11-25): the AI is chosen by answering "do you have a paid AI
+   subscription?". A subscription = that company's program on this PC (AI-CLI-01); none = a free
+   Gemini API key. The four segments are one radio group and the only control for ai_provider
+   (AI-ROWS-01, 2026-11-27: the two API-key routes under [다른 방법으로 연결] were removed from the screen). The Google account answer only chooses a guidance sentence.
+   Owner 2026-11-25: the choices are the same segmented control (.seg, segChoice) as
+   기존 목록 연결하기 | 목록 새로 만들기, not cards. */
+const AI_PICK_CARDS = [
+  // Owner 2026-12-01: 없어요 is the default answer (ai_provider "gemini"), so it comes first.
+  // AI-CHOICE-01 update (owner 2026-12-03): the word 구독 is dropped from the three names to save room; the row
+  // name 구독 결제한 AI 선택 says it once.
+  { id: "gemini", label: "없음(Google 무료 API 사용)" },
+  { id: "claude_cli", label: "Claude" },
+  { id: "codex_cli", label: "ChatGPT" },
+  { id: "agy_cli", label: "Google AI" },
+];
+// AI-ROWS-01 (owner 2026-11-27): the choice is a row of a table, named like the Calendar rows.
+// AI-ACCOUNT-GONE-01 (owner 2026-12-01): the 사용하는 구글 계정 row and the row numbers are gone.
+// X3 (owner 2026-12-02): the row names of the AI table, read by the 연결 window and by setup step 9's summary.
+// Owner 2026-12-03: 유료 AI 구독 여부 → 구독 결제한 AI 선택, 추론 강도 → AI 추론 강도 (AI-CHOICE-01).
+const AI_PICK_ROW_NAMES = { choice: "구독 결제한 AI 선택", model: "AI 모델", effort: "AI 추론 강도" };
+const AI_SECTION_TITLE = "AI 연결";
+// The same control as the Calendar and Tasks mode switch, as wide as its cell.
+function aiPickSegHtml(name, value, rows, label, extra = "") {
+  return `<div class="ai-pick-seg${extra}" role="radiogroup" aria-label="${esc(label)}">${segChoice(name, value, rows.map(row => [row.id, row.label]))}</div>`;
+}
+// AI-ONE-CARD-01 (owner 2026-12-01): the choice row is the first row of the one AI table, its grey lines go
+// under that table (after 자동 업데이트, or the table's last row), and the hidden input goes with the table.
+function aiChoiceParts(d, provider) {
+  // AI-ROWS-01: the API-key routes (OpenAI, Anthropic) are no longer offered. A PC that saved one
+  // keeps working; no segment is checked and one grey line says what is in use.
+  const keyRoute = AI_COMPANIES.some(c => c.id === provider) && provider !== "gemini"
+    ? aiLineHtml(`지금은 ${aiCompany(provider).name} API 키로 연결되어 있어요. 위에서 하나를 고르면 그것으로 바뀌어요.`) : "";
+  // Two grey lines for Antigravity (AGY-MEASURE-01 wording from this PC, else the same meaning).
+  const agyInfo = S.aiInfo?.cli?.agy_cli || {};
+  const agyNote = provider !== "agy_cli" ? "" : aiLineHtml(agyInfo.notice
+    || "Teacher Manager는 교육청 계정의 기본 제공량으로만 확인했어요. 유료 Google AI 요금제로는 아직 확인하지 못했어요.")
+    + aiLineHtml(agyInfo.notice_more
+    || "Google 약관은 다른 앱이 Antigravity를 불러 쓰는 것을 소비자 요금제에서 지원하지 않는다고 적고 있어요. Antigravity는 요청할 때마다 대화 기록을 이 PC에 남겨요.");
+  return {
+    row: rawRow(AI_PICK_ROW_NAMES.choice, aiPickSegHtml("ai-choice", provider, AI_PICK_CARDS, AI_PICK_ROW_NAMES.choice, " ai-pick-seg4")),
+    notes: keyRoute + agyNote,
+    hidden: `<input type="hidden" name="ai_provider" value="${esc(provider)}">`,
+  };
+}
+// One table: the choice row first, then the rows of the chosen AI, and the lines that depend on the choice in
+// a last full-width row at the card's bottom (P6b/P6e). Buttons that belong to no row go under the card.
+function aiTableHtml(choice, rowsHtml, bottomHtml = "") {
+  const bottom = String(choice.notes + bottomHtml).trim();
+  return `<div class="ai-pick">${formTable(choice.row + rowsHtml
+    + (bottom ? `<tr class="ai-notes-row"><td colspan="2">${bottom}</td></tr>` : ""))}${choice.hidden}</div>`;
+}
+/* AI-CHOICE-01: only the chosen company's key is asked for; a program on this PC has no key row.
+   AI-ATT-01: AI 출결 입력 also uses the chosen AI, so no other choice needs the Gemini key. A key
+   that is not drawn is not read from the screen, so it stays saved as it was. */
+// AI-ONE-CARD-01 (P6e, owner 2026-12-01): the key is a row of the one AI table (no 'API 키' sub-heading). `more` is
+// extra buttons at the end of the row's button group (the free Gemini choice puts 내 한도 보기 · 요금 페이지 열기 here).
+function aiKeyRowHtml(d, provider, more = "") {
+  const c = aiCompany(provider);
+  return rawRow(c.keyLabel, `${fieldInner(`${c.id}_api_key`, d?.[`${c.id}_api_key`] || "", { type: "password", placeholder: "붙여넣기" })}
+      <div class="ai-key-acts">${aiKeyBadgeHtml(d, c.id, true)}${aiLinkButton("발급 페이지 열기", c.keyUrl)}${c.id === "gemini"
+        ? `<button class="btn-tonal youtube" data-action="link-open" data-url="${esc(API_KEY_GUIDE_URL)}">${icon("youtube", "small")} 발급방법</button>` : ""}<button class="btn-tonal" data-action="check-key" data-provider="${c.id}"${S.aiChecking?.[c.id] ? " disabled" : ""}>${S.aiChecking?.[c.id] ? "확인 중…" : "키 확인"}</button>${more}</div>
+      <span class="ai-key-note">${esc(c.note)}</span>`);
+}
+// The free Gemini key guide (yellow box), drawn under the one AI table like the other choices' lines.
+function aiGeminiGuideHtml() {
+  return `<div class="sheet-guide"><b>교육청 계정(goedu.kr)으로 발급받는 것을 권해요.</b> 결제를 연결하지 않은 키는 무료예요. 개인 계정(gmail.com)으로 발급받아도 같아요.
       <ul style="margin:4px 0;padding-left:18px">
-        <li>무료 API 키(결제 연결 안 함): 요금은 나가지 않지만 하루 사용량에 한도가 있어요. 보낸 내용은 Google이 서비스 개선에 쓸 수 있고, 사람이 검토할 수도 있어요.</li>
-        <li>유료 API 키(Google AI Studio에서 결제 연결): 쓴 만큼 요금이 나가지만, 보낸 내용은 서비스 개선에 쓰이지 않아요. 쪽지 1건에 약 30원이 들어요(Gemini 3.5 Flash-Lite 기준).</li>
-      </ul>Gemini 앱 유료 구독(Google AI Pro 등)을 하고 있어도 무료 API 키는 무료 API 키예요. 유료 API 키를 쓰려면 결제를 따로 연결해야 해요.</div>
-    ${apiKeyLinkRow()}
-    <div style="margin-top:12px"></div>
-    ${formTable(
-      fieldRow("gemini_api_key", "Gemini 연결 API 키", d.gemini_api_key || "", { type: "password", placeholder: "붙여넣기" }) +
-      modelRow
-    )}
-    <div class="action-line">${keyLine}<button class="btn-tonal" data-action="check-key" data-busy-text="확인 중…">키 확인</button></div>`;
+        <li>무료 키(결제 연결 안 함): 하루 사용량에 한도가 있어요. 보낸 내용은 Google이 서비스 개선에 쓸 수 있고, 사람이 검토할 수도 있어요.</li>
+        <li>결제를 연결한 키(Google AI Studio): 쓴 만큼 요금이 나가고, 보낸 내용은 서비스 개선에 쓰이지 않아요. 쪽지 1건에 약 30원이에요<span class="nowrap">(Gemini 3.5 Flash-Lite 기준).</span></li>
+      </ul>Gemini 앱 유료 구독(Google AI Pro 등)과 API 키 결제는 서로 달라요. 학생 개인정보가 담긴 쪽지를 자주 분석한다면 결제를 연결한 키를 권해요.</div>`;
+}
+/* AI-CLI-01: the chosen AI is a program on this PC. In place of a key: a status line with [확인]
+   (grey = not checked or checking, orange = the teacher must install or sign in, green = this
+   check found it installed and signed in) and what the teacher should know. */
+/* AI-CLI-02: [설치하기] and [로그인하러 가기]. The install and the sign-in wait run in the app's
+   background; this screen only starts them, asks for their state and draws it. Grey while it
+   runs, orange when the teacher must act, green only from the check made after it ended. */
+const AI_CLI_RUNNING = ["download", "verify", "install", "waiting", "cancelling", "updating", "logout"];
+const aiCliTimers = {};
+// A start, cancel or state question that has not answered yet: nothing else is scheduled meanwhile.
+const aiCliAsking = {};
+function aiCliJob(provider) {
+  const job = S.aiCliJob?.[provider];
+  return job && typeof job === "object" ? job : null;
+}
+function aiCliRunning(provider) { return AI_CLI_RUNNING.includes(aiCliJob(provider)?.phase); }
+function aiCliStopPolls() {
+  for (const provider of Object.keys(aiCliTimers)) { clearTimeout(aiCliTimers[provider]); delete aiCliTimers[provider]; }
+}
+function aiCliSchedule(provider, kind) {
+  clearTimeout(aiCliTimers[provider]);
+  aiCliTimers[provider] = setTimeout(() => {
+    delete aiCliTimers[provider];
+    aiCliPoll(provider, kind).catch(reportBackgroundFailure);
+  }, kind === "login" ? 3000 : 1000);
+}
+// One answer about one program: kept under that program's name, so a late answer never changes
+// what is drawn for another chosen company.
+function aiCliAdopt(provider, kind, r) {
+  const job = r && typeof r === "object" ? r : {};
+  const phase = typeof job.phase === "string" ? job.phase : "idle";
+  S.aiCliJob = { ...(S.aiCliJob || {}), [provider]: { kind, phase,
+    received: Number(job.received) || 0, total: Number(job.total) || 0,
+    message: typeof job.message === "string" ? job.message : "" } };
+  if (job.ai && typeof job.ai === "object") {
+    S.aiInfo = job.ai;
+    // The job ended with a real check of the program: that is this visit's evidence.
+    if (phase !== "idle") S.aiCliChecked = { ...(S.aiCliChecked || {}), [provider]: true };
+  }
+  if (AI_CLI_RUNNING.includes(phase)) aiCliSchedule(provider, kind);
+  return phase;
+}
+async function aiCliPoll(provider, kind) {
+  // The window was closed: the app keeps the job and this screen asks again when it is reopened.
+  // The section is drawn again later (tab change): aiCliResume then follows the job again.
+  if (!document.querySelector("#ai-section")) return;
+  let r;
+  aiCliAsking[provider] = true;
+  try {
+    r = await call(kind === "login" ? "ai_cli_login_status" : "ai_cli_install_status", provider);
+  } catch (error) {
+    // The state could not be read: stop drawing it as running (the check button shows the truth).
+    S.aiCliJob = { ...(S.aiCliJob || {}), [provider]: null };
+    try { paintAiSection(true); } catch (paintError) { console.error(paintError); }
+    throw error;
+  } finally { aiCliAsking[provider] = false; }
+  const phase = aiCliAdopt(provider, kind, r);
+  if (AI_CLI_RUNNING.includes(phase)) paintAiSection(true);
+  else { syncGeminiDraft(); render(); }
+}
+// A job that was running when this window was opened (or reopened) is followed again.
+function aiCliResume(provider) {
+  if (aiCliTimers[provider] || aiCliAsking[provider]) return;
+  const job = aiCliJob(provider);
+  if (job) {
+    // Still running but nobody is asking (its question came while another tab was shown): ask again.
+    if (AI_CLI_RUNNING.includes(job.phase)) aiCliSchedule(provider, job.kind);
+    return;
+  }
+  const saved = S.aiInfo?.cli_setup?.[provider];
+  for (const kind of ["install", "login"]) {
+    if (AI_CLI_RUNNING.includes(saved?.[kind]?.phase)) { aiCliAdopt(provider, kind, saved[kind]); return; }
+  }
+}
+function aiCliJobText(provider, info) {
+  const job = aiCliJob(provider);
+  if (!job) return "";
+  if (job.phase === "download") {
+    const percent = job.total > 0 ? ` ${Math.min(99, Math.floor(job.received * 100 / job.total))}%`
+      : job.received > 0 ? ` ${Math.floor(job.received / 1048576)}MB` : "";
+    return `받는 중…${percent}`;
+  }
+  if (job.phase === "verify") return "확인하는 중…";
+  if (job.phase === "install") return "설치하는 중…";
+  if (job.phase === "waiting") return job.kind === "login" ? "브라우저에서 로그인을 마쳐 주세요…" : "";
+  if (job.phase === "logout") return "로그아웃하는 중…";  // AI-CLI-ACCT-01
+  if (job.phase === "cancelling") return "취소하는 중…";
+  return "";
+}
+function aiCliStatusBadgeHtml(provider, info) {
+  const running = aiCliJobText(provider, info);
+  if (running) return badge("n", running);
+  if (S.aiCliChecking?.[provider]) return badge("n", "확인 중…");
+  // The install runs from 설정 (AI-INSTALL-01); while it runs this row only says so.
+  if (AI_CLI_RUNNING.includes(S.aiInfo?.cli_setup?.[provider]?.install?.phase) && !S.aiCliChecked?.[provider]) return badge("n", "설치하는 중…");
+  if (S.aiCliCheckFailed?.[provider]) return badge("n", "확인하지 못했어요");
+  // Only a check made in this visit is shown; an earlier one is not today's evidence (C6, C8).
+  if (!S.aiCliChecked?.[provider] || typeof info?.status_text !== "string") return badge("n", "확인 중…");
+  return badge(["g", "y"].includes(info.status_kind) ? info.status_kind : "n", info.status_text);
+}
+/* AI-ROWS-01 (owner 2026-11-27): no [확인] button. The check (file, signature, version, the program's
+   own status command; no model call) runs once when the row is first drawn in a visit, and again
+   from the ↻ of the window (connection-refresh). One check per program at a time; a failed check
+   says so in grey and is not repeated by itself. */
+async function aiCliCheck(provider) {
+  if (!aiIsCli(provider) || S.aiCliChecking?.[provider] || aiCliRunning(provider)) return;
+  S.aiCliChecking = { ...(S.aiCliChecking || {}), [provider]: true };
+  S.aiCliCheckFailed = { ...(S.aiCliCheckFailed || {}), [provider]: false };
+  let r = null, failed = false;
+  try {
+    // Inside try: a failed first paint must still clear the busy flag (OBS-10, LOCK-10).
+    paintAiSection(true);
+    r = await call("ai_cli_check", provider);
+  } catch (error) {
+    failed = true;
+    console.error(error);
+  } finally {
+    S.aiCliChecking = { ...S.aiCliChecking, [provider]: false };
+  }
+  if (failed) S.aiCliCheckFailed = { ...S.aiCliCheckFailed, [provider]: true };
+  else {
+    if (r && r.ai && typeof r.ai === "object") S.aiInfo = r.ai;
+    S.aiCliChecked = { ...(S.aiCliChecked || {}), [provider]: true };
+  }
+  paintAiSection(true);
+  if (typeof updateIssueDom === "function") updateIssueDom();
+}
+const aiCliAutoAsked = {};
+function aiCliCheckOnOpen(provider) {
+  if (S.aiCliChecked?.[provider] || S.aiCliChecking?.[provider] || S.aiCliCheckFailed?.[provider]
+      || aiCliAutoAsked[provider] || aiCliRunning(provider)) return;
+  aiCliAutoAsked[provider] = true;
+  // After the section is in the document: the check paints it again.
+  setTimeout(() => { aiCliAutoAsked[provider] = false; aiCliCheck(provider).catch(reportBackgroundFailure); }, 0);
+}
+function aiCliRecheck() {
+  const provider = aiProvider(S.draft?.bridge);
+  if (!aiIsCli(provider) || !document.querySelector("#ai-section")) return;
+  S.aiCliChecked = { ...(S.aiCliChecked || {}), [provider]: false };
+  S.aiCliCheckFailed = { ...(S.aiCliCheckFailed || {}), [provider]: false };
+  aiCliCheck(provider).catch(reportBackgroundFailure);
+}
+function aiCliModelOptions(info, chosen) {
+  const rows = Array.isArray(info?.models) ? info.models : [];
+  const fallback = typeof info?.default_model === "string" ? info.default_model : "";
+  const cliDefault = typeof info?.cli_default === "string" ? info.cli_default : "cli-default";
+  // AI-MODEL-WAIT-01: setup step 8 draws this before ai_state arrives, and the next paint reads the
+  // select back into the draft. Without the model list the select keeps the saved value (shown as
+  // 불러오는 중…) so that first drawing never replaces it with the program default.
+  if (!rows.length) return `<option value="${esc(chosen || "")}" selected>${!S.aiInfo || aiInfoRequest ? "불러오는 중…" : esc(chosen || info?.cli_default_label || "프로그램 기본값")}</option>`;
+  const known = chosen === cliDefault || rows.some(row => row.id === chosen);
+  const selected = known ? chosen : fallback;
+  return rows.map(row => `<option value="${esc(row.id)}"${row.id === selected ? " selected" : ""}>${esc(row.label || row.id)}${row.id === fallback ? " — 기본" : ""}</option>`).join("")
+    + `<option value="${esc(cliDefault)}"${selected === cliDefault ? " selected" : ""}>${esc(info?.cli_default_label || "프로그램 기본값")}</option>`;
+}
+function aiCliEffortRow(info, name, value, extra) {
+  const levels = Array.isArray(info?.efforts) ? info.efforts : [];
+  if (!levels.length) return "";  // no effort option is sent to this program: no control
+  // EFFORT-SHOWN-01 (owner 2026-12-01): no "default" choice. The level the program itself uses
+  // (info.default_effort) is shown selected when nothing was saved, and choosing it still saves ""
+  // = no effort option is sent, as before. A level saved by name keeps its own value.
+  const usual = levels.includes(info?.default_effort) ? info.default_effort : "";
+  const chosen = levels.includes(value) ? value : "";
+  const options = (usual ? levels : ["", ...levels]).map(level => {
+    const sent = level === usual && chosen !== usual ? "" : level;
+    return `<option value="${esc(sent)}"${sent === chosen ? " selected" : ""}>${esc(level ? (AI_EFFORT_NAMES[level] || level) : "기본 (프로그램이 정한 값)")}</option>`;
+  }).join("");
+  return rawRow(AI_PICK_ROW_NAMES.effort, `<div class="field"><select name="${name}" aria-label="${AI_PICK_ROW_NAMES.effort}"${extra || ""}>${options}</select></div>`);
+}
+function aiCliSectionHtml(d, provider) {
+  const company = aiCompany(provider);
+  const info = S.aiInfo?.cli?.[provider] || {};
+  const line = (key) => typeof info[key] === "string" && info[key] ? aiLineHtml(info[key]) : "";
+  aiCliResume(provider);
+  aiCliCheckOnOpen(provider);
+  const checking = Boolean(S.aiCliChecking?.[provider]);
+  const job = aiCliJob(provider), running = aiCliRunning(provider);
+  const busy = checking || running;
+  // The buttons are always there; each is usable only for the state this visit's check found.
+  const state = S.aiCliChecked?.[provider] ? info.status?.state : "";
+  const off = (usable) => (!busy && usable ? "" : " disabled");
+  const modelRow = rawRow(AI_PICK_ROW_NAMES.model, `<div class="field"><select name="${provider}_model" aria-label="${AI_PICK_ROW_NAMES.model}">${aiCliModelOptions(info, aiModel(d, provider))}</select></div>`);
+  const effortRow = aiCliEffortRow(info, `${provider}_effort`, aiChoice(d, `${provider}_effort`, "") || "");
+  // AI-INSTALL-01: the program is installed from 설정; this row is the sign-in only.
+  const statusRow = rawRow("로그인", `<div class="ai-key-acts ai-cli-status" role="status"><span class="ai-cli-state">${aiCliStatusBadgeHtml(provider, info)}</span>
+      <button class="btn-tonal" data-action="ai-cli-login" data-provider="${provider}"${off(["login", "unknown"].includes(state))}>로그인하러 가기</button>
+      <button class="btn-tonal" data-action="ai-cli-cancel" data-provider="${provider}"${running && job.phase !== "cancelling" ? "" : " disabled"}>취소</button>
+      <button class="btn-tonal" data-action="ai-cli-switch" data-provider="${provider}"${off(state === "ready" && provider !== "agy_cli")}>다른 계정으로 로그인</button></div>`);
+  // AI-CLI-ACCT-01 (owner 2026-12-03): Antigravity has no sign-out command, so its button stays off; one grey
+  // line says why, only while it is signed in (the only state in which the button would otherwise be on).
+  const switchLine = provider === "agy_cli" && state === "ready" && !busy
+    ? aiLineHtml("Antigravity는 Teacher Manager가 로그아웃할 수 있는 명령이 없어 [다른 계정으로 로그인]을 쓸 수 없어요.") : "";
+  // What the teacher does while the sign-in is open, or why the last sign-in stopped.
+  const jobLine = running && job.kind === "login" ? (job.phase === "waiting" ? line("login_wait") : "")
+    : !running && job?.message ? aiLineHtml(job.message, "", true) : "";
+  // Not installed: the app installs it by itself (owner 2026-12-03: no [설치하기]); this screen says where it shows.
+  const missing = !busy && ["missing", "unverified"].includes(state);
+  const missingLine = !missing ? ""
+    : S.mode === "wizard" ? aiLineHtml(`${info.name || company.short}가 아직 설치되지 않았어요. Teacher Manager가 자동으로 설치해요. 7단계 [이 컴퓨터 설정]에서 진행 상황을 볼 수 있어요.`, "", true)
+    : aiLineHtml(`${info.name || company.short}가 아직 설치되지 않았어요. Teacher Manager가 자동으로 설치해요. [설정 열기]를 누르면 설정 창의 [AI CLI 설치하기]에서 진행 상황을 볼 수 있어요.`,
+      `<button class="btn-tonal" data-action="goto-settings">설정 열기</button>`, true);
+  // VERSION-NOTE-GONE-01 (owner 2026-12-01): the "version this app has not checked" line is not shown. It blocked
+  // nothing; the log line of each call still carries the unverified-version word.
+  const autoOn = S.aiInfo?.cli_auto_update !== false;
+  const updateRow = rawRow("자동 업데이트", `<div class="field"><label class="check" style="margin:0"><input type="checkbox" data-ai-cli-auto${autoOn ? " checked" : ""}${S.aiCliAutoSaving ? " disabled" : ""}> 새 버전이 나오면 자동 업데이트</label></div>`);
+  // SUMMARY-MODEL-02 (owner 2026-12-01): no 내용정리에 쓸 AI block. The outline summary uses the model chosen above.
+  const choice = aiChoiceParts(d, provider);
+  return `<div id="ai-section"><div class="section-h section-head"><span>${AI_SECTION_TITLE}</span></div>
+    ${aiTableHtml(choice, modelRow + effortRow + statusRow + updateRow,
+      jobLine + switchLine + missingLine + (info.name ? "" : aiLineHtml(`${company.short}의 안내를 읽지 못했어요. 창을 닫았다가 다시 열어 주세요.`)))}
+    </div>`;
+}
+function geminiSectionHtml(d) {
+  ensureAiInfo();
+  const provider = aiProvider(d), company = aiCompany(provider);
+  if (company.cli) return aiCliSectionHtml(d, provider);
+  const hasKey = Boolean(String(d?.[`${provider}_api_key`] || "").trim());
+  const rows = aiModelRows(provider);
+  const saved = aiModel(d, provider);
+  const view = S.aiModelView === "all" ? "all" : "recommended";
+  aiShownModel[provider] = saved;
+  // The short list is the first few recommended models plus every recommended model in the price table.
+  const recommended = rows.filter(row => row.recommended);
+  const firstFew = recommended.slice(0, S.aiInfo?.recommended_limit || 8);
+  let shown = !rows.length ? []
+    : view === "all" ? rows
+    : [...firstFew, ...recommended.filter(row => !firstFew.includes(row) && S.aiInfo?.pricing?.[row.id])];
+  const savedRow = rows.find(row => row.id === saved);
+  // A saved model stays selected and is never replaced silently.
+  if (saved && !shown.some(row => row.id === saved)) shown = [{ id: saved, label: savedRow?.label || saved }, ...shown];
+  const missing = Boolean(saved) && rows.length > 0 && !savedRow;
+  const checkFailed = (() => {
+    const result = provider === "gemini" ? S.keyStatus : S.aiKeyStatus?.[provider];
+    return Boolean(result && result.status && result.status !== "ok");
+  })();
+  const modelOptions = (saved ? "" : `<option value="" selected>모델을 골라 주세요</option>`) + shown.map(row =>
+    `<option value="${esc(row.id)}"${row.id === saved ? " selected" : ""}>${esc(row.label && row.label !== row.id ? `${row.label} (${row.id})` : row.id)}${row.id === saved && missing ? " — 목록에 없음" : ""}</option>`).join("");
+  const modelNote = !hasKey ? ""
+    : missing ? `<span class="hint ai-warn">저장한 모델이 목록에 없어요. 모델을 다시 골라 주세요.</span>`
+    : !rows.length && checkFailed ? `<span class="hint">모델 목록을 받지 못했어요. [모델 목록 새로 받기]를 눌러 주세요.</span>`
+    : !rows.length ? `<span class="hint">모델 목록을 아직 받지 않았어요. [모델 목록 새로 받기]를 눌러 주세요.</span>`
+    : !saved ? `<span class="hint ai-warn">모델을 골라 주세요.</span>`
+    // A model the dated table offers only under 전체, with its one-line reason (AI-PROVIDER-01).
+    : S.aiInfo?.model_notes?.[saved] ? `<span class="hint">${esc(S.aiInfo.model_notes[saved])}</span>` : "";
+  const off = hasKey ? "" : " disabled";
+  const busy = S.aiChecking?.[provider] ? " disabled" : "";
+  const modelRow = rawRow(AI_PICK_ROW_NAMES.model, `<div class="field model-field"><div class="model-line">
+      <select name="${provider}_model" data-ai-model="${provider}" aria-label="${AI_PICK_ROW_NAMES.model}"${off}>${modelOptions}</select>
+      <label class="ai-view"><input type="radio" name="ai-model-view" value="recommended"${view === "recommended" ? " checked" : ""}${off}> 추천</label>
+      <label class="ai-view"><input type="radio" name="ai-model-view" value="all"${view === "all" ? " checked" : ""}${off}> 전체</label>
+      <button class="btn-tonal" data-action="ai-models-refresh" data-provider="${provider}"${hasKey && !busy ? "" : " disabled"}>${busy ? "받는 중…" : "모델 목록 새로 받기"}</button>
+    </div>${modelNote}</div>`);
+  // Only the levels this model takes; a model nothing describes gets the company's whole list and a hint.
+  const known = aiModelEfforts(provider, saved);
+  const effort = aiEffort(d, provider);
+  // EFFORT-SHOWN-01 (owner 2026-12-01): Gemini has no "default" choice. Nothing saved reads as "high"
+  // (what the app always sent to Flash-Lite). A saved "" (no level is sent) is shown as the level
+  // Flash-Lite then uses by itself, minimal (Google's thinking page, read 2026-11-23), and stays "".
+  const ownDefault = provider === "gemini" && known?.includes("minimal") ? "minimal" : "";
+  const levels = ownDefault ? known : ["", ...(known || aiAllEfforts(provider))];
+  const effortOptions = (levels.includes(effort) || (ownDefault && effort === "") ? levels : [...levels, effort]).map(level => {
+    const sent = ownDefault && level === ownDefault && effort === "" ? "" : level;
+    return `<option value="${esc(sent)}"${sent === effort ? " selected" : ""}>${esc(AI_EFFORT_NAMES[level] || level)}${known && !levels.includes(level) ? " — 이 모델은 지원하지 않음" : ""}</option>`;
+  }).join("");
+  // AI-ROWS-01: no general explanation under the row; only what is true of this model.
+  const effortHint = known && !known.length ? "이 모델은 AI 추론 강도를 고를 수 없어요."
+    : known ? "" : "이 모델이 지원하지 않는 강도는 기본 강도로 바꿔요.";
+  // An analysis found that this model refuses the chosen effort and saved the default instead.
+  const noticed = S.aiInfo?.effort_notice;
+  const reset = S.aiEffortReset;
+  const effortNotice = effort !== "" ? ""
+    : reset && reset.provider === provider && reset.model === saved
+      ? `<span class="hint" style="display:block">이 모델은 ‘${esc(reset.label)}’ 강도를 지원하지 않아 기본으로 바꿨어요.</span>`
+    : noticed && noticed.provider === provider && noticed.model === saved
+      ? `<span class="hint" style="display:block">이 모델은 고른 AI 추론 강도를 지원하지 않아 기본 강도로 바꿨어요.</span>` : "";
+  const effortRow = rawRow(AI_PICK_ROW_NAMES.effort, `<div class="field"><select name="${provider}_effort" aria-label="${AI_PICK_ROW_NAMES.effort}"${off}>${effortOptions}</select>${effortHint ? `<span class="hint">${effortHint}</span>` : ""}${effortNotice}</div>`);
+  const fetched = String(S.aiInfo?.companies?.[provider]?.fetched_at || "");
+  // AI-ONE-CARD-01 (P6e): the key is a row of the table now, above this line.
+  const noKey = hasKey ? "" : aiLineHtml(`${company.name} 키를 위의 칸에 넣고 [키 확인]을 눌러 주세요.`, "", true);
+  if (provider === "gemini") {
+    // AI-KEY-04: Flash-Lite only. The effort row stays. FREE-LINE-01 (owner 2026-11-27): no free-limit sentence.
+    // AI-ONE-CARD-01 (P6e, owner 2026-12-01): one card — choice, 추론 강도, the key row, and at its bottom the key
+    // hint and the yellow guide; [내 한도 보기] [요금 페이지 열기] under the card at the right (owner: 표 바깥).
+    const choice = aiChoiceParts(d, provider);
+    return `<div id="ai-section"><div class="section-h section-head"><span>${AI_SECTION_TITLE}</span></div>
+    ${aiTableHtml(choice, effortRow + aiKeyRowHtml(d, provider), noKey + aiGeminiGuideHtml())}
+    <div class="ai-key-acts">${aiLimitButtonHtml(company) + aiLinkButton("요금 페이지 열기", company.priceUrl)}</div></div>`;
+  }
+  // An API-key route saved before AI-ROWS-01 (not offered any more): the same one card.
+  const choice = aiChoiceParts(d, provider);
+  return `<div id="ai-section"><div class="section-h section-head"><span>${AI_SECTION_TITLE}</span></div>
+    ${aiTableHtml(choice, modelRow + effortRow + aiKeyRowHtml(d, provider),
+      noKey + (fetched ? aiLineHtml(`모델 목록 받은 때: ${fetched.slice(0, 16).replace("T", " ")}`) : "")
+      + aiLineHtml(aiCostText(provider, saved)) + aiLineHtml(aiLimitText(company, saved)))}
+    <div class="ai-key-acts">${aiLimitButtonHtml(company) + aiLinkButton("요금 페이지 열기", company.priceUrl)}</div></div>`;
 }
 function syncGeminiDraft() {
-  const values = readFields(["gemini_api_key", "gemini_model"]);
-  if (values.gemini_api_key !== undefined) S.draft.bridge.gemini_api_key = values.gemini_api_key;
-  if (values.gemini_model !== undefined) S.draft.bridge.gemini_model = values.gemini_model;
+  const values = readFields(AI_FIELD_NAMES);
+  for (const name of AI_FIELD_NAMES) if (values[name] !== undefined) S.draft.bridge[name] = values[name];
 }
+// A typed key is a different key: its earlier check result no longer applies.
+document.addEventListener("input", (event) => {
+  const company = AI_COMPANIES.find(c => event.target?.name === `${c.id}_api_key`);
+  if (!company) return;
+  S.aiKeyTouched = { ...(S.aiKeyTouched || {}), [company.id]: true };
+  if (company.id === "gemini") S.keyStatus = null;
+  else if (S.aiKeyStatus?.[company.id]) S.aiKeyStatus = { ...S.aiKeyStatus, [company.id]: null };
+});
+document.addEventListener("change", (event) => {
+  const name = event.target?.name || "";
+  if (name === "ai-model-view") {
+    syncGeminiDraft();
+    S.aiModelView = event.target.value === "all" ? "all" : "recommended";
+    paintAiSection(false);
+    return;
+  }
+  if (name === "ai-choice") {
+    // AI-CHOICE-01: a segment was chosen. Only this section is drawn again (LOCK-03).
+    syncGeminiDraft();
+    S.draft.bridge.ai_provider = event.target.value;
+    if (typeof markEditDirtyField === "function") markEditDirtyField("ai_provider");
+    paintAiSection(false);
+    updateIssueDom();
+    return;
+  }
+  if ((S.aiInfo?.effort_notice || S.aiEffortReset) && AI_COMPANIES.some(c => name === `${c.id}_effort`)) {
+    // The teacher chose an effort again: the "set back to default" note has been read.
+    syncGeminiDraft();
+    S.aiEffortReset = null;
+    if (S.aiInfo?.effort_notice) S.aiInfo = { ...S.aiInfo, effort_notice: null };
+    paintAiSection(false);
+    return;
+  }
+  const provider = event.target?.dataset?.aiModel;
+  if (!provider) return;
+  syncGeminiDraft();
+  const model = event.target.value;
+  S.draft.bridge[`${provider}_model`] = model;
+  // A chosen effort stays where the new model takes it. Where it does not, the effort becomes
+  // the default and one grey line says so; it is never moved to another level. An effort still at
+  // the earlier Gemini pairing (Flash-Lite high, other models none) follows that pairing.
+  const current = aiEffort(S.draft.bridge, provider);
+  const known = aiModelEfforts(provider, model);
+  const paired = provider === "gemini" && current === aiDefaultEffort(provider, aiShownModel[provider] ?? model);
+  const unsupported = !paired && current !== "" && Boolean(known) && !known.includes(current);
+  const next = paired ? aiDefaultEffort(provider, model) : unsupported ? "" : current;
+  S.aiEffortReset = unsupported ? { provider, model, label: AI_EFFORT_NAMES[current] || current } : null;
+  if (next !== S.draft.bridge[`${provider}_effort`]) {
+    S.draft.bridge[`${provider}_effort`] = next;
+    if (typeof markEditDirtyField === "function") markEditDirtyField(`${provider}_effort`);
+  }
+  paintAiSection(false);
+});
 
 /* ---------- 5단계: 연결 ---------- */
 const NEW_LIST_DEFAULTS = {
   "업무캘린더이름": "업무", "학사일정캘린더이름": "학사일정",
   "업무Tasks목록이름": "업무", "담임안내Tasks목록이름": "조종례시 담임학급 안내사항",
 };
+// X3 (owner 2026-12-02): the two section names of the 연결 window, also the step 9 summary's.
+// Owner 2026-12-03 (CONNECT-AI-TAB-01): the two headings name the Google products.
+const LINK_GROUP_TITLES = { cal: "Google Calendar", task: "Google Tasks" };
 const CAL_LINK_FIELDS = [
   ["업무캘린더ID", "업무캘린더이름", "1. 개인 업무 관련 메시지 내용 정리 후 일정 등록"],
   ["학사일정캘린더ID", "학사일정캘린더이름", "2. 학사 일정 관련 메시지 내용 정리 후 일정 등록"],
@@ -2462,7 +3104,132 @@ async function refreshGoogleTargetStatuses(owns = () => true, kind = null, batch
     S.googleTargetStatuses[field] = result?.id === id ? result : { id, state: "check_failed", detail: googleTargetCheckFailedMessage() };
   }
 }
+/* ---------- HOTKEY-OUT-01: what one press of the capture hotkey makes ---------- */
+// 2026-11-25 (owner): the Google Chat notice of the 종합 정리 is chosen per reader, and the Drive upload has its own box
+// (a child of Google Calendar 일정 on the screen, but a choice of its own: the parent box neither sets it nor counts it).
+const HOTKEY_OUT_FIELDS = ["out_work_calendar", "out_school_calendar", "out_drive_files", "out_work_tasks", "out_homeroom_tasks", "out_chat_students", "out_chat_parents", "auto_outline"];
+const HOTKEY_OUT_GROUPS = { cal: ["out_work_calendar", "out_school_calendar"], task: ["out_work_tasks", "out_homeroom_tasks"], chat: ["out_chat_students", "out_chat_parents"] };
+const HOTKEY_OUT_HOMEROOM = ["out_homeroom_tasks", "out_chat_students", "out_chat_parents"];
+// HOTKEY-OUT-NAMES-01 (owner 2026-12-01): the block title and its labels, written as the owner gave them.
+const HOTKEY_OUT_TITLE = "경기도교육청 Brity messenger에서 단축키를 눌렀을 때 생성할 것";
+// X3 (owner 2026-12-02): the box labels, written once; the 연결 window and the step 9 summary read them.
+const HOTKEY_OUT_LABELS = {
+  cal: "Google Calendar 일정", out_work_calendar: "행정 업무 일정", out_school_calendar: "학사일정",
+  out_drive_files: "Brity messenger 첨부파일 일정에 등록 (Google Drive 업로드)",
+  task: "Google Tasks (체크리스트)", out_work_tasks: "행정 업무 할 일 체크리스트", out_homeroom_tasks: "조종례 담임 안내 할 일 체크리스트",
+  chat: "Google Chat 안내", out_chat_students: "학생 안내", out_chat_parents: "학부모 안내",
+  auto_outline: "Brity messenger 내용 요약정리",
+};
+const HOTKEY_OUT_UNUSED_NOTE = `[${HOTKEY_OUT_TITLE}]에서 꺼 두어 쓰지 않아요.`;
+// A settings file from before this choice has no value: every box reads as on.
+function hotkeyOut(key) { return S.draft.bridge?.[key] !== false; }
+// Why a box does nothing now, or "": it keeps its place, disabled, and its saved value is not changed.
+function hotkeyOutWhy(key) {
+  if (HOTKEY_OUT_HOMEROOM.includes(key) && S.draft.profile["담임여부"] !== "예") return key.startsWith("out_chat_") ? "담임이 아니라서 보내지 않아요" : "담임이 아니라서 만들지 않아요";
+  if (key === "out_drive_files" && !hotkeyOut("out_work_calendar") && !hotkeyOut("out_school_calendar")) return "Google Calendar 일정을 꺼 두어 올리지 않아요";
+  return "";
+}
+function hotkeyOutApplies(key) { return !hotkeyOutWhy(key); }
+// The Calendar and Tasks pickers nothing writes to while their output is off. The homeroom Tasks
+// list is never here: the attendance side uses it too (classTaskLinkedAsChosen).
+function hotkeyOutUnusedFields() {
+  const unused = new Set();
+  for (const [key, base] of [["out_work_calendar", "업무캘린더"], ["out_school_calendar", "학사일정캘린더"], ["out_work_tasks", "업무Tasks목록"]]) {
+    if (!hotkeyOut(key)) { unused.add(`${base}ID`); unused.add(`${base}이름`); }
+  }
+  return unused;
+}
+function hotkeyOutHtml() {
+  const box = (key, label, child) => {
+    const reason = hotkeyOutWhy(key), applies = !reason;
+    return `<label class="check${child ? " hk-child" : ""}${applies ? "" : " off"}"><input type="checkbox" data-hotkey-out="${key}"${applies && hotkeyOut(key) ? " checked" : ""}${applies ? "" : " disabled"}><span>${esc(label)}</span>${
+      applies ? "" : `<span class="hk-why">${esc(reason)}</span>`}</label>`;
+  };
+  const group = (name, label) => {
+    // A box that does not apply (not a homeroom teacher) is left out of the parent's state.
+    const keys = HOTKEY_OUT_GROUPS[name].filter(hotkeyOutApplies);
+    const on = keys.filter(hotkeyOut).length;
+    return `<label class="check"><input type="checkbox" data-hotkey-group="${name}"${keys.length && on === keys.length ? " checked" : ""}${on > 0 && on < keys.length ? ' data-hotkey-mixed="1"' : ""}${keys.length ? "" : " disabled"}><span>${esc(label)}</span></label>`;
+  };
+  const L = HOTKEY_OUT_LABELS;
+  // Four cells, two a row at the 연결 window's width (owner 2026-11-24: the list ran down the left
+  // and left the right side empty); one a row when the card is narrow. The boxes are the same.
+  return `<div id="hotkey-out"><div class="section-h">${HOTKEY_OUT_TITLE}</div>
+    <div class="panel hk-out">
+      <div class="hk-cell">${group("cal", L.cal)}${box("out_work_calendar", L.out_work_calendar, true)}${box("out_school_calendar", L.out_school_calendar, true)}${box("out_drive_files", L.out_drive_files, true)}</div>
+      <div class="hk-cell">${group("task", L.task)}${box("out_work_tasks", L.out_work_tasks, true)}${box("out_homeroom_tasks", L.out_homeroom_tasks, true)}</div>
+      <div class="hk-cell">${group("chat", L.chat)}${box("out_chat_students", L.out_chat_students, true)}${box("out_chat_parents", L.out_chat_parents, true)}</div>
+      <div class="hk-cell">${box("auto_outline", L.auto_outline, false)}
+      <p class="hk-note">경기도교육청 Brity messenger에서 수신한 쪽지 내용을 한 눈에 알아보기 쉽게 첨부파일 내용을 포함해서 요약·정리해요.</p></div>
+    </div></div>`;
+}
+// The 가로줄 (some on) state of a parent box is a property, not an attribute: set after each paint.
+function markHotkeyGroups() {
+  document.querySelectorAll("[data-hotkey-group]").forEach((el) => { el.indeterminate = el.dataset.hotkeyMixed === "1"; });
+}
+// Only this block and the two picker groups are repainted (LOCK-03): the page and its [다음] stay.
+function hotkeyOutPickerState() { return [...hotkeyOutUnusedFields()].sort().join("|"); }
+function paintHotkeyOut(pickers = true) {
+  const active = document.activeElement;
+  const focus = active?.dataset?.hotkeyOut ? `[data-hotkey-out="${active.dataset.hotkeyOut}"]`
+    : active?.dataset?.hotkeyGroup ? `[data-hotkey-group="${active.dataset.hotkeyGroup}"]` : "";
+  const block = document.querySelector("#hotkey-out");
+  if (block) replaceIfChanged(block, hotkeyOutHtml());
+  if (pickers) {
+    syncConnectFields();
+    for (const kind of ["cal", "task"]) {
+      const section = document.querySelector(`#link-group-${kind}`);
+      if (section) replaceIfChanged(section, linkGroupSectionHtml(kind));
+    }
+  }
+  markHotkeyGroups();
+  if (focus) document.querySelector(focus)?.focus();
+  updateTabBadges();
+}
+document.addEventListener("change", (event) => {
+  const box = event.target;
+  if (!box?.matches?.("[data-hotkey-out],[data-hotkey-group]")) return;
+  if (!S.draft.bridge) S.draft.bridge = {};
+  const keys = box.dataset.hotkeyGroup ? HOTKEY_OUT_GROUPS[box.dataset.hotkeyGroup].filter(hotkeyOutApplies) : [box.dataset.hotkeyOut];
+  const updates = {}, before = {};
+  for (const key of keys) {
+    if (!HOTKEY_OUT_FIELDS.includes(key)) return;
+    before[key] = hotkeyOut(key);
+    updates[key] = Boolean(box.checked);
+  }
+  if (!keys.length) return;
+  Object.assign(S.draft.bridge, updates);
+  // One saved value set of its own: saved when changed and read back; the helper reads it at the next press.
+  const request = beginIssueRequest(false);
+  // What the picker groups were drawn from: they are repainted after the answer only when this changed.
+  let drawn = "";
+  Promise.resolve().then(() => {
+    paintHotkeyOut();  // inside the chain: a failed paint still reaches the handlers below (OBS-10)
+    drawn = hotkeyOutPickerState();
+    return call("hotkey_outputs_set", updates);
+  })
+    .then((saved) => {
+      // Only the boxes this change set: a later change of another box is not overwritten by this answer.
+      for (const key of keys) if (typeof saved?.[key] === "boolean" && S.draft.bridge) S.draft.bridge[key] = saved[key];
+      invalidateCardChecks("connect");
+    })
+    .catch((error) => {
+      if (S.draft.bridge) Object.assign(S.draft.bridge, before);
+      handleCaughtError(error, request);
+    })
+    .finally(() => {
+      // The answer repaints only this block; the pickers only after a roll-back or a changed on/off.
+      try { paintHotkeyOut(hotkeyOutPickerState() !== drawn); } catch (paintError) { console.error(paintError); }
+    });
+});
 function linkSelectRow(idField, title, options, value, excludeId, savedName, phase = "ready") {
+  if (hotkeyOutUnusedFields().has(idField)) {
+    // Its output is off: the picker keeps its place, disabled, and asks for nothing. The saved choice
+    // stays in the profile (syncConnectFields skips a disabled picker) but is not drawn as an option:
+    // only a current list may name a choice (CONN-12).
+    return rawRow(title, `<div class="field"><select name="${esc(idField)}" data-link-select disabled>
+      <option value="">꺼 둠</option></select><span class="hint">${HOTKEY_OUT_UNUSED_NOTE}</span></div>`);
+  }
   const filtered = options.filter((o) => o.id && o.id !== excludeId);
   const savedOutsideList = value && !filtered.some((o) => o.id === value);
   const rows = filtered
@@ -2503,15 +3270,16 @@ function linkGroupHtml(kind) {
   if (mode === "existing") {
     body = formTable(linkExistingRowsHtml(kind));
   } else {
+    const unused = hotkeyOutUnusedFields();
     body = formTable(fields.map(([_idField, nameField, title]) => {
       const value = p[nameField] || NEW_LIST_DEFAULTS[nameField];
+      if (unused.has(nameField)) return fieldRow(nameField, title, value, { hint: HOTKEY_OUT_UNUSED_NOTE, disabled: true });
       return fieldRow(nameField, title, value, { hint: "같은 이름이 이미 있으면 그대로 연결해요" });
     }).join(""));
   }
   const skipNote = !cal && p["담임여부"] !== "예"
     ? `<p class="sub">담임이 아니라서 조종례 전달용 목록은 건너뛰어요.</p>` : "";
-  const taskRule = cal ? "" : `<span class="section-note">Google Tasks 목록 어디에 등록해도 날짜·시간은 지정하지 않아요</span>`;
-  return `<div class="section-h section-head"><span>${cal ? "Calendar" : "Tasks"}</span>${taskRule}</div>
+  return `<div class="section-h section-head"><span>${LINK_GROUP_TITLES[cal ? "cal" : "task"]}</span></div>
     <div style="margin-bottom:10px">${segments}</div>
     <div class="google-role-fields">${body}</div>${skipNote}`;
 }
@@ -2555,13 +3323,16 @@ function listsErrorNoticeHtml() {
     return `<div class="banner warn"><span>${esc(GRANT_MISSING_TEXT)}</span><button class="btn-tonal" data-action="reauthorize-google" data-busy-text="진행 중…">권한 다시 승인</button></div>`;
   }
   if (!S.listsError && !googleAuthCheckFailed(S.google)) return "";
-  return `<div class="banner"><span>목록을 불러오지 못했어요. ${connectionRefreshHint()} 눌러 목록을 다시 불러와 주세요.</span></div>`;
+  return `<div class="banner muted"><span>목록을 불러오지 못했어요. ${connectionRefreshHint()} 눌러 목록을 다시 불러와 주세요.</span></div>`;
 }
 
 /* ---------- 연결 세 탭 — 이름은 짧게, 설명은 아랫줄로 ----------
    전에는 이름 자리에 서비스 나열을 통째로 넣어 12.5px 한 줄에 셋을 늘어놓았고,
    자리가 모자라 끝이 잘렸다 (사용자 결정 2026-07-30). */
+// CONNECT-AI-TAB-01 (owner 2026-12-03): AI 연결 is its own tab before Brity 메신저, so the teacher picks the AI
+// right after step 7 installed the AI programs.
 const CONNECT_TABS = [
+  { tab: "ai", title: "AI 연결", detail: "AI · 모델 · 로그인" },
   { tab: "messenger", title: "Brity 메신저", detail: "Calendar · Tasks" },
   { tab: "attendance", title: "출결", detail: "Tasks · Google Chat" },
 ];
@@ -2581,31 +3352,28 @@ function connectTabsHtml() {
   return `<div class="connect-tabs">${buttons}</div>`;
 }
 function messengerTabHtml() {
-  const locked = !isGoogleReady(S.google) && !googleAuthCheckFailed(S.google);
-  if (S.google && S.google.logged_in && locked) {
-    return `<div class="banner warn"><span>${esc(GOEDU_REQUIRED_MESSAGE)}</span>
-      <button class="btn-quiet" data-action="goto-settings">Google 로그인 열기</button></div>
-      <p class="sub" style="margin-top:14px">설정에서 Google 계정과 권한 승인을 확인해 주세요.</p>`;
-  }
-  if (locked) {
-    return `<div class="banner warn"><span>${esc(FIELD_MESSAGES["google-login"])}</span>
-      <button class="btn-quiet" data-action="goto-settings">설정 열기</button></div>
-      <p class="sub" style="margin-top:14px">Google 연결과 로그인 상태는 설정 화면에서 확인해요.</p>`;
-  }
+  // stepConnect (the only caller) has already returned for a signed-out, unusable or unapproved account.
   const listProgress = S.linkLoading
     ? `<p class="sub">목록을 다시 확인하고 있어요</p>` : "";
   const unread = googleAuthCheckFailed(S.google) && S.google.server_unreachable
-    ? `<div class="banner"><span>${SERVER_UNREACHABLE_TEXT}</span></div>` : "";
+    ? `<div class="banner muted"><span>${SERVER_UNREACHABLE_TEXT}</span></div>` : "";
   return `<div class="attendance-head"><div>
       <h2>메신저 내용을 어디에 등록할지 정해요</h2>
-      <p>Google 연결과 로그인 상태는 설정 화면에서 확인해요.</p>
     </div></div>
     ${listProgress}
     ${unread}
     ${listsErrorNoticeHtml()}
-    <div class="connect-section">${linkGroupHtml("cal")}</div>
-    <div class="connect-section">${linkGroupHtml("task")}</div>
-    <div class="connect-section">${geminiSectionHtml(S.draft.bridge)}</div>`;
+    <div class="connect-section">${hotkeyOutHtml()}</div>
+    ${linkGroupSectionHtml("cal")}
+    ${linkGroupSectionHtml("task")}`;
+}
+// CONNECT-AI-TAB-01: the whole AI 연결 section (구독 결제한 AI 선택, AI 모델, AI 추론 강도, 로그인, 자동 업데이트), moved
+// unchanged from the Brity 메신저 tab.
+function aiTabHtml() {
+  return `<div class="connect-section">${geminiSectionHtml(S.draft.bridge)}</div>`;
+}
+function linkGroupSectionHtml(kind) {
+  return `<div class="connect-section" id="link-group-${kind}">${linkGroupHtml(kind)}</div>`;
 }
 let chatStatusReadVersion = 0;
 let chatSpacesReadVersion = 0;
@@ -2700,14 +3468,14 @@ function paintClassChat() {
 }
 function classRoomReadinessMessage(state = classRoomReadiness()) {
   return {
-    ready: "학급 단톡방 연결을 확인했어요.",
+    ready: "학급 단체톡 연결을 확인했어요.",
     "account-required": "Google Chat의 연결과 권한을 확인해 주세요.",
-    unverified: "학급 단톡방 연결을 아직 확인하지 못했어요.",
-    loading: "학급 단톡방 연결을 확인하고 있어요.",
-    "read-failed": "학급 단톡방 연결을 읽지 못했어요. 기존 단톡방 선택은 그대로예요.",
+    unverified: "학급 단체톡 연결을 아직 확인하지 못했어요.",
+    loading: "학급 단체톡 연결을 확인하고 있어요.",
+    "read-failed": "학급 단체톡 연결을 읽지 못했어요. 기존 학급 단체톡 선택은 그대로예요.",
     // Name the button this screen actually shows (C11).
-    "not-selected": "출결 탭의 [환영 인사 보내면서 Google Chat 대화 상대로 연결하기]로 학급 단톡방을 만들어 주세요.",
-    missing: "저장된 학급 단톡방을 Google Chat에서 찾지 못했어요. 출결 탭의 [환영 인사 보내면서 Google Chat 대화 상대로 연결하기]로 다시 만들어 주세요.",
+    "not-selected": "출결 탭의 [환영 인사 보내면서 Google Chat 대화 상대로 연결하기]로 학급 단체톡을 만들어 주세요.",
+    missing: "저장된 학급 단체톡을 Google Chat에서 찾지 못했어요. 출결 탭의 [환영 인사 보내면서 Google Chat 대화 상대로 연결하기]로 다시 만들어 주세요.",
   }[state] || "";
 }
 function loadChatStatus(force, renderResult = true) {
@@ -2810,7 +3578,7 @@ function studentChatRowState(a) {
   const greet = d && roomReady && d.class_greeting?.space === String(cs.class_space_id || "") ? d.class_greeting.state : "";
   const groupNeeded = roomMissing || (roomReady && !["sent", "unknown", "pending"].includes(greet));
   const fresh = d ? d.targets.filter(row => !row.failed && !row.fixed) : [];
-  const unknown = d ? [...(greet === "unknown" ? [{ key: "__class__", label: "우리 반 단톡방 인사" }] : []), ...d.unknown] : [];
+  const unknown = d ? [...(greet === "unknown" ? [{ key: "__class__", label: "학급 단체톡 인사" }] : []), ...d.unknown] : [];
   return { state, waiting, roomReading, ready, d, roomReady, roomMissing, greet, groupNeeded, fresh, unknown,
     studentReading: ready && (!studentConnect || studentConnect.context !== chatReadContext() || studentConnect.state === "loading"),
     readFailed: ready && studentConnect?.context === chatReadContext() && studentConnect.state === "unavailable" };
@@ -2819,16 +3587,16 @@ function studentChatRowState(a) {
    effectiveChecks. Strings come from the bsv-korean-output-quality receipts. */
 const SCC = {
   notConnected: "학생마다 짧은 인사를 한 번 보내 1:1 채팅을 열어요. 그다음부터 출결 서류 안내가 이 채팅으로 학생에게 가요.",
-  precondition: "학생-학부모 명단과 Google Chat을 연결하면 학생과 연결할 수 있어요.",
+  precondition: "학생·학부모 명단과 Google Chat을 연결하면 학생과 연결할 수 있어요.",
   inProgress: (done, total) => `학생에게 인사를 보내고 있어요. (${done}/${total}명)`,
-  partial: (failed) => `아직 연결되지 않은 학생이 ${failed}명 있어요. 학생-학부모 명단에서 이 학생들의 이메일을 확인한 뒤 이 학생들만 다시 연결해 주세요.`,
+  partial: (failed) => `아직 연결되지 않은 학생이 ${failed}명 있어요. 학생·학부모 명단에서 이 학생들의 이메일을 확인한 뒤 이 학생들만 다시 연결해 주세요.`,
   unknown: (n) => `${n}명은 인사가 전달됐는지 확인하지 못했어요. 다시 보내지 말고 Google Chat에서 학생이 받았는지 확인해 주세요.`,
-  newStudents: (n) => `학생-학부모 명단에 학생 ${n}명이 새로 추가됐어요. 새로 추가된 학생만 연결해 주세요.`,
+  newStudents: (n) => `학생·학부모 명단에 학생 ${n}명이 새로 추가됐어요. 새로 추가된 학생만 연결해 주세요.`,
   done: (total) => `학생 ${total}명 모두 연결됐어요.`,
   previewTitle: "보낼 인사말",
   previewHint: "보내기 전에 인사말을 고칠 수 있어요. 이미 연결된 학생에게는 다시 보내지 않아요.",
   recipients: (n) => `받는 학생 ${n}명`,
-  noEmail: "학생-학부모 명단에 이 학생의 Google 이메일이 없어 인사를 보내지 않아요.",
+  noEmail: "학생·학부모 명단에 이 학생의 Google 이메일이 없어 인사를 보내지 않아요.",
   resultTitle: "인사 보내기 결과",
   resultSummary: (sent, failed) => `${sent}명에게 보냈어요. ${failed}명에게는 보내지 못했어요.`,
   resultUnknown: "인사가 전달됐는지 확인하지 못했어요. 다시 보내지 말고 Google Chat에서 학생이 받았는지 확인해 주세요.",
@@ -3147,7 +3915,7 @@ bindActions({
     if (attendanceCardMount && !attendanceCardMount.canLeave()) return;
     const tab = el.dataset.tab;
     if (S.connectTab === tab) return;
-    if (editingCard() === "connect" && S.connectTab === "messenger") syncConnectFields();
+    if ((editingCard() === "connect" || S.mode === "wizard") && S.connectTab !== "attendance") syncConnectFields();
     S.banner = null;  // 이전 탭의 안내 배너(게이트 포함)가 새 탭까지 따라가지 않는다 (검토 C2)
     S.connectTab = tab;
     render();
@@ -3186,7 +3954,7 @@ bindActions({
     if (S.classGroupCreating || S.classSpaceSaving || S.classChatStart) return;
     if (!(await closeWindow(true))) return;
     attendanceChatSetupPending = true;
-    openAttendanceWindow();
+    openAttendanceWindow("chat");   // WIN-SPLIT-01: every Google Chat dialog opens in the Google Chat 보내기 window
   },
   "class-space-reload": async () => {
     S.spaceCreate = null;
@@ -3259,12 +4027,14 @@ function stepConnect() {
     return `${wizardConnectHead("연결")}<p class="sub fill-center">상태를 확인하는 중이에요…</p>`;
   }
   if (isGoeduGoogleStatus(S.google) && !isGoogleReady(S.google)) {
-    return `${wizardConnectHead("Google 연결")}<div class="banner warn"><span>${esc(googleAuthorizationMessage(S.google))}</span>
+    return `${wizardConnectHead("Google Workspace · AI 연결")}<div class="banner warn"><span>${esc(googleAuthorizationMessage(S.google))}</span>
       <button class="btn-tonal" data-action="reauthorize-google">권한 다시 승인</button></div>`;
   }
   if (!isGoeduGoogleStatus(S.google) && !googleAuthCheckFailed(S.google)) {
-    const message = S.google.logged_in ? GOEDU_REQUIRED_MESSAGE : FIELD_MESSAGES["google-login"];
-    return `${wizardConnectHead("Google 연결")}<div class="banner warn"><span>${esc(message)}</span>
+    // The setup wizard has no 설정 window: point to its own sign-in step.
+    const message = S.google.logged_in ? GOEDU_REQUIRED_MESSAGE
+      : S.mode === "wizard" ? "Google 로그인이 필요해요. 2단계 Google 로그인에서 로그인해 주세요." : FIELD_MESSAGES["google-login"];
+    return `${wizardConnectHead("Google Workspace · AI 연결")}<div class="banner warn"><span>${esc(message)}</span>
       <button class="btn-quiet" data-action="goto-settings">Google 로그인 열기</button></div>
       <p class="sub">Calendar·Tasks·Docs·Chat 작업은 Google 계정과 필요한 권한을 확인한 뒤 시작해요.</p>`;
   }
@@ -3273,9 +4043,9 @@ function stepConnect() {
     loadLinkLists();
   }
   const body = S.connectTab === "attendance" ? (attendanceUiEnabled() ? attendanceTabHtml() : attendanceComingSoonHtml())
-    : messengerTabHtml();
+    : S.connectTab === "ai" ? aiTabHtml() : messengerTabHtml();
   return `
-    ${wizardConnectHead("Google 연결")}
+    ${wizardConnectHead("Google Workspace · AI 연결")}
     <p class="sub">Google 서비스를 연결하여 학교 업무를 자동화해요.</p>
     ${connectTabsHtml()}
     ${body}`;
@@ -3312,18 +4082,26 @@ async function provisionConnectTargets() {
   const p = S.draft.profile;
   const homeroom = p["담임여부"] === "예";
   const modes = linkModes();
+  // HOTKEY-OUT-01: nothing is made in Google for an output that is turned off.
+  const unused = hotkeyOutUnusedFields();
   if (modes.cal === "new") {
-    const work = await ensureConnectTarget("업무캘린더ID", "ensure_calendar_named", p["업무캘린더이름"]);
-    p["업무캘린더ID"] = work.id;
-    markEditDirtyField("업무캘린더ID");
-    const school = await ensureConnectTarget("학사일정캘린더ID", "ensure_calendar_named", p["학사일정캘린더이름"]);
-    p["학사일정캘린더ID"] = school.id;
-    markEditDirtyField("학사일정캘린더ID");
+    if (!unused.has("업무캘린더ID")) {
+      const work = await ensureConnectTarget("업무캘린더ID", "ensure_calendar_named", p["업무캘린더이름"]);
+      p["업무캘린더ID"] = work.id;
+      markEditDirtyField("업무캘린더ID");
+    }
+    if (!unused.has("학사일정캘린더ID")) {
+      const school = await ensureConnectTarget("학사일정캘린더ID", "ensure_calendar_named", p["학사일정캘린더이름"]);
+      p["학사일정캘린더ID"] = school.id;
+      markEditDirtyField("학사일정캘린더ID");
+    }
   }
   if (modes.task === "new") {
-    const workTasks = await ensureConnectTarget("업무Tasks목록ID", "ensure_tasklist_named", p["업무Tasks목록이름"]);
-    p["업무Tasks목록ID"] = workTasks.id;
-    markEditDirtyField("업무Tasks목록ID");
+    if (!unused.has("업무Tasks목록ID")) {
+      const workTasks = await ensureConnectTarget("업무Tasks목록ID", "ensure_tasklist_named", p["업무Tasks목록이름"]);
+      p["업무Tasks목록ID"] = workTasks.id;
+      markEditDirtyField("업무Tasks목록ID");
+    }
     if (homeroom) {
       const homeTasks = await ensureConnectTarget("담임안내Tasks목록ID", "ensure_tasklist_named", p["담임안내Tasks목록이름"]);
       p["담임안내Tasks목록ID"] = homeTasks.id;
@@ -3363,6 +4141,7 @@ async function refreshSettingsStatus(request, options = {}) {
     if (options.loginComplete) S.login = null;
     adoptGoogleStatus(nextGoogle);
     paintSettingsReadiness();
+    loadAiPrograms().catch(reportBackgroundFailure);   // AI-INSTALL-01: file existence only, no program is run
     if (inSettingsWindow() && isGoogleReady(S.google)) loadDevices().catch(reportBackgroundFailure);
     const context = googleReadContext();
     const current = () => ownsIssueRequest(owner) && context === googleReadContext();
@@ -3576,7 +4355,119 @@ function computerSectionHtml(includeGoogle) {
     : `<div class="row"><span class="st">준비 상태를 확인하는 중이에요…</span></div>`;
   return `<div class="section-h section-head"><span>컴퓨터 준비</span>${inSettingsWindow() ? "" : settingsRecheckButtonHtml()}</div>
     <div class="panel">${rows}</div>
+    ${aiProgramsBoxHtml()}
     ${includeGoogle ? googleAccountSectionHtml(false) + devicesSectionHtml() + settingsCheckRowsHtml() : ""}`;
+}
+/* AI-INSTALL-01 (owner 2026-11-27): the three AI CLIs are installed by the app itself when it starts
+   (the ones that are not on this PC, at most five attempts each) and shown here. [설치하기] starts one
+   more install job. CLI-UPDATE-01 (owner 2026-11-27, replaces the [설치 안내 열기] button): an update runs one
+   program's own update, the routine the automatic update uses. CLI-UPDATE-02 (owner 2026-12-01): one [업데이트]
+   button at the right of the section title updates the installed programs one after another through that same
+   call; the rows keep [설치하기] only. A program that is not installed is passed over. Only whether the file is
+   on this PC is read here; the sign-in is in 연결. */
+let aiProgramsTimer = null;
+let aiProgramsAsking = false;
+function aiProgramsRunning() {
+  return Object.values(S.aiPrograms?.programs || {}).some(row => AI_CLI_RUNNING.includes(row?.job?.phase) || AI_CLI_RUNNING.includes(row?.update?.phase));
+}
+// AI-CLI-02 (owner 2026-12-03): the app's own automatic install is going through the three programs (it may be
+// between two of them, when no job runs). Setup step 7's [다음] waits for this, and the box keeps asking meanwhile.
+function aiProgramsInstalling() {
+  // null = the first answer has not come yet (a failed read is { failed: true } and does not hold anything).
+  return S.aiPrograms === null || S.aiPrograms?.auto === "running" || aiProgramsRunning();
+}
+async function loadAiPrograms() {
+  if (aiProgramsAsking) return;
+  aiProgramsAsking = true;
+  try {
+    const r = await call("ai_cli_programs");
+    S.aiPrograms = r && typeof r === "object" && r.programs ? r : { failed: true };
+  } catch (error) {
+    S.aiPrograms = { failed: true };
+    console.error(error);
+  } finally { aiProgramsAsking = false; }
+  paintAiPrograms();
+  clearTimeout(aiProgramsTimer);
+  // While an install or an update runs its state is asked again every second; nothing is asked otherwise.
+  if (aiProgramsInstalling() && document.querySelector("#ai-programs")) {
+    aiProgramsTimer = setTimeout(() => loadAiPrograms().catch(reportBackgroundFailure), 1000);
+  }
+}
+function ensureAiPrograms() {
+  if (S.aiPrograms !== undefined || aiProgramsAsking) return;
+  S.aiPrograms = null;
+  setTimeout(() => loadAiPrograms().catch(reportBackgroundFailure), 0);
+}
+function paintAiPrograms() {
+  const box = document.querySelector("#ai-programs");
+  if (box) replaceIfChanged(box, aiProgramsBoxHtml());
+  // Setup step 7: [다음] follows the install (owner 2026-12-03). Only the footer's changed buttons are replaced.
+  if (S.mode === "wizard" && S.step === 7) {
+    const foot = document.querySelector(".shell > .body > .foot");
+    const template = document.createElement("template");
+    template.innerHTML = wizardFootHtml();
+    const next = template.content.firstElementChild;
+    if (foot && next && !foot.isEqualNode(next)) {
+      if (foot.children.length !== next.children.length) foot.replaceWith(next);
+      else Array.from(next.children).forEach((child, i) => { const old = foot.children[i]; if (!old.isEqualNode(child)) old.replaceWith(child); });
+    }
+  }
+}
+function aiProgramJobText(job, attempts) {
+  const phase = job?.phase;
+  const percent = job?.total > 0 ? ` ${Math.min(99, Math.floor(job.received * 100 / job.total))}%`
+    : job?.received > 0 ? ` ${Math.floor(job.received / 1048576)}MB` : "";
+  const words = phase === "download" ? `받는 중…${percent}` : phase === "verify" ? "확인하는 중…"
+    : phase === "install" ? "설치하는 중…" : phase === "cancelling" ? "취소하는 중…" : "";
+  if (!words) return "";
+  const total = Number(job.attempts) || Number(attempts) || 0;
+  return total > 1 && job.attempt ? `${words} (${job.attempt}/${total}번째 시도)` : words;
+}
+/* AI-CLI-02 update (owner 2026-12-03): no [설치하기] and no [업데이트].
+   A missing program is installed by the app at start (auto_install_all), an outdated one is updated by the
+   helper's daily update (AI-CLI-02, CLI-UPDATE-01, only with 자동 업데이트 on). The box only shows that work:
+   grey while it runs, orange with the confirmed cause and when it is tried again when it failed (C11), green
+   설치됨 from this PC's file. */
+const AI_PROGRAM_PLANS = { claude_cli: "Claude 구독", codex_cli: "ChatGPT 구독", agy_cli: "Google AI 구독" };
+function aiProgramsHeadHtml() {
+  return `<div class="section-h section-head"><span>AI CLI 설치하기</span></div>`;
+}
+// When the app tries again, from the reason (ai_cli_setup.auto_install_due): only what the code really does.
+function aiProgramRetryText(reason, retry) {
+  if (reason === "cancelled") return "";
+  return (retry || (["net", "http", "answer", "unknown"].includes(reason) ? "start" : "day")) === "start"
+    ? "Teacher Manager를 다시 켜면 자동으로 다시 설치해요."
+    : "20시간이 지난 뒤 Teacher Manager를 켜면 자동으로 다시 설치해요.";
+}
+function aiProgramsBoxHtml() {
+  ensureAiPrograms();
+  const data = S.aiPrograms;
+  if (!data) return `<div id="ai-programs">${aiProgramsHeadHtml()}<div class="panel"><div class="row"><span class="st">설치 상태를 확인하는 중이에요…</span></div></div></div>`;
+  if (data.failed) return `<div id="ai-programs">${aiProgramsHeadHtml()}<div class="panel"><div class="row"><span class="st">설치 상태를 읽지 못했어요. ${inSettingsWindow() ? "창 위쪽 [다시 점검] 버튼(↻)을" : "[다시 점검]을"} 눌러 주세요.</span></div></div></div>`;
+  const autoRunning = data.auto === "running";
+  const notes = [];
+  const rows = AI_CLI.map((entry) => {
+    const row = data.programs[entry.id] || {};
+    const job = row.job || {}, update = row.update || {};
+    const running = AI_CLI_RUNNING.includes(job.phase);
+    const installed = row.form === "program";
+    const updating = update.phase === "updating";
+    // This run's failed job, else the saved failure of an earlier automatic install (cli-install.json).
+    const failed = !installed && !running && (job.phase === "failed" ? { reason: job.reason, message: job.message }
+      : job.phase === "idle" || !job.phase ? row.last : null);
+    const state = running ? badge("n", aiProgramJobText(job, data.attempts))
+      : updating ? badge("n", "업데이트하는 중…")
+      : installed ? `<span class="st ok">설치됨</span>`
+      : failed ? badge("y", "설치하지 못했어요")
+      // Not there yet and the automatic install is still on its way to this one.
+      : autoRunning ? badge("n", "설치 기다리는 중…")
+      : badge("y", "설치 필요");
+    if (failed && failed.message) notes.push([`${row.name || entry.short}: ${failed.message} ${aiProgramRetryText(failed.reason, failed.retry)}`.trim(), true]);
+    else if (!installed && !running && !autoRunning && !failed) notes.push([`${row.name || entry.short}: 아직 설치하지 않았어요. Teacher Manager를 다시 켜면 자동으로 설치해요.`, true]);
+    return `<div class="row" data-ai-program="${entry.id}"><span class="nameblock"><b>${esc(row.name || entry.short)}</b><small>${esc(AI_PROGRAM_PLANS[entry.id] || "")}으로 쓰는 프로그램</small></span>
+      <span class="row-actions">${state}</span></div>`;
+  }).join("");
+  return `<div id="ai-programs">${aiProgramsHeadHtml()}<div class="panel">${rows}</div>${notes.map(([text, warn]) => aiLineHtml(text, "", warn)).join("")}</div>`;
 }
 // Home counts every failing settings check; the settings window shows the same rows with an
 // action that exists here (R5-3). The Google rows are already drawn above.
@@ -3602,7 +4493,7 @@ bindActions({
 });
 function paintGoogleObservation() {
   // A background identity check must not replace an open form's unsaved input.
-  const background = (S.mode === "edit" && S.edit !== "settings") || S.mode === "about" || S.mode === "attendance"
+  const background = (S.mode === "edit" && S.edit !== "settings") || S.mode === "about" || S.mode === "attendance" || S.mode === "message"
     ? document.querySelector("#app > .body") : null;
   if (background && !accountProfileNeedsReload) {
     background.outerHTML = homeHtml(true);
@@ -3749,10 +4640,10 @@ function accountAvatar(user) {
 }
 function lockedGoogleServicesHtml() {
   const rows = [
-    ["일정", "일정 (Google Calendar)", "업무 일정 등록"],
-    ["할 일", "할 일 (Google Tasks)", "업무·전달사항 등록"],
-    ["출결", "메신저 개인톡 내용·메신저 단체톡 내용·결석 신고서", "출결 자료 준비"],
-    ["단톡", "학급 단톡방 (Google Chat)", "학급 공간 연결과 메시지 발송"],
+    ["일정", "일정 (Google Calendar)", "행정 업무 일정·학사일정 등록"],
+    ["할 일", "할 일 (Google Tasks)", "행정 업무·조종례 담임 안내 할 일 체크리스트 등록"],
+    ["출결", "출결 신고서 (Google Drive ‘출결 증빙’ 폴더)", "출결 신고서 만들기"],
+    ["단톡", "학급 단체톡 (Google Chat)", "학급 단체톡 연결과 학생·학부모 안내 발송"],
   ];
   return `<div class="locked-services" aria-label="잠긴 Google 기능">${rows.map(([mark, name, note]) =>
     `<div class="service-row"><span class="service-mark">${mark}</span><span class="service-copy"><b>${name}</b><span>${note}</span></span><span class="lock-label">계정 확인 필요</span></div>`
@@ -3845,8 +4736,8 @@ function stepGoogleLogin() {
     : isGoeduGoogleStatus(g) && !isGoogleReady(g)
       ? "현재 Google 계정에서 필요한 권한을 다시 승인해 주세요."
     : isGoogleReady(g)
-      ? "확인된 Google 계정으로 일정·할 일·출결 자료·결석 신고서·학급 단톡방을 사용할 수 있어요."
-      : "일정·할 일·출결 자료·결석 신고서·학급 단톡방을 사용할 Google 계정으로 로그인해 주세요.";
+      ? "확인된 Google 계정으로 일정·할 일·출결 자료·출결 신고서·학급 단체톡을 사용할 수 있어요."
+      : "일정·할 일·출결 자료·출결 신고서·학급 단체톡을 사용할 Google 계정으로 로그인해 주세요.";
   return `<h1>${title}</h1><p class="sub">${lead}</p>${googleAccountSectionHtml(true)}`;
 }
 async function validateGoogleLogin() {
@@ -3862,6 +4753,11 @@ async function validateGoogleLogin() {
   if (!isGoogleReady(S.google)) return googleAuthorizationMessage(S.google);
   return "";
 }
+// Where the paid AI subscription is chosen: setup step 8's tab in the wizard, the 연결 window at Home.
+function aiPickWhereText() {
+  return S.mode === "wizard" ? "유료 AI 구독은 8단계 Google Workspace · AI 연결의 AI 연결 탭에서 골라요."
+    : "유료 AI 구독은 [연결 → AI 연결]에서 골라요.";
+}
 function settingsSectionHtml(d, includeGoogle = true) {
   // 이 화면에서 확인: 제품에 포함된 Python · 문서 읽기 · Microsoft Edge WebView2
   ensureComputerStatus();
@@ -3869,22 +4765,22 @@ function settingsSectionHtml(d, includeGoogle = true) {
   if (d.error_reports_enabled === undefined) d.error_reports_enabled = true;
   ensureHotkeyState(d);
   return `<div id="settings-readiness">${computerSectionHtml(includeGoogle)}</div>
-    <div class="section-h">동작 설정</div>
+    <div class="section-h">${SETTINGS_ROW_NAMES.section}</div>
     ${formTable(
       hotkeyRow(d) +
-      rawRow("Windows 시작 시 자동 실행 (권장)",
+      rawRow(SETTINGS_ROW_NAMES.autostart,
         `<div class="field"><label class="check" style="margin:0"><input type="checkbox" name="autostart" ${d.autostart ? "checked" : ""}> 켜기</label></div>`) +
       rawRow("오류 자동 보고",
         `<div class="field"><label class="check" style="margin:0"><input type="checkbox" name="error_reports_enabled" ${d.error_reports_enabled ? "checked" : ""}> 켜기</label><span class="hint">문제 화면이 뜨면 어느 작업에서 무엇이 잘못됐는지를 개발자에게 자동으로 보내요.</span></div>`) +
       attachmentFolderRow(d)
     )}
-    <p class="hint">오래된 Word·Excel·PowerPoint 파일은 Microsoft Office가 설치되어 있어야 안정적으로 읽을 수 있어요.</p>
-    <p class="hint">메시지 본문과 읽어낸 첨부 내용은 분석을 위해 Gemini로 전송돼요. 사진과 스캔 PDF는 파일 화면도 함께 전송돼요.</p>`;
+    <p class="hint">오래된 Excel·PowerPoint 파일(.xls·.ppt)은 Microsoft Office나 한컴오피스(한셀·한쇼)가 있으면 읽어요. 오래된 Word 파일(.doc)은 Microsoft Office가 없어도 프로그램이 직접 읽어요. 읽지 못한 파일은 빼고 처리한 뒤 알려 드려요.</p>
+    <p class="hint">메시지 본문과 읽어낸 첨부 내용은 분석을 위해 ${esc(aiCompany(aiProvider(d)).sendTo)} 전송돼요. ${aiIsCli(aiProvider(d)) ? "" : "사진과 스캔 PDF는 파일 화면도 함께 전송돼요. "}${aiPickWhereText()}</p>`;
 }
 function stepSettings() {
   return `
     <h1>이 컴퓨터에서의 동작을 정할게요</h1>
-    <p class="sub">Brity 대화방에 메시지를 띄우고 단축키를 누르면 화면에서 직접 읽어 바로 구글에 등록해요.</p>
+    <p class="sub">경기도교육청 Brity messenger에서 쪽지를 띄우고 단축키를 누르면 화면에서 직접 읽어 바로 Google에 등록해요.</p>
     ${settingsSectionHtml(S.draft.bridge, false)}`;
 }
 function syncMessengerDraft() {
@@ -3986,43 +4882,243 @@ bindActions({
     }, 15000);
     render();
   },
-  "check-key": async () => {
+  // [키 확인] (and, for OpenAI/Anthropic, [모델 목록 새로 받기]): Gemini reads Flash-Lite's metadata
+  // only (AI-KEY-04); the others make one model-list call. Nothing is generated.
+  "check-key": async (el) => {
+    const provider = AI_COMPANIES.some(c => c.id === el?.dataset?.provider) ? el.dataset.provider : "gemini";
+    if (S.aiChecking?.[provider]) return;
     syncGeminiDraft();
-    const r = await call(
-      "verify_gemini_key", S.draft.bridge.gemini_api_key, S.draft.bridge.gemini_model
-    );
-    const kind = r.status === "ok" ? "g" : ["missing", "invalid"].includes(r.status) ? "r" : "y";
-    // Show which HTTP answer Google gave so a busy service is not mistaken for a bad key.
-    const http = r.status !== "ok" && /^http \d{3}( [A-Z_]+)?$/.test(r.detail || "") ? ` (Google 응답: HTTP ${r.detail.slice(5)})` : "";
-    S.keyStatus = { kind, text: (KEY_MESSAGES[r.status] || r.status) + http };
+    const key = String(S.draft.bridge[`${provider}_api_key`] || "").trim();
+    S.aiChecking = { ...(S.aiChecking || {}), [provider]: true };
+    let r;
+    try {
+      // Inside try: a failed first paint must still clear the busy flag (OBS-10, LOCK-10).
+      paintAiSection(false);
+      r = provider === "gemini"
+        ? await call("verify_gemini_key", key)
+        : await call("ai_check_key", provider, key);
+    } catch (error) {
+      S.aiChecking = { ...S.aiChecking, [provider]: false };
+      try { paintAiSection(false); } catch (paintError) { console.error(paintError); }
+      throw error;
+    }
+    S.aiChecking = { ...S.aiChecking, [provider]: false };
+    // The answer is about the key that was in the box when [키 확인] was pressed. A key typed or
+    // pasted since then has not been checked: it stays 확인 전, never green.
+    syncGeminiDraft();
+    const sameKey = String(S.draft.bridge[`${provider}_api_key`] || "").trim() === key;
+    // Orange = the teacher must act or look; green only for a confirmed key (state colors).
+    const kind = r.status === "ok" ? "g" : "y";
+    // Show which HTTP answer the company gave so a busy service is not mistaken for a bad key.
+    const http = r.status !== "ok" && /^http \d{3}( [A-Za-z_]+)?$/.test(r.detail || "")
+      ? ` (${aiCompany(provider).sendTo.replace(/(으로|로)$/, "")} 응답: HTTP ${r.detail.slice(5)})` : "";
+    const result = sameKey ? { kind, text: aiKeyMessage(provider, r.status) + http, status: r.status, key } : null;
+    if (provider === "gemini") S.keyStatus = result;
+    else S.aiKeyStatus = { ...(S.aiKeyStatus || {}), [provider]: result };
+    S.aiKeyTouched = { ...(S.aiKeyTouched || {}), [provider]: !sameKey };
+    if (r.ai && typeof r.ai === "object") S.aiInfo = r.ai;
     render();
   },
+  "ai-models-refresh": (el) => actions["check-key"](el),
+  // AI-CLI-02 [설치하기] / [로그인하러 가기]: one press starts one run; nothing is repeated here.
+  "ai-cli-login": (el) => aiCliStart(el, "login"),
+  // AI-CLI-ACCT-01 (owner 2026-12-03): asked first; only [다른 계정으로 로그인] in the box starts the sign-out.
+  "ai-cli-switch": (el) => {
+    const provider = aiIsCli(el?.dataset?.provider) ? el.dataset.provider : "";
+    if (!provider || provider === "agy_cli" || aiCliRunning(provider) || S.aiCliChecking?.[provider]) return;
+    aiCliSwitchAsk(provider);
+  },
+  "ai-cli-cancel": async (el) => {
+    const provider = aiIsCli(el?.dataset?.provider) ? el.dataset.provider : "";
+    const kind = aiCliJob(provider)?.kind;
+    if (!provider || !kind || !aiCliRunning(provider) || aiCliJob(provider).phase === "cancelling") return;
+    // The answer is the job's real state; the poll already running draws how it ended.
+    const r = await call(kind === "login" ? "ai_cli_login_cancel" : "ai_cli_install_cancel", provider);
+    if (AI_CLI_RUNNING.includes(aiCliAdopt(provider, kind, r))) paintAiSection(true);
+    else { syncGeminiDraft(); render(); }
+  },
+});
+/* AI-CLI-ACCT-01: the confirm box sits on document.body, outside #app, so a repaint of the screen under it
+   (a status answer, a tab badge) cannot remove it or its buttons while the teacher reads it. */
+function aiCliSwitchAsk(provider) {
+  document.querySelector(".ai-switch-overlay")?.remove();
+  const holder = document.createElement("div");
+  holder.innerHTML = `<div class="mg-overlay ai-switch-overlay"><section class="mg-dialog" role="dialog" aria-modal="true" aria-label="다른 계정으로 로그인">
+    <p class="mg-say">지금 로그인한 계정에서 로그아웃하고 다른 계정으로 로그인해요.</p>
+    <div class="mg-btns"><button type="button" class="btn-quiet" data-switch-answer="no">취소</button><button type="button" class="btn" data-switch-answer="yes">다른 계정으로 로그인</button></div></section></div>`;
+  const overlay = holder.firstElementChild;
+  overlay.addEventListener("click", (event) => {
+    const answer = event.target?.closest?.("[data-switch-answer]")?.dataset?.switchAnswer;
+    if (!answer) return;
+    event.stopPropagation();
+    overlay.remove();
+    if (answer === "yes") aiCliStart({ dataset: { provider } }, "switch").catch(reportBackgroundFailure);
+  });
+  document.body.appendChild(overlay);
+  requestAnimationFrame(() => overlay.querySelector("[data-switch-answer='no']")?.focus());
+}
+async function aiCliStart(el, kind) {
+  const provider = aiIsCli(el?.dataset?.provider) ? el.dataset.provider : "";
+  if (!provider || aiCliRunning(provider) || S.aiCliChecking?.[provider]) return;
+  // AI-CLI-ACCT-01: the account switch is the sign-in's job (its state, poll and [취소]); it starts with the sign-out.
+  const method = kind === "switch" ? "ai_cli_switch_account" : kind === "login" ? "ai_cli_login" : "ai_cli_install";
+  if (kind === "switch") kind = "login";
+  syncGeminiDraft();
+  S.aiCliJob = { ...(S.aiCliJob || {}), [provider]: { kind, phase: method === "ai_cli_switch_account" ? "logout" : kind === "login" ? "waiting" : "download", received: 0, total: 0, message: "" } };
+  let r;
+  aiCliAsking[provider] = true;
+  try {
+    // Inside try: a failed first paint must still clear the running mark (OBS-10, LOCK-10).
+    paintAiSection(false);
+    r = await call(method, provider);
+  } catch (error) {
+    S.aiCliJob = { ...S.aiCliJob, [provider]: null };
+    try { paintAiSection(false); } catch (paintError) { console.error(paintError); }
+    throw error;
+  } finally { aiCliAsking[provider] = false; }
+  if (r && r.started === false) {
+    // Another install or sign-in is running: say so, and keep following that one if it is this program's.
+    S.aiCliJob = { ...S.aiCliJob, [provider]: { kind, phase: "failed", received: 0, total: 0, message: typeof r.message === "string" ? r.message : "" } };
+    syncGeminiDraft(); render();
+    return;
+  }
+  if (AI_CLI_RUNNING.includes(aiCliAdopt(provider, kind, r))) paintAiSection(true);
+  else { syncGeminiDraft(); render(); }
+}
+// The daily update box is one saved value of its own: saved when it is changed, read back.
+document.addEventListener("change", (event) => {
+  const box = event.target;
+  if (!box?.matches?.("[data-ai-cli-auto]") || S.aiCliAutoSaving) return;
+  const wanted = Boolean(box.checked);
+  S.aiCliAutoSaving = true;
+  const request = beginIssueRequest(false);
+  Promise.resolve().then(() => call("ai_cli_set_auto_update", wanted))
+    .then((r) => { if (S.aiInfo && typeof r?.enabled === "boolean") S.aiInfo = { ...S.aiInfo, cli_auto_update: r.enabled }; })
+    .catch((error) => handleCaughtError(error, request))
+    .finally(() => {
+      S.aiCliAutoSaving = false;
+      try { paintAiSection(true); } catch (paintError) { console.error(paintError); }
+    });
 });
 
 /* ---------- 8단계: 모두 저장 ---------- */
 function summaryRow(label, value) {
   return `<div class="row"><span class="name">${esc(label)}</span><span class="st">${esc(value || "—")}</span></div>`;
 }
+// X3 (owner 2026-12-02, 시안 가): the summary is grouped like the cards that set each value, under their own
+// names (IDENTITY_ROW_NAMES, HOTKEY_OUT_*, LINK_GROUP_TITLES and the link rows, AI_PICK_ROW_NAMES, SETTINGS_ROW_NAMES),
+// and every value is read from the draft that [모두 저장] saves.
+function finishHotkeyOutText(keys) {
+  const live = keys.filter(hotkeyOutApplies);
+  const on = live.filter(hotkeyOut).map(key => HOTKEY_OUT_LABELS[key]);
+  const off = live.filter(key => !hotkeyOut(key)).map(key => HOTKEY_OUT_LABELS[key]);
+  return on.length ? on.join(" · ") + (off.length ? ` (끔: ${off.join(" · ")})` : "") : "끔";
+}
+function finishAiRows(d) {
+  const provider = aiProvider(d), company = aiCompany(provider);
+  const pick = AI_PICK_CARDS.find(card => card.id === provider)?.label || company.name;
+  let rows = summaryRow(AI_PICK_ROW_NAMES.choice, pick);
+  if (aiIsCli(provider)) {
+    // The model and effort as the 연결 window shows them (aiCliModelOptions, aiCliEffortRow).
+    const info = S.aiInfo?.cli?.[provider] || {};
+    const models = Array.isArray(info.models) ? info.models : [];
+    const fallback = typeof info.default_model === "string" ? info.default_model : "";
+    const cliDefault = typeof info.cli_default === "string" ? info.cli_default : "cli-default";
+    const chosen = aiModel(d, provider);
+    const known = chosen === cliDefault || models.some(row => row.id === chosen);
+    const selected = models.length ? (known ? chosen : fallback) : chosen;
+    const row = models.find(item => item.id === selected);
+    const model = !models.length && !S.aiInfo ? "불러오는 중…" : row ? (row.label || row.id) + (row.id === fallback ? " — 기본" : "")
+      : selected === cliDefault || !selected ? (info.cli_default_label || "프로그램 기본값") : selected;
+    rows += summaryRow(AI_PICK_ROW_NAMES.model, model);
+    const levels = Array.isArray(info.efforts) ? info.efforts : [];
+    if (levels.length) {
+      const saved = aiChoice(d, `${provider}_effort`, "") || "";
+      const level = levels.includes(saved) ? saved : levels.includes(info.default_effort) ? info.default_effort : "";
+      rows += summaryRow(AI_PICK_ROW_NAMES.effort, level ? (AI_EFFORT_NAMES[level] || level) : "기본 (프로그램이 정한 값)");
+    }
+    return rows;
+  }
+  // The API-key routes (Gemini): 추론 강도 and the key row, as geminiSectionHtml draws them.
+  const effort = aiEffort(d, provider);
+  const shown = effort === "" && provider === "gemini" && aiModelEfforts(provider, aiModel(d, provider))?.includes("minimal") ? "minimal" : effort;
+  rows += summaryRow(AI_PICK_ROW_NAMES.effort, AI_EFFORT_NAMES[shown] || shown);
+  const keyed = String(d?.[`${provider}_api_key`] || "").trim();
+  return rows + summaryRow(company.keyLabel || "API 키", keyed ? "입력함" : "입력 안 함 — 나중에 [연결 → AI 연결]에서 넣어요");
+}
 stepBodies[9] = function stepFinish() {
-  const p = S.draft.profile;
+  const p = S.draft.profile, d = S.draft.bridge || {};
+  // A wizard opened again at step 9 has not read the AI programs yet (step 8 reads them): read once, then redraw.
+  if (!S.aiInfo && !aiInfoRequest) {
+    ensureAiInfo();
+    aiInfoRequest?.then(() => { if (S.mode === "wizard" && S.step === 9) render(); });
+  }
+  const unused = hotkeyOutUnusedFields();
+  const link = ([idField, nameField, title]) => summaryRow(title, unused.has(idField) ? "꺼 둠" : (p[nameField] || "—"));
+  const section = (title, rows) => `<div class="section-h">${esc(title)}</div><div class="panel">${rows}</div>`;
+  const identityTitle = CARDS.find(card => card.key === "identity")?.title || "";
   return `
     <h1>설정을 저장할게요</h1>
-    <p class="sub">내 정보·시간표·메신저 설정을 저장하고 도우미를 시작한 뒤 홈으로 가요</p>
-    <div class="panel">
-      ${summaryRow("이름 · 학교", `${p["선생님이름"] || ""} · ${p["학교명"] || ""}`)}
-      ${summaryRow("담임", p["담임여부"] === "예" ? `${p["담임학년"]}학년 ${p["담임반"]}반` : "아니오")}
-      ${summaryRow("업무 캘린더", p["업무캘린더이름"])}
-      ${summaryRow("학사일정 캘린더", p["학사일정캘린더이름"])}
-      ${summaryRow("업무 할일 목록", p["업무Tasks목록이름"])}
-      ${summaryRow("조종례 안내 목록", p["담임여부"] === "예" ? p["담임안내Tasks목록이름"] : "비담임 — 없음")}
-      ${summaryRow("Gemini 연결 API 키", S.draft.bridge.gemini_api_key ? "입력됨" : "나중에 (홈에서 안내)")}
-      ${summaryRow("단축키", S.draft.bridge.hotkey || DEFAULT_HOTKEY)}
-    </div>
+    <p class="sub">아래 내용으로 저장하고 도우미를 시작한 뒤 홈으로 가요</p>
+    ${section(identityTitle, summaryRow(IDENTITY_ROW_NAMES.name, p["선생님이름"]) + summaryRow(IDENTITY_ROW_NAMES.school, p["학교명"])
+      + summaryRow(IDENTITY_ROW_NAMES.homeroom, p["담임여부"] === "예" ? `${p["담임학년"]}학년 ${p["담임반"]}반` : "담임 아님"))}
+    ${section(AI_SECTION_TITLE, finishAiRows(d))}
+    ${section(HOTKEY_OUT_TITLE, summaryRow(HOTKEY_OUT_LABELS.cal, finishHotkeyOutText([...HOTKEY_OUT_GROUPS.cal, "out_drive_files"]))
+      + summaryRow(HOTKEY_OUT_LABELS.task, finishHotkeyOutText(HOTKEY_OUT_GROUPS.task))
+      + summaryRow(HOTKEY_OUT_LABELS.chat, finishHotkeyOutText(HOTKEY_OUT_GROUPS.chat))
+      + summaryRow(HOTKEY_OUT_LABELS.auto_outline, hotkeyOut("auto_outline") ? "켬" : "끔"))}
+    ${section(LINK_GROUP_TITLES.cal, CAL_LINK_FIELDS.map(link).join(""))}
+    ${section(LINK_GROUP_TITLES.task, taskLinkFields().map(link).join(""))}
+    ${section(SETTINGS_ROW_NAMES.section, summaryRow(SETTINGS_ROW_NAMES.hotkey, prettyHotkey(d.hotkey || DEFAULT_HOTKEY))
+      + summaryRow(SETTINGS_ROW_NAMES.autostart, d.autostart === false ? "끔" : "켬"))}
+    ${finishFailureHtml()}
     <div class="foot">
       <button class="btn-prev" data-action="go-prev">${icon("chevron-left", "small")} 이전</button>
       <button class="btn" data-action="apply-all" data-busy-text="저장하는 중… (1~2분 걸릴 수 있어요)"${applyAllPending ? " disabled" : ""}>모두 저장</button>
     </div>`;
 };
+// Owner 2026-12-02: when the last step (finish_setup) fails, step 9 says what was saved, the cause
+// the bridge gave, and offers [다시 시도] right above the buttons. Only a cause the bridge named is
+// shown; without one the line says it was not confirmed (C11). The retry repeats only that last step.
+function finishFailureHtml() {
+  if (!S.finishFailure) return "";
+  return `<div class="banner warn finish-failure" role="alert"><span><b>설정은 저장했지만 처음 설정을 마무리하지 못했어요.</b> ${esc(S.finishFailure.cause)}</span>`
+    + `<button class="btn-tonal" data-action="finish-retry" data-busy-text="다시 시도하는 중…"${applyAllPending ? " disabled" : ""}>다시 시도</button></div>`;
+}
+function finishFailureCause(error) {
+  const issue = error instanceof AppIssueError ? error.issue : null;
+  const cause = String((issue && (issue.reason || issue.message)) || "").trim();
+  return cause || "원인은 아직 확인하지 못했어요.";
+}
+function enterHomeAfterSetup(failedCount) {
+  S.finishFailure = null;
+  S.connectTab = "ai";
+  S.mode = "home";
+  S.checks = [];
+  S.applyResults = null;
+  S.firstHomeNotice = failedCount === 0;
+  showToast(failedCount
+    ? "일부 항목을 준비하지 못했어요 — 홈에서 확인해 주세요"
+    : "설정을 모두 저장했어요");
+  render();
+}
+// Returns false when the step failed and step 9 now shows why.
+async function finishSetupStep(failedCount) {
+  const owner = screenKey();
+  try {
+    await call("finish_setup");
+  } catch (error) {
+    if (error instanceof StaleAccountResponse) throw error;
+    if (owner !== screenKey()) return false;
+    S.finishFailure = { cause: finishFailureCause(error), failedCount };
+    render();
+    document.querySelector(".finish-failure")?.scrollIntoView({ block: "nearest" });
+    return false;
+  }
+  if (owner !== screenKey()) return false;
+  enterHomeAfterSetup(failedCount);
+  return true;
+}
 // Step 9 has no footer, so every repaint re-created an enabled [모두 저장] while the
 // gate check ran; one run at a time, and a stale gate result stays off other screens (OBS-17).
 let applyAllPending = false;
@@ -4035,9 +5131,18 @@ bindActions({
       if (S.mode === "wizard" && S.step === WIZARD_STEPS.length) render();
     }
   },
+  "finish-retry": async () => {
+    if (applyAllPending || !S.finishFailure) return;
+    applyAllPending = true;
+    try { await finishSetupStep(S.finishFailure.failedCount); } finally {
+      applyAllPending = false;
+      if (S.mode === "wizard" && S.step === WIZARD_STEPS.length) render();
+    }
+  },
 });
 async function applyAllOnce() {
     const owner = screenKey();
+    S.finishFailure = null;
     try {
       adoptGoogleStatus(await call("google_status"));
     } catch (error) {
@@ -4059,7 +5164,10 @@ async function applyAllOnce() {
     }
     await ensureGridLoaded();
     const bridgeToSave = {...S.draft.bridge};
-    if (bridgeToSave.gemini_api_key === "") delete bridgeToSave.gemini_api_key;
+    // HOTKEY-OUT-01: the six boxes are saved as the screen shows them, also when the draft never held them.
+    for (const key of HOTKEY_OUT_FIELDS) bridgeToSave[key] = hotkeyOut(key);
+    // An empty key box in the wizard never erases a saved key.
+    for (const company of AI_COMPANIES) if (bridgeToSave[`${company.id}_api_key`] === "") delete bridgeToSave[`${company.id}_api_key`];
     const results = await call("apply_all", S.draft.profile, S.draft.grid, bridgeToSave);
     const failed = results.filter((r) => r.status === "failed");
     if (isHomeroomTeacher()) {
@@ -4073,16 +5181,7 @@ async function applyAllOnce() {
       }
     }
     // 성공이든 실패든 곧장 홈으로 — 실패 항목은 홈 점검이 이유를 보여준다.
-    await call("finish_setup");
-    S.connectTab = "messenger";
-    S.mode = "home";
-    S.checks = [];
-    S.applyResults = null;
-    S.firstHomeNotice = failed.length === 0;
-    showToast(failed.length
-      ? "일부 항목을 준비하지 못했어요 — 홈에서 확인해 주세요"
-      : "설정을 모두 저장했어요");
-    render();
+    await finishSetupStep(failed.length);
 }
 bindActions({
   "dismiss-first-notice": () => { S.firstHomeNotice = false; render(); },
@@ -4179,11 +5278,17 @@ function connectIssues() {
       }
     }
   }
-  if (!(S.draft.bridge.gemini_api_key || "").trim()) {
+  const aiKeyField = `${aiProvider(S.draft.bridge)}_api_key`;
+  // AI-CLI-01: a program on this PC has no key to ask for.
+  if (!aiIsCli(aiProvider(S.draft.bridge)) && !(S.draft.bridge[aiKeyField] || "").trim()) {
     // key는 선택(승인 결정 2026-07-14 §4⑦) — 홈 문제 집계에는 잡히지만 진행은 막지 않는다.
-    rows.push({ ...issue("connect.gemini-key", "gemini_api_key", FIELD_MESSAGES["gemini_api_key"], "messenger"), optional: true });
+    // AI-PROVIDER-01: the key that counts is the chosen company's.
+    rows.push({ ...issue("connect.gemini-key", aiKeyField, FIELD_MESSAGES[aiKeyField], "ai"), optional: true });
   }
-  return rows;
+  // HOTKEY-OUT-01: a Calendar or Tasks list whose output is turned off is not asked for anywhere
+  // (this list feeds validateConnect, the home summary and the tab count).
+  const unused = hotkeyOutUnusedFields();
+  return unused.size ? rows.filter((row) => !unused.has(row.target)) : rows;
 }
 
 /* ---------- 점검 결과 요약 ---------- */
@@ -4244,8 +5349,19 @@ function effectiveChecks() {
     const state = classRoomReadiness(), pending = state === "loading";
     const unread = ["unverified", "read-failed", "account-required"].includes(state);
     const detail = classRoomReadinessMessage(state);
-    rows.push({key:"connect.class-space", label:"학급 단톡방", card:"connect", tab:"attendance", target:"class-space",
+    rows.push({key:"connect.class-space", label:"학급 단체톡", card:"connect", tab:"attendance", target:"class-space",
       ok:pending || unread ? null : state === "ready", pending, unread, detail, fix:pending || unread || state === "ready" ? "" : detail});
+    // WORK-CONNECT-01 (owner 2026-11-27): what the 조치할 일 tab listed is shown in 연결 → 출결 and counted here.
+    // Only from a whole, current read of the year; otherwise no row (never green or amber from an old read, C6·C8).
+    const work = attendanceConnectWork();
+    if (work) {
+      const parts = [];
+      if (work.undecided) parts.push(`전달됐는지 모르는 메시지 ${work.undecided}건`);
+      if (work.noEmail) parts.push(`Google 이메일 없는 학생 ${work.noEmail}명`);
+      const text = parts.join(" · ");
+      rows.push({key:"connect.attendance-work", label:"출결 확인할 일", card:"connect", tab:"attendance", target:"attendance-work",
+        ok:!work.count, detail:work.count ? text : "없음", fix:work.count ? `${text} — [연결] → 출결에서 확인해 주세요.` : ""});
+    }
   }
   if (connectionRefreshActive()) rows.push({key:"connect.refresh", label:"연결", card:"connect",
     tab:"", target:"", ok:null, pending:true, detail:"연결 확인 중…", fix:""});
@@ -4281,7 +5397,7 @@ function checksForTab(tab) {
   return effectiveChecks().filter((row) => row.tab === tab);
 }
 function unreadText(cards) {
-  const names = (cards || []).map((key) => (CARDS.find((card) => card.key === key) || {}).title || (key === "attendance" ? "출결·메신저" : "")).filter(Boolean);
+  const names = (cards || []).map((key) => (CARDS.find((card) => card.key === key) || {}).title || (key === "attendance" ? "출결" : "")).filter(Boolean);
   return names.length && names.length <= 2 ? names.join(" · ") + " 상태를 확인하지 못했어요" : "일부 상태를 확인하지 못했어요";
 }
 function checkSummary(rows) {
@@ -4365,15 +5481,10 @@ document.addEventListener("input", (event) => {
   }
 });
 
-/* ---------- 처리 관측: 방금 작업 카드 + 처리한 메시지 목록 ---------- */
+/* ---------- 처리 관측: 방금 작업 카드 ---------- */
 const LIVE_STEPS = [["capture", "읽는 중"], ["analyze", "분석 중"], ["register", "등록 중"], ["done", "완료"]];
-const LIVE_INDEX = { capture: 0, analyze: 1, register: 2, done: 3 };
-function fmtShort(when) {
-  const m = String(when || "").match(/^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2}))?/);
-  if (!m) return String(when || "");
-  const md = `${Number(m[2])}/${Number(m[3])}`;
-  return m[4] ? `${md} ${m[4]}:${m[5]}` : md;
-}
+// "upload"(첨부파일을 Google Drive에 올리는 중)는 등록 단계 안의 일이라 같은 칸에 둔다 (DRIVE-ATT-01).
+const LIVE_INDEX = { capture: 0, analyze: 1, upload: 2, register: 2, done: 3 };
 function liveCardHtml() {
   const p = S.progress;
   if (!p || !p.active) return "";
@@ -4398,116 +5509,90 @@ function liveCardHtml() {
   const title = doneAll ? "방금 작업 — 완료" : failing ? "방금 작업 — 실패" : "방금 작업 — 처리 중";
   const msg = (doneAll || failing) && p.message
     ? `<div class="live-msg ${doneAll ? "ok" : "bad"}">${esc(p.message)}</div>` : "";
-  return `<div class="live-card ${result}"><div class="live-title">${esc(title)}</div><div class="steps">${parts.join("")}</div>${msg}</div>`;
+  // AI-SHOWN-01 (owner 2026-12-02): while analysing, the AI and model this note is sent to, in grey over the steps.
+  // The line is always there (empty outside analysing) so the card keeps one height through the run.
+  const ai = `<div class="live-ai">${p.step === "analyze" && p.message ? esc(p.message) : "&nbsp;"}</div>`;
+  return `<div class="live-card ${result}"><div class="live-title">${esc(title)}</div>${ai}<div class="steps">${parts.join("")}</div>${msg}</div>`;
 }
 
-const ITEM_RES = { created: ["등록", "ok"], duplicate: ["중복", "dup"], failed: ["실패", "bad"], preview: ["미리보기", "dup"] };
-const RESULT_GROUPS = [
-  { kind: "calendar", title: "캘린더" },
-  { kind: "task", title: "Tasks" },
-  { kind: "notice", title: "학생 안내 · Google Sheet" },
-];
-function resultLabel(it) {
-  if (it.kind === "notice" && it.result === "created") return ["보낼 예정", "ok"];
-  return ITEM_RES[it.result] || ["", "dup"];
-}
-function groupedItemsHtml(cap) {
-  return RESULT_GROUPS.map((group) => {
-    const items = (cap.items || []).filter((item) => item.kind === group.kind);
-    if (!items.length) return "";
-    const rows = items.map((it) => {
-      const [label, cls] = resultLabel(it);
-      const when = it.kind === "calendar" ? fmtShort(it.when) : "";
-      const detail = it.detail ? `<div class="item-detail">${esc(it.detail)}</div>` : "";
-      return `<div class="item"><span class="t">${esc(when)}</span>` +
-        `<span class="title">${esc(it.target)} — ${esc(it.title)}</span>` +
-        `<span class="res ${cls}">${esc(label)}</span></div>${detail}`;
-    }).join("");
-    const guide = group.kind === "notice"
-      ? `<div class="sheet-guide">쪽지 대장에 발송 대기로 넣었어요. 아직 학생에게 보내지는 않았습니다.</div>`
-      : "";
-    return `<section class="result-group"><div class="result-group-head">${esc(group.title)} ${items.length}건</div>${rows}${guide}</section>`;
-  }).join("");
-}
-function attachmentResultLead(cap) {
-  const count = Number(cap.attachment_count || 0);
-  const names = Array.isArray(cap.attachment_names) ? cap.attachment_names.filter(Boolean) : [];
-  const read = count ? `메시지 본문과 첨부파일 ${count}개를 함께 읽었어요.` : "";
-  const files = names.length ? ` ${names.map(esc).join(", ")}` : "";
-  const status = cap.attachment_link_status || "";
-  let linked = "";
-  if (status === "confirmed") linked = `일정에 연결 확인:${files}`;
-  else if (status === "failed") linked = `첨부파일을 일정에 연결했는지 확인하지 못했어요.${files}`;
-  else if (status === "no-calendar") linked = `첨부파일을 읽었지만 연결할 일정이 없었어요.${files}`;
-  else if (status === "not-registered") linked = `등록이 중단되어 첨부파일을 일정에 연결하지 않았어요.${files}`;
-  else if (names.length) linked = `첨부파일:${files}`;
-  if (!read && !linked) return "";
-  return `<div class="attachment-result-lead">${esc(read)}${read && linked ? "<br>" : ""}${linked}</div>`;
-}
-function captureMessageLead(cap) {
-  const sender = String(cap.message_sender || "").trim();
-  const sentAt = String(cap.message_sent_at || "").trim();
-  const preview = String(cap.message_preview || "").trim();
-  if (sender || sentAt || preview) {
-    const meta = [sender, sentAt ? fmtShort(sentAt) : ""].filter(Boolean).join(" · ");
-    return `<div class="capture-context"><b>메시지</b>${meta ? ` · ${esc(meta)}` : ""}` +
-      `${preview ? `<div>${esc(preview)}</div>` : ""}</div>`;
-  }
-  if (!cap.ok || cap.stage === "duplicate") {
-    return '<div class="capture-context"><b>메시지</b> · 이전 기록이라 어떤 메시지였는지 확인할 수 없어요.</div>';
-  }
-  return "";
-}
-function captureOriginalLead(cap) {
-  if (!cap.original_when) return "";
-  return `<div class="capture-context">처음 등록 · ${esc(fmtShort(cap.original_when))}</div>`;
-}
-const EMPTY_ITEM_LINES = {
-  done: "분석 결과 일정·할 일이 없어 아무것도 만들지 않았어요.",
-  duplicate: "이미 등록한 메시지라 새로 만들지 않았어요.",
-};
-function capKey(cap) { return `${cap.when}|${cap.source_hash || ""}`; }
-function outboxStateHtml(cap) {
-  const state = cap.outbox;
-  if (!state || state.skipped) return "";
-  const button = (key, choice, label) => `<button class="btn-tonal" data-action="outbox-decision" data-source-hash="${esc(cap.source_hash || "")}" data-action-key="${esc(key)}" data-choice="${choice}">${label}</button>`;
-  if (state.old) return `<div class="capture-retry-action">${button("", "send", "보내기")}${button("", "skip", "보내지 않기")}</div>`;
-  return (state.actions || []).map(item => {
-    const unknown = ["unknown", "needs-decision"].includes(item.status);
-    const waiting = ["deferred", "in-progress"].includes(item.status);
-    const rejected = ["rejected", "refused"].includes(item.status);
-    const activity = [item.device, item.at ? fmtShort(item.at) : ""].filter(Boolean).map(esc).join(" · ");
-    if (!unknown && !waiting && item.status !== "not-registered" && !rejected) return activity ? `<div class="capture-context">${activity}</div>` : "";
-    const text = unknown ? "Google에 이미 만들었을 수 있으니 같은 메시지를 다시 누르지 말고 기록에서 확인해 주세요." : item.status === "not-registered" ? "등록되지 않았어요" : "로그인하면 등록돼요";
-    const permission = rejected && item.code === "GOOGLE_PERMISSION_REQUIRED";
-    return `<div class="capture-retry-action"><span>${esc(item.title)} · ${permission ? "Google 권한을 다시 승인해 주세요." : rejected ? "등록되지 않았어요" : text}${activity ? ` · ${activity}` : ""}</span>${permission ? '<button class="btn-tonal" data-action="reauthorize-google">권한 다시 승인</button>' : ""}${unknown ? button(item.key, "confirmed", "Google에서 확인했어요") + button(item.key, "not-registered", "등록되지 않았어요") : item.status === "not-registered" || item.status === "rejected" ? button(item.key, "retry", "다시 등록") : ""}</div>`;
-  }).join("");
-}
-function capHtml(cap) {
-  const key = capKey(cap);
-  const open = S.capsOpen[key] ? " open" : "";
-  const dot = cap.ok
-    ? (cap.mode === "trial" ? '<span class="dot try">◐</span>' : '<span class="dot ok">✓</span>')
-    : '<span class="dot bad">✗</span>';
-  const fresh = S.freshWhen && cap.when === S.freshWhen ? '<span class="badge b">방금</span>' : "";
-  const trial = cap.mode === "trial" ? '<span class="badge y">시험</span>' : "";
-  const items = captureMessageLead(cap) + captureOriginalLead(cap) + attachmentResultLead(cap) + groupedItemsHtml(cap);
-  const emptyLine = !(cap.items || []).length && cap.ok
-    ? `<div class="item"><span class="none">${esc(EMPTY_ITEM_LINES[cap.stage] || "만든 항목이 없어요.")}</span></div>` : "";
-  const reason = cap.reason ? `<div class="cap-reason">${esc(cap.reason)}</div>` : "";
-  const retry = !cap.retryable && cap.retry ? `<div class="capture-retry">${esc(cap.retry)}</div>` : "";
-  const retryButton = cap.retryable
-    ? `<div class="capture-retry-action"><button class="btn-tonal" data-action="cap-retry" data-source-hash="${esc(cap.source_hash || "")}" data-when="${esc(cap.when || "")}" data-busy-text="다시 처리하는 중…">실패한 항목 다시 시도</button></div>`
-    : "";
-  return `<div class="cap${open}">
-    <button class="cap-row" data-action="cap-toggle" data-key="${esc(key)}">
-      ${dot}<span class="cap-when">${esc(fmtShort(cap.when))}</span><span class="cap-sum">${esc(cap.summary || "")}</span>${fresh}${trial}<span class="chev">▶</span>
-    </button>
-    <div class="cap-items">${items}${emptyLine}${retry}${retryButton}${outboxStateHtml(cap)}</div>${reason}</div>`;
-}
+/* ---------- 처리한 메시지 게시판 (owner 2026-11-20) ----------
+   홈에는 메시지 한 건이 한 줄인 목록만 둔다. 줄을 누르면 메시지 창이 열리고, 원문·요약·
+   등록 내역과 인쇄는 그 창 안에 있다. 글·날짜·상태는 파이썬(capture_view)이 만들어 주고
+   화면은 받은 대로 그린다. 메시지에서 온 글은 esc()를 거친 글자로만 넣는다. */
 const CAP_PAGE_SIZE = 10;
+// BOARD-COLS-01 (owner 2026-11-27 「처리한 메시지에서 우선순위 열은 빼버려」): no 우선순위 column; 메시지 takes its width.
+// X2 (owner 2026-12-02): 처리한 때 and 등록 leave the board; 발신자(이름과 보낸 때) and 수신자 come in. The rows
+// keep the first-processing order (newest on top); the counts stay in the window's 등록내역 tab.
+const CAP_COLUMNS = ["상태", "메시지", "발신자", "수신자", "첨부"];
+// TAB-NAME-01 (owner 2026-11-26): the tab names.
+// MSG-NAMES-01 (owner 2026-11-27): the names of the third tab, its two cards, the file column and the
+// summary print button, each written once here.
+const CAP_NAMES = {
+  // LIST-NAME-01 (owner 2026-11-27): the one name of the Home list and of its window. X1 (owner 2026-12-02):
+  // without the leading 처리한.
+  list: "경기도교육청 Brity messenger 쪽지",
+  listDetail: "메시지 원문 · 첨부파일 포함 내용 요약정리 · Google Calendar & Tasks 등록내역 · 인쇄하기",
+  summaryTab: "첨부파일 포함 내용 요약정리",
+  originalPrint: "원문 - 인쇄하기",
+  recordTab: "Google Calendar & Tasks 등록내역",
+  itemsCard: "Google Calendar & Tasks에 등록한 내역",
+  filesCard: "Google Calendar에 등록한 쪽지 첨부파일",
+  // FILES-TITLE-01 (owner 2026-12-02 「그렇게 해라」): the same card when no calendar item was registered.
+  filesCardPlain: "쪽지 첨부파일",
+  fileColumn: "로컬 컴퓨터에 저장된 파일",
+  summaryPrint: "첨부파일 포함 정리내용 - 인쇄하기",
+};
+const CAP_TABS = [["original", "메시지 원문"], ["summary", CAP_NAMES.summaryTab], ["record", CAP_NAMES.recordTab]];
+function captureChip(status) {
+  const tone = ["g", "y", "r", "n"].includes(status?.tone) ? status.tone : "n";
+  return badge(tone, status?.label || "");
+}
+/* NOTE-MERGE-01 (owner 2026-12-02 쪽지 통합): a tick box leads every row and [통합] sits at the right end of the
+   card's head row. The box is its own control (ticking never opens the note); the rest of the row is one button
+   that opens the note, as before. The picks are kept by source_hash, so they stay when the page changes.
+   [통합] is always drawn: off with fewer than two picks. It asks Python for the plan (the notes in sending
+   order, or why they cannot be merged), shows the confirm window, and only then asks for the merge; the helper
+   removes what the picked notes registered and registers the merged note (capture_merge). */
+const MERGE_SAY = "선생님이 서로 연관된다고 판단한 여러 쪽지의 내용을 통합할 때 사용하는 기능입니다. 이미 Google Calendar나 Tasks에 등록한 내용은 삭제되고 통합한 내용을 새롭게 등록합니다.";
+const MERGE_NEED = "쪽지를 두 개 이상 골라 주세요";
+function mergeNo(no) { return `<span class="mg-no">${esc(no)}</span>`; }
+function capRowHtml(row) {
+  const fresh = S.freshWhen && row.when === S.freshWhen ? '<span class="badge b">방금</span>' : "";
+  const hash = String(row.source_hash || "");
+  const on = Boolean(hash) && S.capPicks.has(hash);
+  const pick = row.pickable ? "" : ' disabled title="원문이 저장되지 않은 기록은 통합할 수 없어요"';
+  return `<div class="cap-line mg-line${on ? " picked" : ""}" data-action="cap-open" data-source-hash="${esc(hash)}" data-when="${esc(row.when || "")}">
+    <label class="cap-c mg-ck" data-action="cap-pick-area"><input type="checkbox" data-source-hash="${esc(hash)}"${on ? " checked" : ""}${pick} aria-label="통합할 쪽지로 고르기"></label>
+    <button type="button" class="cap-rowbtn">
+    <span class="cap-c">${captureChip(row.status)}</span>
+    <span class="cap-c cap-msg"><span class="cap-preview" title="${esc(row.preview || "")}">${esc(row.preview || "")}</span>${fresh}</span>
+    <span class="cap-c cap-cut" title="${esc(row.sender || "")}">${esc(row.sender || "—")}</span>
+    <span class="cap-c cap-cut" title="${esc(row.recipients || "")}">${esc(row.recipients || "—")}</span>
+    <span class="cap-c">${esc(row.attachments || "")}</span>
+    </button>
+  </div>`;
+}
+function mergeButtonHtml() {
+  const can = S.capPicks.size >= 2;
+  return `<span class="mg-acts"><button type="button" class="btn mg-merge" data-action="cap-merge" data-busy-text="확인 중" title="${can ? "" : MERGE_NEED}"${can ? "" : " disabled"}>통합</button></span>`;
+}
+function syncMergeButton() {
+  const can = S.capPicks.size >= 2;
+  document.querySelectorAll("#app .mg-merge").forEach((button) => { button.disabled = !can; button.title = can ? "" : MERGE_NEED; });
+}
+function mergeDialogHtml() {
+  const ask = S.mode === "home" ? S.mergeAsk : null;
+  if (!ask) return "";
+  const picks = Array.isArray(ask.plan.picks) ? ask.plan.picks : [];
+  const rows = picks.map((pick, index) => `<li class="mg-pick"><span class="mg-pick-n">${index + 1}</span><span class="mg-pick-t"><b>${esc(pick.title || "")}</b>
+      <small>${esc(pick.line || "")}</small></span></li>`).join("");
+  return `<div class="mg-overlay"><section class="mg-dialog" role="dialog" aria-modal="true" aria-labelledby="mg-title">
+    <h2 id="mg-title">쪽지 ${picks.length}개를 하나로 통합할까요?</h2><ol class="mg-picks">${rows}</ol>
+    <p class="mg-say">${esc(MERGE_SAY)}</p>
+    <div class="mg-btns"><button type="button" class="btn-quiet" data-action="merge-cancel">취소</button><button type="button" class="btn" data-action="merge-go" data-busy-text="통합 시작 중">통합</button></div></section></div>`;
+}
 function capturePageNumbers(current, total) {
-  if (total <= 1) return [];
+  if (total <= 1) return [1];
   const wanted = new Set([1, total]);
   let start = Math.max(1, current - 2);
   let end = Math.min(total, current + 2);
@@ -4517,55 +5602,74 @@ function capturePageNumbers(current, total) {
   return [...wanted].sort((a, b) => a - b);
 }
 function capPagesHtml() {
-  const total = S.capsTotalPages || 0;
-  if (total <= 1) return "";
-  const current = S.capsPage || 1;
+  // The pager keeps its place (owner 2026-11-17): with one page, or none yet, both ends are disabled.
+  const total = Math.max(1, S.capsTotalPages || 0);
+  const current = Math.min(Math.max(1, S.capsPage || 1), total);
   const pages = capturePageNumbers(current, total);
   const numbered = [];
   pages.forEach((page, index) => {
     if (index && page - pages[index - 1] > 1) numbered.push('<span class="cap-page-gap">…</span>');
     numbered.push(`<button class="cap-page-number${page === current ? " current" : ""}" data-action="cap-page" data-page="${page}"${page === current ? ' aria-current="page"' : ""}>${page}</button>`);
   });
-  return `<nav class="cap-pages" aria-label="처리한 메시지 페이지">
+  return `<nav class="cap-pages" aria-label="${esc(CAP_NAMES.list)} 페이지">
     <button class="cap-page-move" data-action="cap-page" data-page="${current - 1}"${current === 1 ? " disabled" : ""}>이전</button>
     ${numbered.join("")}
     <button class="cap-page-move" data-action="cap-page" data-page="${current + 1}"${current === total ? " disabled" : ""}>다음</button>
   </nav>`;
 }
 function capListHtml() {
+  let body;
   if (S.caps === null) {
-    return `<div class="panel"><div class="row fill-center"><span class="st">기록을 불러오는 중이에요…</span></div></div>`;
+    body = `<div class="row fill-center"><span class="st">기록을 불러오는 중이에요…</span></div>`;
+  } else if (!S.caps.length) {
+    // 못 읽은 것을 "없다"고 말하면 사실과 다른 단정 + 잘못된 행동 유도가 된다.
+    body = S.capsError
+      ? `<div class="row fill-center"><span class="st">기록을 불러오지 못했어요 — 잠시 뒤 홈을 다시 열어 보세요.</span></div>`
+      : `<div class="row fill-center"><span class="st">아직 처리한 메시지가 없어요 — Brity 메시지에서 단축키를 눌러 보세요.</span></div>`;
+  } else {
+    // A short last page keeps the board's height with hidden one-line rows, so the pager stays in place
+    // when the page changes (owner rule: buttons stay in place).
+    const fillers = S.capsTotalPages > 1 ? Math.max(0, CAP_PAGE_SIZE - S.caps.length) : 0;
+    body = `<div class="cap-line cap-headline mg-line" aria-hidden="true"><span class="cap-c"></span>${CAP_COLUMNS.map((name) => `<span class="cap-c">${name}</span>`).join("")}</div>`
+      + S.caps.map(capRowHtml).join("")
+      + `<div class="cap-line cap-filler mg-line" aria-hidden="true"><span class="cap-c"></span><span class="cap-c">${captureChip({ tone: "n", label: "-" })}</span></div>`.repeat(fillers);
   }
-  if (!S.caps.length) {
-    if (S.capsError) {
-      // 못 읽은 것을 "없다"고 말하면 사실과 다른 단정 + 잘못된 행동 유도가 된다.
-      return `<div class="panel"><div class="row fill-center"><span class="st">기록을 불러오지 못했어요 — 잠시 뒤 홈을 다시 열어 보세요.</span></div></div>`;
-    }
-    return `<div class="panel"><div class="row fill-center"><span class="st">아직 처리한 메시지가 없어요 — Brity 메시지에서 단축키를 눌러 보세요.</span></div></div>`;
-  }
-  return `<div class="panel">${S.caps.map(capHtml).join("")}</div>${capPagesHtml()}`;
+  // POS-KEEP-03: every page is as tall as the tallest page drawn so far (a row whose 등록 takes two
+  // lines makes its page taller), so the pager does not move when the page changes.
+  const keep = S.capsTotalPages > 1 && capBoardHeight ? ` style="min-height:${capBoardHeight}px"` : "";
+  // HOME-GROUP-01 (owner 2026-11-30): on Home the board sits in one white card under a head that looks
+  // like a tile's head (icon box, title, sub-line) and is not a button. The pager stays below the card.
+  return `<section class="home-notes" aria-labelledby="home-notes-title"><div class="home-notes-head">
+      <span class="icbox">${icon("mail")}</span>
+      <span class="tx"><span class="tt" id="home-notes-title">${esc(CAP_NAMES.list)}</span>
+      <span class="ds">${esc(CAP_NAMES.listDetail)}</span></span>${mergeButtonHtml()}</div>
+    <div class="panel cap-board"${keep}>${body}</div></section>${capPagesHtml()}`;
 }
+let capBoardHeight = 0;   // the tallest board drawn so far, in px with its fraction (516.34, not 516)
+function rememberBoardHeight() {
+  // Called after the board is drawn and after a window resize. The page's own height is read without the
+  // kept minimum; the kept height only grows, on any page, so going back to a shorter page 1 does not move
+  // the pager either. offsetHeight rounded the height and left the pager a fraction of a pixel off.
+  const board = document.querySelector("#app .cap-board");
+  if (!board) return;
+  if (S.capsTotalPages <= 1 || !Array.isArray(S.caps) || !S.caps.length) { capBoardHeight = 0; board.style.minHeight = ""; return; }
+  board.style.minHeight = "";
+  const own = board.getBoundingClientRect().height;
+  if (own > capBoardHeight) capBoardHeight = own;
+  if (capBoardHeight) board.style.minHeight = `${capBoardHeight}px`;
+}
+window.addEventListener("resize", () => { if (S.mode === "home" || S.mode === "message") rememberBoardHeight(); });
 function applyCapturePage(data) {
-  S.caps = Array.isArray(data.items) ? data.items : [];
-  S.capsPage = Number(data.page || 1);
-  S.capsTotalPages = Number(data.total_pages || 0);
+  S.caps = Array.isArray(data?.items) ? data.items : [];
+  S.capsPage = Number(data?.page || 1);
+  S.capsTotalPages = Number(data?.total_pages || 0);
   S.capsError = false;
 }
 async function loadCapturePage(page, options = {}) {
   if (S.capsLoading) return;
   S.capsLoading = true;
   try {
-    let data = await callWithLocalRecovery(() => call("capture_history_page", page, CAP_PAGE_SIZE));
-    // 오래된 화면 시험 도구와 함께 열렸을 때는 기존 최근 목록 응답도 받아들인다.
-    if (!data || !Array.isArray(data.items)) {
-      const rows = await callWithLocalRecovery(() => call("recent_captures"));
-      data = {
-        items: rows.slice(0, CAP_PAGE_SIZE), page: 1, page_size: CAP_PAGE_SIZE,
-        total: rows.length, total_pages: Math.ceil(rows.length / CAP_PAGE_SIZE),
-      };
-    }
-    applyCapturePage(data);
-    S.capsOpen = {};
+    applyCapturePage(await callWithLocalRecovery(() => call("capture_board_page", page, CAP_PAGE_SIZE)));
     if (options.markFresh) S.freshWhen = S.caps.length ? S.caps[0].when : "";
   } catch (error) {
     if (!options.quiet && S.caps === null) {
@@ -4576,18 +5680,1155 @@ async function loadCapturePage(page, options = {}) {
     }
   } finally {
     S.capsLoading = false;
-    if (S.mode === "home") render();
+    if (S.mode === "home") { render(); rememberBoardHeight(); }
+    else if (S.mode === "message") {
+      // The open message window stays as it is (its scroll and selection); only the list behind it changes.
+      const background = document.querySelector("#app > .body");
+      if (background) background.outerHTML = homeHtml(true);
+      rememberBoardHeight();
+    }
   }
 }
-bindActions({
-  "cap-toggle": (el) => {
-    const key = el.dataset.key;
-    S.capsOpen[key] = !S.capsOpen[key];
+
+/* 메시지 창 — 목록의 줄 하나를 눌렀을 때 뜨는 카드 창 (S.mode === "message"). 읽기만 하는 창이라
+   닫을 때 저장할 것이 없다. 늦게 온 응답은 capDetailRequest로 버린다. */
+let capDetailRequest = 0;
+let capDetailOpenedAt = 0;
+function openCaptureDetail(sourceHash, when) {
+  if (S.mode !== "home") return undefined;
+  S.capDetail = { sourceHash, when, tab: "original", phase: "loading", data: null };
+  capDetailOpenedAt = Date.now();
+  S.banner = null;
+  S.mode = "message";
+  render();
+  return loadCaptureDetail();
+}
+/* NOTE-LOCK-READ-01 (LOCK/PEND, C6/C8): one read of the opened note at a time. A read asked while one is going
+   (the window opening, a watch tick, a reload) does not start a second read that races it for the note's lock;
+   it is folded into one more read after the current one ends, so the screen still shows a read made after the ask.
+   A reply for a closed or replaced window is dropped (capDetailRequest). */
+let capDetailRun = null;
+function loadCaptureDetail() {
+  const detail = S.capDetail;
+  if (!detail) return Promise.resolve();
+  if (capDetailRun && capDetailRun.detail === detail) {
+    capDetailRun.again = true;
+    return capDetailRun.promise;
+  }
+  const run = { detail, again: false, promise: null };
+  capDetailRun = run;
+  run.promise = (async () => {
+    try {
+      do {
+        run.again = false;
+        await readCaptureDetailOnce(detail);
+      } while (run.again && S.capDetail === detail);
+    } finally {
+      if (capDetailRun === run) capDetailRun = null;
+    }
+  })();
+  return run.promise;
+}
+async function readCaptureDetailOnce(detail) {
+  if (S.capDetail !== detail) return;
+  const token = ++capDetailRequest;
+  const request = beginIssueRequest(true);
+  try {
+    const data = await call("capture_detail", detail.sourceHash, detail.when);
+    if (token !== capDetailRequest || S.capDetail !== detail) return;
+    if (data && data.found) {
+      detail.data = data;
+      detail.phase = "ready";
+      detail.when = data.when || detail.when;
+      // An outline started before this window was opened again is watched until it ends.
+      if (data.outline?.run?.state === "running" && !capOutlineTimer) watchOutline(detail);
+      // REREG-01: a [다시 등록하기] run asked before (or in another window) is watched the same way.
+      if (["queued", "running"].includes(data.reregister?.state) && !capReregTimer) watchReregister(detail);
+      if (["queued", "running"].includes(data.reanalyze?.state) && !capAgainTimer) watchReanalyze(detail);
+    } else {
+      detail.data = null;
+      detail.phase = "missing";
+    }
     render();
-  },
+  } catch (error) {
+    if (token !== capDetailRequest || S.capDetail !== detail) return;
+    // A failed re-read keeps what is on screen. A failed first read is said plainly, and the
+    // loading sentence always ends here, whoever owns the problem panel (OBS-01).
+    if (!detail.data) detail.phase = "failed";
+    render();
+    if (!(error instanceof StaleAccountResponse)) showProblemIssue(error, request);
+  }
+}
+function closeCaptureWindow() {
+  S.capDetail = null;
+  capDetailRequest += 1;
+  stopOutlineWatch();
+  stopReregisterWatch();
+  stopReanalyzeWatch();
+  clearProblemIssue();
+  S.mode = "home"; S.banner = null; render();
+  // The row behind may have changed while the window was open (a retry, a choice, the helper's own retry).
+  loadCapturePage(S.capsPage || 1, { quiet: true });
+}
+function capturePrintButtonsHtml() {
+  // CAP-PRINT-01 (owner 2026-11-26): the opened tab's own print button only, in the title bar; the third tab
+  // has none. ONE-AGAIN-BUTTON-01 (owner 2026-12-04): the 요약정리 card's one button is [다시 분석], on its heading.
+  const detail = S.capDetail && S.capDetail.phase === "ready" ? S.capDetail : null;
+  const d = detail ? detail.data : null;
+  const tab = detail?.tab || "original";
+  const button = (part, label, on) => `<button type="button" class="win-act" data-action="cap-print" data-part="${part}"${on ? "" : " disabled"}>${esc(label)}</button>`;
+  if (tab === "original") return `<span class="win-acts">${button("original", CAP_NAMES.originalPrint, Boolean(d?.print?.original))}</span>`;
+  // An empty slot on the third tab keeps the title bar's height and the scrollbar gutter (.win-modal:has(.win-acts)),
+  // so the title, the tabs and the title-line buttons stay in place when the tab changes (POS-KEEP-02).
+  if (tab !== "summary") return `<span class="win-acts"></span>`;
+  return `<span class="win-acts">${button("summary", CAP_NAMES.summaryPrint, Boolean(d?.print?.summary))}</span>`;
+}
+/* MSG-TAB-BUTTONS-01 (owner 2026-11-27; ONE-AGAIN-BUTTON-01 2026-12-04: the old 정리하기 button is gone, [다시 분석]
+   stands in its place): [다시 분석] is drawn only on the 첨부파일 포함 내용정리 tab,
+   [다시 등록하기] only on the Google Calendar & Tasks 등록내역 tab, neither on 메시지 원문. NOTE-BTN-01 (owner
+   2026-12-02, replaces the two title-line slots): each sits at the right end of its tab's card heading, like
+   [실패한 항목 다시 시도]. On its own tab a button is always drawn, disabled when it does not
+   apply (its reason is its tooltip). The status chip and its sentence are a line of their own under the
+   title line. STATUS-LINE-01 still holds: a note that is fine has no status line.
+   R09: while [다시 등록하기] runs, the earlier failure box is not drawn beside the progress sentence;
+   when the run ends the note is read again and shows that run's own result. */
+function captureMetaHtml(d, tab) {
+  const r = d.reregister || {};
+  const busy = r.state === "queued" || r.state === "running";
+  const fine = !busy && (d.status?.tone === "g" || ["등록할 것 없음", "등록 꺼 둠", "보내지 않음", "미리보기"].includes(d.status?.label));
+  const tone = { warn: "warn", bad: "error" }[d.lead?.tone] || "muted";
+  const lead = d.lead?.text && !busy ? `<div class="banner ${tone} cap-lead" role="status"><span>${esc(d.lead.text)}</span></div>` : "";
+  const why = busy ? String(r.progress_text || "") : (r.available ? "" : String(r.reason || ""));
+  const status = fine ? "" : `<div class="cap-meta">${captureChip(d.status)}${why ? `<span class="cap-rereg-why"${busy ? ' role="status"' : ""}>${esc(why)}</span>` : ""}</div>`;
+  // NOTE-BTN-01 (owner 2026-12-02): [다시 등록하기] and [다시 분석] sit at the right end of their tab's card
+  // heading, like [실패한 항목 다시 시도]; the title line keeps only the preview.
+  // NOTE-MERGE-01: a merged note names its original notes under the title, numbered in sending order (not buttons).
+  const lines = Array.isArray(d.merge?.lines) ? d.merge.lines : [];
+  const origins = lines.length ? `<ol class="mg-origins" aria-label="통합한 원래 쪽지">${lines.map((line) =>
+    `<li><span class="no">${mergeNo(line.no)}</span><span class="tx" title="${esc(line.text || "")}">${esc(line.text || "")}</span></li>`).join("")}</ol>` : "";
+  return `<div class="cap-titlerow"><p class="cap-meta-preview">${esc(d.preview || "")}</p></div>${origins}${status}${lead}`;
+}
+/* REREG-01 (owner 2026-11-26): [다시 등록하기]. On its tab it is always there; it works only for a note that ended 등록 못 함
+   (capture_view.reregister_view says why not). The run itself is the helper's: it rebuilds the note
+   from what was saved and handles it as a hotkey press of that note. */
+function captureReregisterHtml(d) {
+  const r = d.reregister || {};
+  const busy = r.state === "queued" || r.state === "running";
+  const why = busy ? String(r.progress_text || "") : (r.available ? "" : String(r.reason || ""));
+  const hint = r.available && !busy ? "Brity로 돌아가지 않고 저장한 원문과 첨부파일로 다시 분석해 등록해요" : why;
+  return `<button type="button" class="btn-tonal" data-action="cap-reregister" title="${esc(hint)}"${r.available && !busy ? "" : " disabled"}>AI로 처음부터 다시 등록</button>`;
+}
+/* REANALYZE-01 (owner 2026-12-03): [다시 분석] of a handled note (also 「등록할 것 없음」). Always drawn, the card's
+   only button (ONE-AGAIN-BUTTON-01), off with its reason. It re-reads the files, re-makes the 요약정리 and fills the note's Google Drive
+   folder; it never registers (that stays with [AI로 처음부터 다시 등록]), and a grey line says so. */
+function captureReanalyzeHtml(d) {
+  const r = d.reanalyze || {};
+  const busy = r.state === "queued" || r.state === "running";
+  const title = busy ? String(r.progress_text || "") : r.available ? String(r.hint || "") : String(r.reason || "");
+  return `<button type="button" class="btn-tonal" data-action="cap-reanalyze" title="${esc(title)}"${r.available && !busy ? "" : " disabled"}>${busy ? "다시 분석하는 중…" : "다시 분석"}</button>`;
+}
+function captureReanalyzeFootHtml(d) {
+  const r = d.reanalyze || {};
+  const busy = r.state === "queued" || r.state === "running";
+  const lines = [busy ? String(r.progress_text || "") : (r.last?.text ? String(r.last.text) : ""), String(r.hint || "")].filter(Boolean);
+  return lines.map((text, index) => `<p class="cap-foot"${busy && !index ? ' role="status"' : ""}>${esc(text)}</p>`).join("");
+}
+let capAgainTimer = null;
+let capAgainWatch = 0;
+function stopReanalyzeWatch() {
+  capAgainWatch += 1;
+  if (capAgainTimer) { clearTimeout(capAgainTimer); capAgainTimer = null; }
+}
+function watchReanalyze(detail) {
+  // Reads the opened note again until its [다시 분석] ends; the run goes on when the window closes.
+  stopReanalyzeWatch();
+  const watch = capAgainWatch;
+  const tick = async () => {
+    capAgainTimer = null;
+    if (watch !== capAgainWatch || S.capDetail !== detail || S.mode !== "message") return;
+    await loadCaptureDetail();
+    if (watch !== capAgainWatch || S.capDetail !== detail || S.mode !== "message") return;
+    const r = detail.data?.reanalyze || {};
+    if (r.state === "queued" || r.state === "running") { capAgainTimer = setTimeout(tick, 2500); return; }
+    if (r.last?.text) showToast(r.last.text);
+    const run = detail.data?.outline?.run || {};
+    if (run.state === "running") watchOutline(detail);   // the new 요약정리 is still being made
+  };
+  capAgainTimer = setTimeout(tick, 2000);
+}
+/* DRIVE-NOTE-FOLDER-01 (owner 2026-12-03): the note's Google Drive folder (원문 · 첨부파일 · 요약정리). Green only
+   for a folder the server answered as there in this PC's last sync (C6), orange when the teacher has to act, grey
+   otherwise. [Google Drive 폴더 열기] is always drawn, off until the folder exists. */
+function captureDriveCardHtml(d) {
+  const g = d.drive_note || {};
+  const chip = g.state === "ready" ? { tone: "g", label: "폴더 있음" }
+    : g.state === "partial" ? { tone: "y", label: "일부만 넣음" }
+      : ["permission", "storage-full"].includes(g.state) ? { tone: "y", label: "확인 필요" }
+        // DRIVE-BACKFILL-01: the helper is making the folders of older notes by itself (grey: not settled yet).
+        : g.state === "backfill-running" ? { tone: "n", label: "만드는 중…" }
+          : g.state === "backfill-queued" ? { tone: "n", label: "차례 기다리는 중" }
+            : { tone: "n", label: g.state ? "만들지 못함" : "아직 없음" };
+  const why = g.url ? (g.name ? `Google Drive 폴더 「${g.name}」를 열어요` : "") : "아직 Google Drive 폴더가 없어요";
+  return `<section class="cap-card"><div class="cap-card-head"><h2>Google Drive 폴더</h2>${captureChip(chip)}<span class="cap-card-acts"><button type="button" class="btn-tonal" data-action="cap-drive-folder" title="${esc(why)}"${g.url ? "" : " disabled"}>Google Drive 폴더 열기</button></span></div>
+      <p class="cap-say">${esc(g.text || "")}</p>${g.name ? `<p class="cap-foot">${esc(g.name)}${g.at ? ` · 마지막 확인 ${esc(g.at)}` : ""}</p>` : ""}</section>`;
+}
+let capReregTimer = null;
+let capReregWatch = 0;
+function stopReregisterWatch() {
+  capReregWatch += 1;
+  if (capReregTimer) { clearTimeout(capReregTimer); capReregTimer = null; }
+}
+function watchReregister(detail) {
+  // Reads the opened note again until its run ends; the run goes on when the window closes.
+  stopReregisterWatch();
+  const watch = capReregWatch;
+  const tick = async () => {
+    capReregTimer = null;
+    if (watch !== capReregWatch || S.capDetail !== detail || S.mode !== "message") return;
+    await loadCaptureDetail();
+    if (watch !== capReregWatch || S.capDetail !== detail || S.mode !== "message") return;
+    const r = detail.data?.reregister || {};
+    if (r.state === "queued" || r.state === "running") { capReregTimer = setTimeout(tick, 2000); return; }
+    if (r.last?.text) showToast(r.last.text);
+    loadCapturePage(S.capsPage || 1, { quiet: true });   // the row behind the window changes too
+  };
+  capReregTimer = setTimeout(tick, 1500);
+}
+function captureTabsHtml(d, tab) {
+  const buttons = CAP_TABS.map(([key, label]) => {
+    const count = key === "record" ? Number(d.attention || 0) : 0;
+    return `<button type="button" role="tab" aria-selected="${key === tab}" class="connect-tab${key === tab ? " active" : ""}" data-action="cap-tab" data-tab="${key}">
+      <b class="tab-title">${esc(label)}${count ? `<span class="tab-count">${count}</span>` : ""}</b></button>`;
+  }).join("");
+  return `<div class="connect-tabs" role="tablist" aria-label="메시지 내용">${buttons}</div>`;
+}
+/* BRITY-FORMAT-01 — the body as it looked in Brity: one <p> per paragraph, one <span> per run.
+   Text goes through esc(); a style value is written only when it has the allowed shape
+   (#rrggbb, 6-40pt, true, a plain font name). Returns "" when there is no usable formatting,
+   and the caller shows the plain text as before. Used by the 원문 tab and by print. */
+function captureRichRunStyle(run, minPt) {
+  const color = (value) => typeof value === "string" && /^#[0-9a-f]{6}$/.test(value);
+  const style = [];
+  if (color(run.color)) style.push(`color:${run.color}`);
+  if (color(run.background)) style.push(`background-color:${run.background}`);
+  // minPt: inside a table the note's 7-8pt letters are drawn at a size that can be read.
+  if (typeof run.size_pt === "number" && run.size_pt >= 6 && run.size_pt <= 40) style.push(`font-size:${Math.round(Math.max(run.size_pt, minPt || 0) * 10) / 10}pt`);
+  if (run.bold === true) style.push("font-weight:700");
+  if (run.underline === true) style.push("text-decoration:underline");
+  if (typeof run.font === "string" && /^[0-9A-Za-z가-힣 _-]{1,40}$/.test(run.font)) style.push(`font-family:'${run.font}','Malgun Gothic',sans-serif`);
+  return style.join(";");
+}
+/* BRITY-TABLE-01 — a table of the note is drawn as a table: the rows, columns and merged cells
+   the capture stored, header rows in <thead>, a cell's lines as its own <p>s with their run
+   styles. A cell is never drawn as text with a divider between cells. A link the capture stored
+   an https address for is opened by the app's own opener (link-open); the window never
+   navigates. On paper a link is its text only. */
+const CAPTURE_TABLE_MIN_PT = 9;
+const CAPTURE_TABLE_SHORT = 8;
+function captureRichRunHtml(run, forPrint, minPt) {
+  const style = captureRichRunStyle(run, minPt);
+  if (!forPrint && typeof run.href === "string" && /^https:\/\/[^\s"'<>`\\]{4,1990}$/.test(run.href)) {
+    return `<button type="button" class="cap-link" data-action="link-open" data-url="${esc(run.href)}" title="${esc(run.href)}" style="${style}">${esc(run.text)}</button>`;
+  }
+  return `<span style="${style}">${esc(run.text)}</span>`;
+}
+function captureRichParagraphHtml(runs, forPrint, minPt) {
+  const spans = (Array.isArray(runs) ? runs : []).filter((run) => run && typeof run.text === "string" && run.text)
+    .map((run) => captureRichRunHtml(run, forPrint, minPt)).join("");
+  return `<p>${spans || "<br>"}</p>`;
+}
+function captureRichTableHtml(table, paragraphs, forPrint) {
+  const whole = (value, low, high) => Number.isInteger(value) && value >= low && value <= high;
+  const rows = Array.from({ length: table.rows }, () => []);
+  table.cells.forEach((cell) => { if (cell && whole(cell.r, 0, table.rows - 1)) rows[cell.r].push(cell); });
+  const head = whole(table.header_rows, 0, table.rows - 1) ? table.header_rows : 0;
+  const minPt = forPrint ? 8 : CAPTURE_TABLE_MIN_PT;
+  const cellHtml = (cell) => {
+    const tag = cell.r < head ? "th" : "td";
+    const lines = Array.isArray(cell.paras) && whole(cell.paras[0], 0, paragraphs.length - 1) && whole(cell.paras[1], cell.paras[0], paragraphs.length - 1)
+      ? paragraphs.slice(cell.paras[0], cell.paras[1] + 1).map((runs) => captureRichParagraphHtml(runs, forPrint, minPt)).join("") : "";
+    const span = `${whole(cell.rs, 2, 400) ? ` rowspan="${cell.rs}"` : ""}${whole(cell.cs, 2, 40) ? ` colspan="${cell.cs}"` : ""}`;
+    const ground = typeof cell.bg === "string" && /^#[0-9a-f]{6}$/.test(cell.bg) ? ` style="background-color:${cell.bg}"` : "";
+    // A cell of short words only ("준비물", "2-1반") is never broken inside a word.
+    const short = Array.isArray(cell.paras) && paragraphs.slice(cell.paras[0], cell.paras[1] + 1)
+      .every((runs) => Array.isArray(runs) && runs.reduce((sum, run) => sum + (run && typeof run.text === "string" ? run.text.length : 0), 0) <= CAPTURE_TABLE_SHORT);
+    // A cell Brity drew centred (the capture measured it, 2026-11-26) is centred here too.
+    const cls = [short ? "cap-nw" : "", cell.align === "center" ? "cap-ctr" : ""].filter(Boolean).join(" ");
+    return `<${tag}${span}${cls ? ` class="${cls}"` : ""}${ground}>${lines}</${tag}>`;
+  };
+  const rowHtml = (cells) => `<tr>${cells.slice().sort((a, b) => a.c - b.c).map(cellHtml).join("")}</tr>`;
+  return `<div class="cap-tbl-box"><table class="cap-tbl">${head ? `<thead>${rows.slice(0, head).map(rowHtml).join("")}</thead>` : ""}`
+    + `<tbody>${rows.slice(head).map(rowHtml).join("")}</tbody></table></div>`;
+}
+function captureRichBodyHtml(o, forPrint) {
+  const paragraphs = o.formatted && Array.isArray(o.formatted.paragraphs) ? o.formatted.paragraphs : [];
+  if (!paragraphs.length || !paragraphs.every(Array.isArray)) return "";
+  const starts = new Map();
+  (Array.isArray(o.formatted.tables) ? o.formatted.tables : []).forEach((table) => {
+    if (table && Array.isArray(table.cells) && Number.isInteger(table.rows) && table.rows > 0 && table.rows <= 400
+        && Number.isInteger(table.first) && Number.isInteger(table.last) && table.first >= 0 && table.first <= table.last && table.last < paragraphs.length) starts.set(table.first, table);
+  });
+  let html = "";
+  for (let at = 0; at < paragraphs.length;) {
+    const table = starts.get(at);
+    if (table) { html += captureRichTableHtml(table, paragraphs, forPrint); at = table.last + 1; }
+    else { html += captureRichParagraphHtml(paragraphs[at], forPrint, 0); at += 1; }
+  }
+  return html;
+}
+/* ATT-OPEN-01 (owner 2026-11-26): an attachment name in 원문, 종합 정리 and 등록 내역 opens the file from
+   this PC with its default program (the bridge checks it is this note's very file); the Drive link is
+   used only when this PC no longer has it. On paper the names stay plain text. */
+function captureFileLinkHtml(name) {
+  return `<button type="button" class="cap-link cap-file-link" data-action="cap-file-open" data-name="${esc(name)}" title="이 컴퓨터에서 열기">${esc(name)}</button>`;
+}
+function captureFileNames(d) {
+  const names = [];
+  const add = (name) => { if (typeof name === "string" && name.trim() && name !== "첨부파일" && !names.includes(name)) names.push(name); };
+  (Array.isArray(d?.attachments?.files) ? d.attachments.files : []).forEach((file) => add(file?.name));
+  (Array.isArray(d?.original?.attachments) ? d.original.attachments : []).forEach((file) => add(file?.name));
+  (Array.isArray(d?.outline?.meta?.files) ? d.outline.meta.files : []).forEach(add);
+  return names;
+}
+// Escaped text with each known file name made a link; the longest name is tried first.
+function captureLinkFileNamesHtml(text, names) {
+  const shown = names.map(esc).filter(Boolean).sort((a, b) => b.length - a.length);
+  const safe = esc(text);
+  if (!shown.length) return safe;
+  const pattern = new RegExp(shown.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
+  const byShown = new Map(names.map((name) => [esc(name), name]));
+  return safe.replace(pattern, (hit) => captureFileLinkHtml(byShown.get(hit) || hit));
+}
+// ORIG-HEAD-01 (owner 2026-11-26 「'발신자 : 조윤슬', 이런 식으로 명칭을 정확히 써줘」): the head of the note
+// as labelled rows, read as the 종합 정리 header reads them (structure_summary.header_meta). null: the raw lines.
+function captureHeadRowsHtml(h, forPrint) {
+  if (!h || typeof h !== "object") return "";
+  const text = (value) => (typeof value === "string" ? value.trim() : "");
+  // h.file_rows: [{name, size}] — the size of the file on this PC (the one the link opens), "" when it is not here.
+  const fileRows = (Array.isArray(h.file_rows) ? h.file_rows : []).filter((row) => row && typeof row.name === "string" && row.name.trim()).slice(0, 40);
+  const fileCell = [...fileRows.map((row) => `${forPrint ? esc(row.name) : captureFileLinkHtml(row.name)}${text(row.size) ? ` (${esc(text(row.size))})` : ""}`),
+    ...(text(h.files_note) ? [esc(text(h.files_note))] : [])].join("<br>");
+  const rows = [["제목", esc(text(h.title))], ["발신자", esc(text(h.sender))], ["발송 날짜 및 시간", esc(text(h.sent))], ["수신인", esc(text(h.to))], ["첨부파일", fileCell]]
+    .filter(([, value]) => value);
+  if (forPrint) return `<table class="facts">${rows.map(([name, value]) => `<tr><th>${name}</th><td>${value}</td></tr>`).join("")}</table>`;
+  return `<div class="cap-head"><dl>${rows.map(([name, value]) => `<dt>${name}</dt><dd>${value}</dd>`).join("")}</dl></div>`;
+}
+function captureOriginalTabHtml(d) {
+  const whole = d.original || {};
+  // NOTE-MERGE-01: a merged note shows ① ② … each original note as it was read, in sending order.
+  if (Array.isArray(whole.merged) && whole.merged.length) {
+    return whole.merged.map((one) => (one && one.saved ? captureOriginalOneHtml(d, one, String(one.no || ""))
+      : `<section class="cap-card"><div class="cap-card-head"><h2>${mergeNo(String(one?.no || ""))} 메시지 원문</h2></div><p class="cap-say">${esc(one?.missing_text || "이 기록은 메시지 원문이 저장되지 않았어요.")}</p></section>`)).join("");
+  }
+  return captureOriginalOneHtml(d, whole, "");
+}
+function captureOriginalOneHtml(d, o, no) {
+  if (!o.saved) return `<p class="sub fill-center">${esc(o.missing_text || "이 기록은 메시지 원문이 저장되지 않았어요.")}</p>`;
+  const rich = captureRichBodyHtml(o);
+  // With formatting: the lines read outside the body (title, sender, time, file rows) as text, then the body as it looked.
+  const head = o.head ? captureHeadRowsHtml(o.head, false)
+    : rich && o.formatted.head ? `<p class="cap-text cap-rich-head">${captureLinkFileNamesHtml(o.formatted.head, captureFileNames(d))}</p>` : "";
+  const text = rich ? `${head}<div class="cap-rich">${rich}</div>` : `${o.head ? head : ""}<p class="cap-text">${esc(o.body)}</p>`;
+  const body = o.body
+    ? `<section class="cap-card"><div class="cap-card-head"><h2>${no ? `${mergeNo(no)} ` : ""}메시지 원문</h2></div>${text}</section>` : "";
+  // ORIG-NO-ATT-TEXT-01 (owner 2026-11-27 「메시지 원문에서 첨부파일 안의 내용을 보여주지 마. … 그냥 링크 달고 실행시켜서
+  // 보게 해」): the text read out of the attachments is not drawn here. Each attachment is a link that opens the file
+  // (ATT-OPEN-01). The head rows already hold those links; a record without head rows gets them as one card.
+  const names = o.head || no ? [] : captureFileNames(d);
+  const links = names.length
+    ? `<section class="cap-card"><div class="cap-card-head"><h2>첨부파일</h2><span class="badge n">${names.length}개</span></div>
+        ${names.map((name) => `<h3 class="cap-file">${captureFileLinkHtml(name)}</h3>`).join("")}</section>` : "";
+  return body + links;
+}
+/* SUMMARY-OUTLINE-02 — the outline summary of one note, 할 일 first (it replaced the tag outline of
+   SUMMARY-OUTLINE-01). The outline drawn here was checked in Python against the note
+   (brity_bridge/structure_summary.py): every sentence is the note's own letters. The program adds the
+   header block (from the saved record), the box names, the task numbers and the step marks; the one
+   text that is the AI's own words is a task title carrying the small grey "AI" mark. Nothing from
+   the AI is drawn as HTML: tasks, boxes, lines and runs map to fixed markup here and every text
+   goes through esc(). The same CSS is used on the screen and in the print document, so it lives in
+   this one string. Colours are --tm-* tokens only and each has one meaning (SUMMARY-COLOR-01, owner
+   2026-11-24; the --tm-ol-* set in app.css is for this card alone): red bold is a date, a time or
+   a deadline; navy bold is a key word; each box has its own colour for its name, the bar left of
+   the name and its small labels (orange = 주의, also the 주의 tag of one step); the sentences stay
+   dark and grey is what the reader can skip. The app's state colours are not used here. Box names are drawn as the text that was saved. A saved
+   value this cannot read draws nothing and the card then shows the plain button. */
+const OUTLINE_TOKENS = ["--tm-ink", "--tm-ink2", "--tm-sub", "--tm-faint", "--tm-ghost", "--tm-frame", "--tm-line", "--tm-fill",
+  "--tm-surface", "--tm-white", "--tm-ol-due", "--tm-ol-key", "--tm-ol-todo", "--tm-ol-warn", "--tm-ol-warn-soft",
+  "--tm-ol-student", "--tm-ol-change", "--tm-ol-plan", "--tm-ol-contact", "--tm-ol-ref"];
+// The colour of each box, by the name it was saved with. A name not listed here (and the grey
+// 나와 관계없는 일) has no colour of its own.
+const OUTLINE_BOX_CLASS = { "주의사항": "warn", "학생·학부모 안내": "student", "변경": "change", "예정": "plan", "문의처": "contact", "참고": "ref" };
+const OUTLINE_CSS = ".ol{container-type:inline-size;font-size:16px;line-height:1.75;color:var(--tm-ink);word-break:keep-all;overflow-wrap:anywhere;text-align:left}"
+  + ".ol *{box-sizing:border-box}"
+  + ".ol ul,.ol ol{list-style:none;margin:0;padding:0}"
+  + ".ol-d{color:var(--tm-ol-due);font-weight:700;border-bottom:2px solid var(--tm-ol-due)}"
+  + ".ol-k{color:var(--tm-ol-key);font-weight:700}"
+  + ".ol-todo{--ol-c:var(--tm-ol-todo)}.ol-c-warn{--ol-c:var(--tm-ol-warn)}.ol-c-student{--ol-c:var(--tm-ol-student)}.ol-c-change{--ol-c:var(--tm-ol-change)}"
+  + ".ol-c-plan{--ol-c:var(--tm-ol-plan)}.ol-c-contact{--ol-c:var(--tm-ol-contact)}.ol-c-ref{--ol-c:var(--tm-ol-ref)}"
+  // The header block: made by the program from the saved record, not by the AI.
+  + ".ol-meta{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 14px;margin:0 0 10px;padding:10px 14px;font-size:14px;line-height:1.6;color:var(--tm-ink2);background:var(--tm-surface);border:1px solid var(--tm-line);border-radius:8px}"
+  + ".ol-meta dl{display:contents;margin:0}"
+  + ".ol-meta dt{color:var(--tm-sub);white-space:nowrap;margin:0}.ol-meta dd{margin:0;min-width:0}"
+  + ".ol-mt{grid-column:1/-1;font-size:16px;font-weight:700;color:var(--tm-ink);margin:0 0 4px}"
+  // A box: its name in a left column, its lines on the right; a thin line between boxes.
+  + ".ol-row{display:grid;grid-template-columns:132px minmax(0,1fr);gap:0 16px;padding:14px 0;border-top:1px solid var(--tm-line)}"
+  + ".ol-row.ol-todo{border-top:0;padding:8px 0 16px}"
+  + ".ol-lab{align-self:start;margin:0;padding:0 0 0 8px;border:0;border-left:4px solid var(--ol-c,var(--tm-frame));font-size:15px;font-weight:700;line-height:1.75;color:var(--ol-c,var(--tm-sub))}"
+  + ".ol-todo>.ol-lab{font-size:17px}"
+  + ".ol-box{min-width:0}"
+  + ".ol-sub{display:grid;grid-template-columns:88px minmax(0,1fr);gap:0 10px;margin:0 0 4px}"
+  + ".ol-sub>span{color:var(--ol-c,var(--tm-sub));font-size:13px;font-weight:600;line-height:2.1}"
+  + ".ol-li{position:relative;margin:0 0 4px;padding-left:12px}"
+  + ".ol-li:before{content:\"\";position:absolute;left:0;top:.8em;width:4px;height:4px;border-radius:50%;background:var(--tm-ghost)}"
+  + ".ol-grey .ol-li,.ol-rest .ol-li,.ol-li.ol-g{color:var(--tm-sub);font-size:14.5px}"
+  + ".ol-ext{color:var(--tm-ink2)}"
+  + ".ol-hd{color:var(--tm-sub);font-size:13.5px;font-weight:400;margin-right:8px;padding-right:8px;border-right:1px solid var(--tm-frame)}"
+  + ".ol-att{display:inline-block;margin-left:8px;padding:0 6px;font-size:12px;line-height:1.5;color:var(--tm-sub);background:var(--tm-fill);border-radius:4px;vertical-align:1px}"
+  // 할 일: a numbered task with its title (and the deadline in amber), then the task's own lines.
+  + ".ol-tk{padding:12px 0 6px;border-top:1px solid var(--tm-line)}.ol-tk:first-child{border-top:0;padding-top:0}"
+  + ".ol-tk h4{position:relative;margin:0 0 6px;padding:0 0 0 26px;border:0;font-size:16.5px;font-weight:700;line-height:1.6;color:var(--tm-ink)}"
+  + ".ol-no{position:absolute;left:0;top:0;color:var(--tm-ol-todo)}"
+  + ".ol-pl h4{padding-left:0;font-size:15px;color:var(--tm-ink2)}.ol-pl .ol-st{padding-left:0!important}"
+  + ".ol-due{margin-left:10px;white-space:nowrap}"
+  // A date that is not a deadline (a meeting time, the task's only date): plain, no red, no line.
+  + ".ol-when{margin-left:10px;font-size:14px;font-weight:400;color:var(--tm-sub);white-space:nowrap}"
+  // The one text the AI wrote itself: a small quiet mark right after the title.
+  + ".ol-hl{margin:0 0 12px;padding:10px 12px;background:var(--tm-surface);border:1px solid var(--tm-line);border-radius:8px}"
+  + ".ol-hlt{margin:0;font-size:18px;font-weight:700;line-height:1.5;color:var(--tm-ink)}.ol-hls{margin:2px 0 0;font-size:15.5px;line-height:1.6;color:var(--tm-ink2)}"
+  + ".ol-sum{display:inline-block;margin-left:6px;padding:0 5px;font-size:12px;font-weight:400;line-height:1.5;color:var(--tm-sub);background:var(--tm-fill);border:1px solid var(--tm-line);border-radius:4px;vertical-align:2px}"
+  + ".ol-ai{display:inline-block;margin-left:6px;padding:0 4px;font-size:12px;font-weight:400;line-height:1.4;color:var(--tm-sub);border:1px solid var(--tm-line);border-radius:4px;vertical-align:2px}"
+  + ".ol-src{margin:-4px 0 6px;padding-left:26px;font-size:13px;line-height:1.5;color:var(--tm-sub)}"
+  + ".ol-st{padding-left:26px!important}"
+  + ".ol-st>li{position:relative;margin:0 0 6px;padding-left:26px}.ol-st.ol-one>li{padding-left:0}"
+  + ".ol-n{position:absolute;left:0;top:0;font-weight:700;color:var(--tm-ink2)}.ol-dot>li>.ol-n{left:6px;color:var(--tm-faint)}"
+  // Lines that are not steps (a form's name, a place, a warning for that step): unnumbered, under their step.
+  + ".ol-nt{margin:2px 0!important}.ol-nt>li{position:relative;margin:0 0 2px;padding-left:12px;font-size:15px;color:var(--tm-ink2)}"
+  + ".ol-nt>li:before{content:\"\";position:absolute;left:0;top:.8em;width:4px;height:4px;border-radius:50%;background:var(--tm-ghost)}"
+  + ".ol-nt>li.ol-w{padding-left:44px}.ol-nt>li.ol-w:before{display:none}"
+  + ".ol-w>em{position:absolute;left:0;top:.3em;padding:0 5px;font-style:normal;font-size:12px;font-weight:700;line-height:1.5;color:var(--tm-ol-warn);background:var(--tm-ol-warn-soft);border:1px solid var(--tm-ol-warn);border-radius:4px}"
+  // A change: the old value struck through, an arrow, the new value; the sentence itself grey under it.
+  + ".ol-arrow{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:baseline;margin:0 0 2px}"
+  + ".ol-arrow s{color:var(--tm-sub)}.ol-arrow b{font-weight:700}.ol-arrow span{color:var(--tm-faint)}"
+  // Sentences no box holds: put back by the program, grey.
+  + ".ol-rest{margin:14px 0 0;padding:12px 14px;background:var(--tm-surface);border-radius:8px}"
+  + ".ol-rest h5{margin:0 0 4px;padding:0;border:0;font-size:13px;font-weight:700;color:var(--tm-sub)}"
+  + ".ol-rest h5 small{margin-left:8px;font-size:12px;font-weight:400}"
+  + ".ol-fold{margin:14px 0 0;padding:10px 0 0;border-top:1px solid var(--tm-line);font-size:13px;line-height:1.6;color:var(--tm-sub)}"
+  + ".ol-fold summary{cursor:pointer}.ol-fold p{margin:4px 0 0 1em}"
+  + ".ol-restf+.ol-fold{margin-top:8px}.ol-restf summary small{margin-left:6px;font-size:12px}.ol-restl{margin:4px 0 0}.ol-restl .ol-li{color:var(--tm-sub);font-size:14.5px}"
+  + ".ol-foldp{margin:14px 0 0;font-size:12px;color:var(--tm-sub)}"
+  + ".ol-fold.ol-fwd,.ol-foldp.ol-fwd{margin:0 0 10px;padding:0 14px;border-top:0}"
+  // A table of the note: one block, drawn as a table when its rows and columns are known, else
+  // one paragraph of a cell a line (never with a divider between cells, BRITY-TABLE-01).
+  + ".ol-tb{display:block;margin:2px 0 4px;padding:6px 10px;font-size:14px;line-height:1.7;color:var(--tm-ink2);background:var(--tm-surface);border:1px solid var(--tm-line);border-radius:6px;overflow-x:auto}"
+  + ".ol-tbn{display:block;font-size:12px;font-weight:700;color:var(--tm-sub)}"
+  + ".ol-tbv{display:block;margin:2px 0}.ol-tbi{display:block;font-size:13.5px;line-height:1.6;word-break:keep-all;overflow-wrap:break-word}"
+  + ".ol-tbi.ol-tbk{margin-top:3px;font-size:12.5px;font-weight:700;color:var(--tm-sub)}"
+  + ".ol-tbx{display:block;font-size:12px;color:var(--tm-faint)}"
+  // A table whose rows are known: one row a line. A long table: closed after its first part;
+  // open, [접기] stands right under the title and again after the last row, never inside the table.
+  // (OUTLINE-FIX-06) With the cells of every row told (item.cols): a real table, thin lines, small
+  // letters; a word is never cut (keep-all, and a column is never narrower than its longest word).
+  // With the rows told but not their cells: the row's first paragraph bold, the others listed
+  // under it (short ones on one line with commas). No column marks are drawn that the note did not have.
+  + ".ol-tbt{width:100%;margin:3px 0 2px;border-collapse:collapse;font-size:13.5px;line-height:1.5;background:var(--tm-white)}"
+  + ".ol-tbt th,.ol-tbt td{padding:4px 7px;border:1px solid var(--tm-line);text-align:left;vertical-align:top;font-weight:400;word-break:keep-all;overflow-wrap:break-word}"
+  + ".ol-tbt th{font-weight:700;color:var(--tm-sub);background:var(--tm-fill);white-space:nowrap}"
+  + ".ol-tbt td.ol-tb1{font-weight:700;color:var(--tm-ink)}"
+  + ".ol-nw,.ol-nb{white-space:nowrap}"
+  // A table drawn from the stored structure: header cells centred, merged cells in the middle, a shaded row of the note in grey.
+  + ".ol-tbg{width:auto;max-width:100%}.ol-tbg th{text-align:center;vertical-align:middle;white-space:normal}.ol-tbg td{vertical-align:middle}"
+  + ".ol-tbg td.ol-tbs{background:var(--tm-fill)}"
+  + ".ol-tbm>summary{display:block;list-style:none;cursor:default}.ol-tbm>summary::-webkit-details-marker{display:none}"
+  + ".ol-tbm>summary>.ol-op,.ol-tbm[open]>summary>.ol-cl{display:block}"
+  + ".ol-tgl{display:block;width:max-content;margin:0;padding:0;border:0;background:none;font:inherit;font-size:13px;line-height:1.9;color:var(--tm-sub);cursor:pointer}"
+  // A long run of short lines, and the rest of a table: closed until asked for.
+  + ".ol-more>summary{cursor:pointer;font-size:13px;line-height:1.9;color:var(--tm-sub)}"
+  + ".ol-more>summary>.ol-cl{display:none}.ol-more[open]>summary>.ol-op{display:none}.ol-more[open]>summary>.ol-cl{display:inline}"
+  + ".ol-nt>li.ol-mr{padding-left:0}.ol-nt>li.ol-mr:before{display:none}"
+  // A narrow card: the box name moves above its lines, so nothing is pushed out sideways.
+  + "@container (max-width:520px){.ol-row{grid-template-columns:minmax(0,1fr)}.ol-lab{margin-bottom:4px}"
+  + ".ol-sub{grid-template-columns:minmax(0,1fr)}.ol-sub>span{line-height:1.6}.ol-st{padding-left:4px!important}.ol-tk h4{padding-left:22px}.ol-src{padding-left:22px}}";
+// Print: a task may go on over a page break (a long task kept whole left the first page half
+// empty, owner 2026-11-24); its title stays with its first line, and one line (a step's own text
+// rows, a detail line, a box line) is not cut. In black and white the structure still reads from the bold titles, the numbers, the indent,
+// the smaller grey lines and the underline under each date.
+// A table box goes on over a page break too (OUTLINE-FIX-06: kept whole, each table was pushed to
+// the next page and three pages were mostly empty): its title stays with its first rows, a row
+// is not cut, and the header row of a real table is repeated by the browser.
+// On paper a section is a block, its name on a line above its lines (2026-11-26: as a two-column grid
+// row the whole 할 일 went to page 2 and left page 1 two-thirds empty); the name stays with its first line.
+const OUTLINE_PRINT_CSS = ".ol{font-size:11pt;line-height:1.6;margin:0 0 5mm;print-color-adjust:exact;-webkit-print-color-adjust:exact}"
+  + ".ol-meta{font-size:9.5pt;padding:2.5mm 3.5mm;margin-bottom:3mm;break-inside:avoid}.ol-mt{font-size:11.5pt}"
+  + ".ol-row{display:block;padding:3.5mm 0}.ol-row.ol-todo{padding:2mm 0 4mm}.ol-row>.ol-lab{margin:0 0 1.5mm}"
+  + ".ol-tb{font-size:9pt;line-height:1.5;padding:1.5mm 2.5mm;overflow:visible}.ol-tbn{font-size:8.5pt;break-after:avoid}"
+  + ".ol-tbt{font-size:8.5pt}.ol-tbi{font-size:8.5pt;break-inside:avoid}.ol-tbi.ol-tbk{font-size:8pt}.ol-tbt tr{break-inside:avoid}.ol-tbt thead{display:table-header-group}"
+  + ".ol-lab{font-size:10.5pt;break-after:avoid}.ol-todo>.ol-lab{font-size:12pt}"
+  + ".ol{orphans:2;widows:2}"
+  + ".ol-tk{padding:3mm 0 1.5mm}.ol-tk h4{font-size:11.5pt;break-after:avoid;break-inside:avoid}.ol-src{font-size:9pt;break-after:avoid}"
+  + ".ol-st>li:first-child{break-before:avoid}.ol-nt{break-before:avoid}.ol-nt>li,.ol-li,.ol-arrow{break-inside:avoid}.ol-nt>li:has(.ol-tb),.ol-li:has(.ol-tb){break-inside:auto}.ol-arrow{break-after:avoid}.ol-nt>li{font-size:10pt}"
+  + ".ol-grey .ol-li,.ol-rest .ol-li,.ol-li.ol-g{font-size:9.5pt}.ol-sub{grid-template-columns:20mm minmax(0,1fr)}.ol-sub>span{font-size:9pt}"
+  + ".ol-hl{padding:2mm 3mm;margin:0 0 2.5mm;break-inside:avoid}.ol-hlt{font-size:12pt}.ol-hls{font-size:10.5pt}"
+  + ".ol-ai,.ol-sum,.ol-att,.ol-w>em{font-size:8.5pt}.ol-hd{font-size:9pt}"
+  + ".ol-rest{margin-top:4mm;padding:3mm 3.5mm}.ol-rest h5{font-size:9pt;break-after:avoid}.ol-rest h5 small{font-size:8.5pt}"
+  + ".ol-foldp{font-size:9pt;margin-top:4mm}";
+// How much of list-like content the card shows before it is closed (owner 2026-11-24: one note
+// with two tables made a card 6,756px tall). Paper always shows everything.
+const OUTLINE_TABLE_SHOWN = 8;   // lines of a table whose rows and columns are not known
+const OUTLINE_TABLE_UNKNOWN = "줄·칸 모양을 알 수 없어 한 줄씩 보여요";
+const OUTLINE_TABLE_HINT = "이 쪽지를 Brity에서 다시 열고 단축키를 누르면 표 모양까지 가져와요.";
+const OUTLINE_TABLE_ROWS_SHOWN = 3;   // rows (under the header row) of a table whose rows are known
+const OUTLINE_CELL_SHORT = 10;        // a paragraph of a cell this short is one item of a comma list
+// The [접기] under an opened table closes it (the one above it is the block's own summary).
+document.addEventListener("click", (event) => {
+  const button = event.target.closest(".ol-clb");
+  const block = button && button.closest("details");
+  if (block) { block.open = false; block.scrollIntoView({ block: "nearest" }); }
+});
+const OUTLINE_RUN_SHOWN = 12;    // lines of a run of short lines in one place
+const OUTLINE_SHORT_CHARS = 40;
+// DUE-MARK-01: whether a task's lines hold this date (the letters of its runs, heads and table cells in
+// order, spaces ignored), so the same date is not drawn twice (owner 2026-11-26).
+function outlineSaysDate(steps, due) {
+  const squeeze = (text) => String(text || "").replace(/\s+/g, "");
+  const want = squeeze(due);
+  if (!want) return false;
+  const texts = [];
+  const walk = (item) => {
+    if (!item || typeof item !== "object") return;
+    if (typeof item.head === "string") texts.push(item.head);
+    texts.push((Array.isArray(item.runs) ? item.runs : []).map((run) => (run && typeof run.t === "string" ? run.t : "")).join(""));
+    (Array.isArray(item.table) ? item.table : []).forEach((cell) => { if (typeof cell === "string") texts.push(cell); });
+    (Array.isArray(item.notes) ? item.notes : []).forEach(walk);
+  };
+  (Array.isArray(steps) ? steps : []).forEach(walk);
+  return texts.some((text) => squeeze(text).includes(want));
+}
+function outlineHtml(layout, forPrint, meta) {
+  // "" when there is nothing this can draw (an outline of an older layout too): the card then
+  // shows the plain button, as for a note that has no outline.
+  try {
+    if (!layout || layout.kind !== "todo" || layout.v !== 3) return "";
+    let budget = 1500;
+    const list = (value) => (Array.isArray(value) ? value : []);
+    const word = (value) => (typeof value === "string" ? esc(value.trim()) : "");
+    // An https address written in the note opens with the app's own opener (link-open) on the
+    // screen (2026-11-26: they were plain text). On paper it stays text.
+    const linked = (text) => {
+      if (forPrint || !/https:\/\//.test(text)) return esc(text);
+      let out = "", at = 0;
+      for (const hit of text.matchAll(/https:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'*+,;=%]{4,1990}/g)) {
+        const url = hit[0].replace(/[.,;:!?'\]]+$/, "");
+        out += esc(text.slice(at, hit.index))
+          + `<button type="button" class="cap-link" data-action="link-open" data-url="${esc(url)}" title="${esc(url)}">${esc(url)}</button>`;
+        at = hit.index + url.length;
+      }
+      return out + esc(text.slice(at));
+    };
+    const runs = (value) => list(value).map((run) => {
+      if (!run || typeof run.t !== "string") return "";
+      const mark = run.m === "d" ? "ol-d" : run.m === "k" ? "ol-k" : "";
+      return mark ? `<b class="${mark}">${linked(run.t)}</b>` : linked(run.t);
+    }).join("");
+    // One sentence: the small heading the note wrote above it, the sentence, and the file it was read from.
+    // A table (BRITY-TABLE-01). It is never drawn as text with a divider between its cells.
+    //  - item.grid: the rows, columns and merged cells the capture stored -> a real table.
+    //  - an older record: item.rows + item.cols (backend table_row_sizes / table_cols: the rows
+    //    and a column count that fits every row) -> a real table, as before.
+    //  - else the rows and columns are not known: one paragraph of a cell a line, the paragraphs
+    //    that look like a label (item.labels: bold or shaded in the note) small and bold. No
+    //    column is made up. item.hint: the one grey line for a record captured before tables were read.
+    // On the screen a long table is closed after its first part; on paper all of it is drawn.
+    const cellsOf = (item) => (item && Array.isArray(item.table) ? item.table.filter((cell) => typeof cell === "string" && cell.trim()).slice(0, 3000) : []);
+    const whole = (value, low, high) => Number.isInteger(value) && value >= low && value <= high;
+    const realGrid = (grid) => {
+      if (!grid || !whole(grid.rows, 1, 400) || !whole(grid.cols, 1, 40) || !Array.isArray(grid.cells)) return null;
+      const head = whole(grid.head, 0, grid.rows - 1) ? grid.head : 0;
+      const cells = grid.cells.filter((cell) => cell && whole(cell.r, 0, grid.rows - 1) && whole(cell.c, 0, grid.cols - 1));
+      return cells.length === grid.cells.length && cells.length ? { rows: grid.rows, head, cells } : null;
+    };
+    const table = (item) => {
+      const cells = cellsOf(item);
+      const caption = word(item.caption) ? `${word(item.caption)} · ` : "";
+      const closed = (head, count, shown, draw) => (forPrint || count <= shown
+        ? `<div class="ol-tb">${head}${draw(count)}</div>`
+        : `<div class="ol-tb">${head}<details class="ol-more ol-tbm"><summary><div class="ol-op">${draw(shown)}`
+          + `<span class="ol-tgl">▸ … ${count - shown}줄 더 보기</span></div><span class="ol-cl ol-tgl">▾ 접기</span></summary>`
+          + `${draw(count)}<button type="button" class="ol-tgl ol-clb">▴ 접기</button></details></div>`);
+      const brief = (texts) => texts.every((text) => text.length <= OUTLINE_CELL_SHORT);
+      const real = realGrid(item.grid);
+      if (real) {
+        const body = real.rows - real.head;
+        const lines = (cell) => list(cell.lines).filter((text) => typeof text === "string" && text.trim());
+        const rowsHtml = (from, to, tag) => {
+          let out = "";
+          for (let row = from; row < to; row += 1) {
+            out += `<tr>${real.cells.filter((cell) => cell.r === row).sort((x, y) => x.c - y.c).map((cell) => {
+              const texts = lines(cell);
+              const rs = Math.min(whole(cell.rs, 1, 400) ? cell.rs : 1, to - row);
+              const span = `${rs > 1 ? ` rowspan="${rs}"` : ""}${whole(cell.cs, 2, 40) ? ` colspan="${cell.cs}"` : ""}`;
+              const cls = [cell.shade === true && tag === "td" ? "ol-tbs" : "", brief(texts) && texts.join("").length <= 16 ? "ol-nw" : ""].filter(Boolean).join(" ");
+              return `<${tag}${span}${cls ? ` class="${cls}"` : ""}>${texts.map((text) => esc(text)).join("<br>")}</${tag}>`;
+            }).join("")}</tr>`;
+          }
+          return out;
+        };
+        const draw = (count) => `<table class="ol-tbt ol-tbg">${real.head ? `<thead>${rowsHtml(0, real.head, "th")}</thead>` : ""}<tbody>${rowsHtml(real.head, real.head + count, "td")}</tbody></table>`;
+        return closed(`<span class="ol-tbn">${caption}표 (${body}줄)</span>`, body, OUTLINE_TABLE_ROWS_SHOWN, draw);
+      }
+      const sizes = list(item.rows);
+      const known = sizes.length > 1 && sizes.every((size) => Number.isInteger(size) && size > 0)
+        && sizes.reduce((sum, size) => sum + size, 0) === cells.length;
+      let at = 0;
+      const lines = known ? sizes.map((size) => cells.slice(at, at += size)) : [];
+      const cols = list(item.cols);
+      const grid = known && cols.length === sizes.length && cols.every((row, index) => Array.isArray(row) && row.length === cols[0].length
+        && row.every((size) => Number.isInteger(size) && size > 0) && row.reduce((sum, size) => sum + size, 0) === sizes[index]);
+      if (grid) {
+        // One cell of a real table: its paragraphs, short ones with commas, else one a line.
+        const cell = (texts) => texts.map((text) => esc(text)).join(brief(texts) ? ", " : "<br>");
+        const split = (row, index) => { let from = 0; return cols[index].map((size) => row.slice(from, from += size)); };
+        const draw = (count) => `<table class="ol-tbt"><thead><tr>${split(lines[0], 0).map((texts) => `<th>${cell(texts)}</th>`).join("")}</tr></thead><tbody>${
+          lines.slice(1, 1 + count).map((row, index) => `<tr>${split(row, index + 1).map((texts, column) => `<td class="${column ? "" : "ol-tb1"}${brief(texts) && texts.join(", ").length <= 16 ? " ol-nw" : ""}">${cell(texts)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+        return closed(`<span class="ol-tbn">${caption}표 (${lines.length - 1}줄)</span>`, lines.length - 1, OUTLINE_TABLE_ROWS_SHOWN, draw);
+      }
+      // Rows and columns not known: a list, one paragraph a line.
+      const labels = new Set(list(item.labels).filter((index) => Number.isInteger(index)));
+      if (!labels.size && known) {
+        let first = 0;
+        sizes.forEach((size, row) => { if (row) labels.add(first); else for (let index = 0; index < size; index += 1) labels.add(index); first += size; });
+      }
+      const draw = (count) => `<span class="ol-tbv">${cells.slice(0, count).map((text, index) => `<span class="ol-tbi${labels.has(index) ? " ol-tbk" : ""}">${esc(text)}</span>`).join("")}</span>`;
+      const hint = !forPrint && item.hint === true ? `<span class="ol-tbx">${esc(OUTLINE_TABLE_HINT)}</span>` : "";
+      return closed(`<span class="ol-tbn">${caption}표 (칸 ${cells.length}개) · ${OUTLINE_TABLE_UNKNOWN}</span>${hint}`, cells.length, OUTLINE_TABLE_SHOWN, draw);
+    };
+    // A line is "short" when it could be one item of a list: a run of more than OUTLINE_RUN_SHOWN
+    // of them in one place is closed after the first OUTLINE_RUN_SHOWN (never on paper).
+    const short = (item) => !cellsOf(item).length && item && item.tag !== "주의"
+      && list(item.runs).reduce((sum, run) => sum + (run && typeof run.t === "string" ? run.t.length : 0), 0) <= OUTLINE_SHORT_CHARS;
+    const foldRuns = (rows, wrap) => {
+      // rows: [{html, short}] in order; wrap(html of the hidden rows, how many) -> the closed block.
+      if (forPrint) return rows.map((row) => row.html).join("");
+      let out = "";
+      for (let at = 0; at < rows.length;) {
+        let end = at;
+        while (end < rows.length && rows[end].short) end += 1;
+        if (end - at > OUTLINE_RUN_SHOWN) {
+          out += rows.slice(at, at + OUTLINE_RUN_SHOWN).map((row) => row.html).join("")
+            + wrap(rows.slice(at + OUTLINE_RUN_SHOWN, end).map((row) => row.html).join(""), end - at - OUTLINE_RUN_SHOWN);
+          at = end;
+        } else {
+          end = Math.max(end, at + 1);
+          out += rows.slice(at, end).map((row) => row.html).join("");
+          at = end;
+        }
+      }
+      return out;
+    };
+    const more = (count) => `<summary><span class="ol-op">… ${count}줄 더 보기</span><span class="ol-cl">접기</span></summary>`;
+    const line = (item) => {
+      if (!item || typeof item !== "object" || budget <= 0) return "";
+      const cells = cellsOf(item);
+      if (cells.length) { budget -= 1; return table(item); }
+      const text = runs(item.runs);
+      if (!text) return "";
+      budget -= 1;
+      return (word(item.head) ? `<span class="ol-hd">${word(item.head)}</span>` : "") + text
+        + (word(item.file) ? `<span class="ol-att">첨부 · ${word(item.file)}</span>` : "");
+    };
+    const items = (value, cls) => list(value).map((item) => {
+      const text = line(item);
+      return text ? `<li class="ol-li${cls || ""}">${text}</li>` : "";
+    }).join("");
+    // Step marks: ①②③ … ⑳, then (21); restarted in every task.
+    const circled = (index) => (index < 20 ? String.fromCharCode(0x2460 + index) : `(${index + 1})`);
+    const tasks = list(layout.tasks).map((task, number) => {
+      if (!task || typeof task !== "object") return "";
+      const steps = list(task.steps).map((step) => {
+        const text = line(step);
+        if (!text) return null;
+        const notes = foldRuns(list(step.notes).map((note) => {
+          const made = line(note);
+          return { short: short(note), html: !made ? "" : note.tag === "주의" ? `<li class="ol-w"><em>주의</em>${made}</li>` : `<li>${made}</li>` };
+        }).filter((row) => row.html), (html, count) => `<li class="ol-mr"><details class="ol-more">${more(count)}<ul class="ol-nt">${html}</ul></details></li>`);
+        return text + (notes ? `<ul class="ol-nt">${notes}</ul>` : "");
+      }).filter(Boolean);
+      if (!steps.length) return "";
+      // Circled numbers only for a real sequence (task.ordered); other lists get a dot, one line no mark.
+      const kind = steps.length === 1 ? "ol-one" : task.ordered === true ? "ol-seq" : "ol-dot";
+      const body = steps.map((html, index) => `<li>${kind === "ol-one" ? "" : `<span class="ol-n">${kind === "ol-seq" ? circled(index) : "·"}</span>`}${html}</li>`).join("");
+      const title = word(task.title);
+      const ai = title && task.ai === true ? `<small class="ol-ai" title="AI가 붙인 제목이에요">AI</small>` : "";
+      // task.due_plain: the task's only date, with no deadline word on it: drawn plainly.
+      // DUE-MARK-01 (owner 2026-11-26 「날짜가 똑같은 게 2번이나 나와 … 제목 옆에 붙어 있는 날짜는 빼」): the
+      // date is not drawn beside the title when the task's own lines (steps and their notes) already say it.
+      const due = !word(task.due) || outlineSaysDate(task.steps, task.due) ? "" : task.due_plain === true ? `<span class="ol-when">${word(task.due)}</span>` : `<b class="ol-d ol-due">${word(task.due)}</b>`;
+      const source = word(task.heading) ? `<p class="ol-src">${word(task.heading)}</p>` : "";
+      // task.plain: the program's own group at the end (sentences it moved back from 나와 관계없는 일): no number.
+      const plain = task.plain === true;
+      return `<div class="ol-tk${plain ? " ol-pl" : ""}"><h4>${plain ? "" : `<span class="ol-no">${number + 1}.</span>`}${title}${ai}${due}</h4>${source}<ol class="ol-st ${kind}">${body}</ol></div>`;
+    }).filter(Boolean);
+    const todo = tasks.length ? `<section class="ol-row ol-todo"><h3 class="ol-lab">할 일</h3><div class="ol-box">${tasks.join("")}</div></section>` : "";
+    // NOTICE-HEAD-01 (owner 2026-12-03, mockup C headline only): the two lines the AI wrote of what the
+    // notice is, with a grey 요약 tag because they are not the note's own words. They head the
+    // 학생·학부모 안내 box; a note without that box shows them at the top of the card. An outline made
+    // before RULES_REV 10 has no headline and shows nothing new (never a greeting in its place).
+    const hlData = layout.headline && typeof layout.headline === "object" ? layout.headline : {};
+    const headline = word(hlData.kind) && word(hlData.gist)
+      ? `<div class="ol-hl"><p class="ol-hlt">${word(hlData.kind)}<small class="ol-sum" title="AI가 쪽지를 읽고 쓴 요약이에요">요약</small></p><p class="ol-hls">${word(hlData.gist)}</p></div>`
+      : "";
+    let headlinePlaced = false;
+    const sections = list(layout.sections).map((section) => {
+      if (!section || typeof section !== "object" || !word(section.name)) return "";
+      const parts = list(section.parts).map((part) => {
+        if (!part || typeof part !== "object") return "";
+        let body = "";
+        if (word(part.ext)) body = `<div class="ol-ext">${word(part.ext)}</div>`;
+        else {
+          body = foldRuns(list(part.lines).map((item) => {
+            const text = line(item);
+            if (!text) return { html: "" };
+            // A change with both values: old → new on its own row, the sentence grey under it.
+            return word(item.before) && word(item.after)
+              ? { short: false, html: `<div class="ol-arrow"><s>${word(item.before)}</s><span>→</span><b>${word(item.after)}</b></div><ul><li class="ol-li ol-g">${text}</li></ul>` }
+              : { short: short(item), html: `<ul><li class="ol-li${item.paired === true ? " ol-g" : ""}">${text}</li></ul>` };
+          }).filter((row) => row.html), (html, count) => `<details class="ol-more">${more(count)}${html}</details>`);
+        }
+        if (!body) return "";
+        return word(part.sub) ? `<div class="ol-sub"><span>${word(part.sub)}</span><div>${body}</div></div>` : body;
+      }).join("");
+      const box = Object.prototype.hasOwnProperty.call(OUTLINE_BOX_CLASS, section.name.trim()) ? ` ol-c-${OUTLINE_BOX_CLASS[section.name.trim()]}` : "";
+      const lead = parts && headline && !headlinePlaced && section.name.trim() === "학생·학부모 안내" ? (headlinePlaced = true, headline) : "";
+      return parts ? `<section class="ol-row${section.grey === true ? " ol-grey" : ""}${box}"><h3 class="ol-lab">${word(section.name)}</h3><div class="ol-box">${lead}${parts}</div></section>` : "";
+    }).join("");
+    // A sentence no box holds is a text ({runs} when it has a deadline date in it); a table no box holds is {table: [cells]}.
+    const restItems = list(layout.rest).filter((item) => (typeof item === "string" && item.trim()) || cellsOf(item).length || (item && runs(item.runs))).slice(0, 200);
+    const restRows = restItems.map((item) => (typeof item === "string"
+      ? { short: item.length <= OUTLINE_SHORT_CHARS, html: `<li class="ol-li">${esc(item)}</li>` }
+      : cellsOf(item).length ? { short: false, html: `<li class="ol-li">${table(item)}</li>` }
+        : { short: short(item), html: `<li class="ol-li">${runs(item.runs)}</li>` }));
+    // SUMMARY-FOLD-02 (owner 2026-12-03 「화면에서도 일단은 인삿말 맺음말처럼 그밖의 내용도 접혀있어야해… 인쇄눌렀을 때는
+    // 이거 두개가 안보여야해」): on screen 그 밖의 내용 is one closed line with its count, like 인사말·맺음말, and
+    // opens on a click; on paper both are left out (no line at all).
+    const rest = !restItems.length || forPrint ? ""
+      : `<details class="ol-fold ol-restf"><summary>그 밖의 내용 ${restItems.length}줄 <small>프로그램이 채움</small></summary><ul class="ol-restl">${restRows.map((row) => row.html).join("")}</ul></details>`;
+    if (!todo && !sections && !restItems.length) return "";
+    // The header block, from the saved record: never from the AI.
+    const m = meta && typeof meta === "object" ? meta : {};
+    const files = list(m.files).filter((name) => typeof name === "string" && name.trim()).slice(0, 40);
+    // ORIG-HEAD-01 (owner 2026-11-26): the labels of the 원문 tab's head rows.
+    // The same rows as the 메시지 원문 head (ORIG-HEAD-01): 제목 is a row, each file with its size on this PC.
+    const sizes = new Map(list(m.file_rows).filter((row) => row && typeof row.name === "string").map((row) => [row.name, word(row.size)]));
+    const rows = [["제목", word(m.title)], ["발신자", word(m.sender)], ["발송 날짜 및 시간", word(m.sent)], ["수신인", word(m.to)], ["메시지 읽은 시각", word(m.seen)],
+      ["첨부파일", files.map((name) => `${forPrint ? esc(name) : captureFileLinkHtml(name)}${sizes.get(name) ? ` (${sizes.get(name)})` : ""}`).concat(word(m.files_note) ? [word(m.files_note)] : []).join("<br>")]]
+      .filter(([, value]) => value).map(([name, value]) => `<dt>${name}</dt><dd>${value}</dd>`).join("");
+    const head = rows ? `<div class="ol-meta"><dl>${rows}</dl></div>` : "";
+    // FW-HEAD-01: the header rows of a forwarded note ("--- Original Message ---", Sender, Date,
+    // Title, To), kept whole by the backend. One quiet closed line under the header block; its
+    // rows open on a click. On paper the one line only.
+    const forwarded = list(layout.forwarded).filter((block) => block && typeof block === "object").slice(0, 5).map((block) => {
+      const name = `전달된 쪽지${word(block.sender) ? ` · 원래 보낸 사람 ${word(block.sender)}` : ""}${word(block.sent) ? ` · 보낸 때 ${word(block.sent)}` : ""}`;
+      const lines = list(block.rows).filter((text) => typeof text === "string" && text.trim()).slice(0, 12);
+      return forPrint || !lines.length ? `<p class="ol-foldp ol-fwd">${name}</p>`
+        : `<details class="ol-fold ol-fwd"><summary>${name}</summary>${lines.map((text) => `<p>${esc(text)}</p>`).join("")}</details>`;
+    }).join("");
+    const folded = list(layout.folded).filter((text) => typeof text === "string" && text.trim()).slice(0, 100);
+    const fold = !folded.length ? ""
+      : forPrint ? ""
+      : `<details class="ol-fold"><summary>인사말·맺음말 ${folded.length}줄</summary>${folded.map((text) => `<p>${esc(text)}</p>`).join("")}</details>`;
+    // OUTLINE-FOOT-01 (owner 2026-11-26): no colour legend line under the card, on screen or paper.
+    return `<div class="ol">${head}${forwarded}${headline && !headlinePlaced ? headline : ""}${todo}${sections}${rest}${fold}</div>`;
+  } catch (error) {
+    console.error(error);
+    return "";
+  }
+}
+function outlinePrintCss() {
+  // The print document has no app.css: the token values are read from this page, not restated.
+  const style = getComputedStyle(document.documentElement);
+  const tokens = OUTLINE_TOKENS.map((name) => `${name}:${style.getPropertyValue(name).trim()}`).join(";");
+  return `:root{${tokens}}${OUTLINE_CSS}${OUTLINE_PRINT_CSS}`;
+}
+(() => {
+  if (typeof document === "undefined" || !document.head || document.getElementById("ol-style")) return;
+  const style = document.createElement("style");
+  style.id = "ol-style";
+  style.textContent = OUTLINE_CSS;
+  document.head.appendChild(style);
+})();
+/* The card at the top of the 요약 tab. Since HOTKEY-OUT-01 the helper makes the outline after each
+   hotkey press, so the card shows the outline, or one grey line while it is being made.
+   OUTLINE-BTN-01 (owner 2026-11-25, it replaced "the button only when no outline exists"): the
+   card always has one button at the same place, right of the bar under the title. No outline:
+   내용정리 만들기. An outline exists, or the last run failed: 다시 만들기 (a saved outline is
+   replaced only by a new one that passed the checks; a failed run keeps it on the screen). While a
+   run is going: the same button, disabled, 만드는 중…. It is also disabled, with its reason line
+   below, when the chosen company has no key or no usable model, when the note was not saved, or
+   when the note is too short (decided by the backend: outline.short). */
+let capOutlineTimer = null;
+let capOutlineWatch = 0;  // a newer watch (or a stop) ends an older one that is waiting for its answer
+function stopOutlineWatch() {
+  capOutlineWatch += 1;
+  if (capOutlineTimer) { clearTimeout(capOutlineTimer); capOutlineTimer = null; }
+}
+function watchOutline(detail) {
+  // Watching ends when this window closes or shows another message; the run itself goes on and saves.
+  stopOutlineWatch();
+  const watch = capOutlineWatch;
+  let misses = 0;
+  const tick = async () => {
+    capOutlineTimer = null;
+    if (watch !== capOutlineWatch || S.capDetail !== detail || S.mode !== "message") return;
+    let status = null;
+    try { status = await call("capture_summary_status", detail.sourceHash); } catch (_) { status = null; }
+    if (watch !== capOutlineWatch || S.capDetail !== detail || S.mode !== "message") return;
+    if (status && status.state === "running") {
+      // OUTLINE-RETRY-01: the run moved on to another send. The card is read again so its grey
+      // line says which one (loadCaptureDetail starts a new watch while the run is going).
+      const attempt = Number(status.attempt) || 1;
+      if (attempt !== (detail.outlineAttempt || 1)) {
+        detail.outlineAttempt = attempt;
+        await loadCaptureDetail();
+        if (watch !== capOutlineWatch) return;   // a new watch took over
+      }
+      capOutlineTimer = setTimeout(tick, 2500);
+      return;
+    }
+    if (!status && ++misses < 5) { capOutlineTimer = setTimeout(tick, 5000); return; }
+    detail.outlineBusy = false;
+    await loadCaptureDetail();
+  };
+  capOutlineTimer = setTimeout(tick, 2500);
+}
+// ONE-AGAIN-BUTTON-01 (owner 2026-12-04): the card has one button, [다시 분석] (captureReanalyzeHtml). The
+// [다시 정리하기] / first-time [내용 정리하기] button, its state and its press handler are gone: [다시 분석] makes the
+// 요약정리 of a note with or without one, with or without attachments. Why a 요약정리 cannot be made (no AI
+// chosen, no key, no saved text, a short note) stays the card's own notice line.
+function captureOutlineCardHtml(d) {
+  const g = d.outline && typeof d.outline === "object" ? d.outline : {};
+  const run = g.run && typeof g.run === "object" ? g.run : {};
+  const busy = Boolean(S.capDetail?.outlineBusy) || run.state === "running";
+  const drawn = g.layout ? outlineHtml(g.layout, false, g.meta) : "";
+  const short = g.short === true;
+  // While a run goes on, one grey line says so (and which send it is waiting for, OUTLINE-RETRY-01).
+  // AI-SHOWN-01 (owner 2026-12-02): the AI and model this run sends to, at the head of the same grey line.
+  const aiShown = busy && typeof run.ai_label === "string" && run.ai_label ? `${run.ai_label} · ` : "";
+  const progress = busy ? `${aiShown}정리하는 중… ${typeof run.wait_text === "string" && run.wait_text ? run.wait_text : "이 창을 닫아도 계속 정리해요."}` : "";
+  const blocked = !g.has_source ? "이 기록은 메시지 원문이 저장되지 않아 내용 요약정리를 만들 수 없어요."
+    : g.key_missing ? "[연결] → AI 연결 탭에서 API 키를 넣어 주세요."
+    : !g.ready ? "[연결] → AI 연결에서 내용 요약정리에 쓸 AI 모델을 골라 주세요." : "";
+  // A short note: one grey line (nothing for the teacher to do), not an amber one.
+  const failed = !busy && run.state === "failed" && typeof run.text === "string" ? run.text : "";
+  // The reason a disabled button cannot work, and the last run's failure. A failed re-make keeps
+  // the saved outline below these lines.
+  // OUTLINE-NOTE-02 (owner 2026-12-04, replaces OUTLINE-NOTE-01's place on the heading line, where a long
+  // sentence was cut with an ellipsis): every notice of this card is a full-width line of its own under the
+  // heading row, wrapped and never cut. Amber for what the teacher has to act on, grey for progress.
+  const headNote = (text, warn, live) => (text ? `<p class="cap-head-note${warn ? " warn" : ""}"${live ? ' role="status"' : ""}>${esc(text)}</p>` : "");
+  const shortNote = short && g.has_source ? headNote(typeof g.short_text === "string" ? g.short_text : "") : "";
+  const lines = shortNote + (blocked && !shortNote ? headNote(blocked, true) : "") + headNote(failed, true, true);
+  // A value of the diagram method this replaced, or one that cannot be read: one grey line, no drawing.
+  const picture = g.layout
+    ? (drawn
+      ? `<div class="cap-outline-body">${drawn}</div>`
+      : `<p class="cap-outline-note">내용 요약정리를 표시하지 못했어요. 위의 [다시 분석]을 눌러 주세요.</p>`)
+    : g.legacy === true && !busy ? `<p class="cap-outline-note">${esc(typeof g.legacy_text === "string" ? g.legacy_text : "")}</p>` : "";
+  const readNote = g.layout && drawn && typeof g.read_text === "string" ? headNote(g.read_text, true) : "";
+  const notes = headNote(progress, false, true) + lines + readNote;
+  return `<section class="cap-card cap-outline"><div class="cap-card-head"><h2>${esc(CAP_NAMES.summaryTab)}</h2><span class="cap-card-acts">${captureReanalyzeHtml(d)}</span></div>
+    ${notes ? `<div class="cap-head-notes">${notes}</div>` : ""}${picture}${captureReanalyzeFootHtml(d)}</section>`;
+}
+function captureSummaryTabHtml(d) {
+  // MSG-ITEMS-01 (owner 2026-11-27): this tab is the outline card (and the shortened long text). What was
+  // registered is the third tab's table, where each row now carries its own text.
+  const long = d.long_summary
+    ? `<section class="cap-card"><div class="cap-card-head"><h2>긴 글을 줄인 내용</h2><span class="cap-card-side">글이 길어 AI가 이렇게 줄여서 분석했어요</span></div>
+        <p class="cap-text">${esc(d.long_summary)}</p></section>` : "";
+  return captureOutlineCardHtml(d) + long;
+}
+// What the AI wrote for one registered item (a calendar event's description, a task's notes, a notice's
+// text), without the two parts the program adds and the table already shows: the 등록한 시각 line and
+// the 첨부파일 block of file links (the marks are written as code points: no emoji in this file).
+function captureItemNoteText(body) {
+  const lines = String(body || "").replace(/\r\n?/g, "\n").split("\n");
+  const kept = [];
+  let inFiles = false;
+  for (const line of lines) {
+    if (/^[ \t]*(?:\u{1F552}[ \t]*등록한 시각|\u{1F4C1}[ \t]*처리 시각)[ \t]*:/u.test(line)) continue;
+    if (/^[ \t]*\u{1F4CE}[ \t]*첨부파일[ \t]*$/u.test(line)) { inFiles = true; continue; }
+    if (inFiles) {
+      if (/^[ \t]*-[ \t]/.test(line) || !line.trim()) continue;
+      inFiles = false;
+    }
+    kept.push(line);
+  }
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+function captureDecisionButton(d, key, choice, label) {
+  return `<button type="button" class="btn-tonal" data-action="outbox-decision" data-source-hash="${esc(d.source_hash || "")}" data-action-key="${esc(key)}" data-choice="${esc(choice)}">${esc(label)}</button>`;
+}
+function captureRecordTabHtml(d) {
+  const items = Array.isArray(d.items) ? d.items : [];
+  const old = d.decision_old
+    ? `<div class="banner warn cap-ask" role="status"><span>7일이 지나 자동으로 다시 보내지 않아요. 지금 보낼지 골라 주세요.</span>
+        <span class="cap-acts">${captureDecisionButton(d, "", "send", "보내기")}${captureDecisionButton(d, "", "skip", "보내지 않기")}</span></div>` : "";
+  // 실패한 항목 다시 시도 keeps its place in the card header; it is disabled unless this record can be retried.
+  const retry = `<button type="button" class="btn-tonal" data-action="cap-retry" data-source-hash="${esc(d.source_hash || "")}" data-when="${esc(d.when || "")}" data-busy-text="다시 처리하는 중…"${d.retry?.available ? "" : " disabled"}>못 한 등록만 다시 보내기</button>`;
+  /* MSG-ITEMS-01 (owner 2026-11-27 「이건 무조건 대안1이지」): one block per thing. Items whose titles are the
+     same after trimming are one block: the title once, the text once, then one line per place it was
+     registered (calendar, tasks, a Chat notice) with its date, registered time, buttons and status chip.
+     Nothing is matched by likeness: a title that equals no other is a block of its own with one line.
+     A line whose own text differs from the block's text shows that text under the line, so nothing that
+     was registered is left out. The status is always the line's, never the block's. */
+  const blocks = [];
+  const byTitle = new Map();
+  items.forEach((item) => {
+    const title = String(item.title || "").trim();
+    let block = title ? byTitle.get(title) : null;
+    if (!block) {
+      block = { title, lines: [] };
+      blocks.push(block);
+      if (title) byTitle.set(title, block);
+    }
+    block.lines.push({ item, note: captureItemNoteText(item.body) });
+  });
+  const blockHtml = (block) => {
+    const lead = block.lines.find((line) => line.item.kind === "calendar" && line.note) || block.lines.find((line) => line.note);
+    const text = lead ? lead.note : "";
+    const rows = block.lines.map(({ item, note }) => {
+      const acts = (item.permission ? '<button type="button" class="btn-tonal" data-action="reauthorize-google">권한 다시 승인</button>' : "")
+        + (Array.isArray(item.choices) ? item.choices : []).map((row) => captureDecisionButton(d, item.key || "", row.choice, row.label)).join("");
+      // item.files: what became of a registered calendar item's Drive files (DRIVE-ATT-01). It is told here, never asked.
+      const why = [item.reason, item.files, item.activity].filter(Boolean).map((line) => `<span class="cap-why">${esc(line)}</span>`).join("");
+      // REG-ITEMS-01: the event's day and time as registered (a task's due day), in pieces that do not break inside.
+      const date = String(item.date_text || "").split(/(?<=\)) /).map((part) => `<span class="cap-nw">${esc(part)}</span>`).join(" ");
+      const own = note && note !== text ? `<span class="cap-item-note">${esc(note)}</span>` : "";
+      return `<tr><td>${esc(item.place || "")}${why}${own}</td><td class="cap-date">${date}</td>
+        <td class="cap-acts-cell"><span class="cap-acts">${acts}</span></td><td class="cap-state-cell">${captureChip(item.status)}</td></tr>`;
+    }).join("");
+    return `<div class="cap-block"><p class="cap-block-title">${esc(block.title || "제목 없음")}</p>
+      ${text ? `<p class="cap-item-note">${esc(text)}</p>` : ""}
+      <table class="cap-table cap-items"><thead><tr><th>등록한 곳</th><th>일정</th><th></th><th class="cap-state-cell">상태</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+  };
+  const registered = `<section class="cap-card"><div class="cap-card-head"><h2>${esc(CAP_NAMES.itemsCard)}</h2><span class="badge n">${items.length}건</span><span class="cap-card-acts">${captureReregisterHtml(d)}${retry}</span></div>
+      ${items.length
+        ? `<p class="cap-say">${esc(d.split_text || "")}</p>
+          ${blocks.map(blockHtml).join("")}
+          ${d.notice_text ? `<p class="cap-foot">${esc(d.notice_text)}</p>` : ""}`
+        : `<p class="cap-say">${esc(d.empty_text || "등록한 내용이 없어요.")}</p>`}${
+        // HOTKEY-OUT-01: kinds that were turned off when this press was processed, as grey lines.
+        (Array.isArray(d.off_lines) ? d.off_lines : []).map((text) => `<p class="cap-foot">${esc(text)}</p>`).join("")}</section>`;
+  const files = Array.isArray(d.attachments?.files) ? d.attachments.files : [];
+  // ATT-TABLE-01 (owner 2026-11-26 「그냥 파일 이름이 잘 보이게 해」): the name (opens on this PC, ATT-OPEN-01) and
+  // Google Drive에서 열기 (always drawn, disabled with its reason). Only a file's problem gets an orange line.
+  const attached = files.length
+    ? `<section class="cap-card"><div class="cap-card-head"><h2>${esc(items.some((item) => item.kind === "calendar") ? CAP_NAMES.filesCard : CAP_NAMES.filesCardPlain)}</h2><span class="badge n">${files.length}개</span></div>
+        <table class="cap-table cap-files"><thead><tr><th>${esc(CAP_NAMES.fileColumn)}</th><th></th></tr></thead>
+          <tbody>${files.map((file, index) => `${
+            // NOTE-MERGE-01: a merged note groups its files by the original note they came with (①에서 온 파일).
+            d.merge && (index === 0 || files[index - 1].origin_no !== file.origin_no)
+              ? `<tr class="mg-from"><td colspan="2">${file.origin_no ? `${mergeNo(file.origin_no)}에서 온 파일` : "그 밖의 파일"}</td></tr>` : ""}<tr><td>${file.name ? captureFileLinkHtml(file.name) : ""}${file.problem ? `<span class="cap-file-problem">${esc(file.problem)}</span>` : ""}</td>
+            <td class="cap-acts-cell"><span class="cap-acts"><button type="button" class="btn-tonal" data-action="cap-drive-open" data-index="${index}" title="${esc(file.cloud_url ? "" : file.drive_why || "")}"${file.cloud_url ? "" : " disabled"}>${file.cloud_download ? "Google Drive에서 내려받기" : "Google Drive에서 열기"}</button></span></td></tr>`).join("")}</tbody></table>
+        ${d.attachments.note ? `<p class="cap-foot">${esc(d.attachments.note)}</p>` : ""}</section>` : "";
+  const attempts = Array.isArray(d.attempts) ? d.attempts : [];
+  // RUN-LOG-HIDE-01 (owner 2026-12-04): no 처리 기록 card for a note handled once with success (the backend decides:
+  // attempts_card is false only then; an older answer without the field keeps the card).
+  const history = d.attempts_card === false ? "" : `<section class="cap-card"><div class="cap-card-head"><h2>처리 기록</h2><span class="badge n">${attempts.length}건</span></div>
+      <table class="cap-table"><thead><tr><th>처리한 때</th><th>결과</th></tr></thead>
+        <tbody>${attempts.map((row) => `<tr><td class="cap-nowrap">${esc(row.when_text || "")}${row.source ? `<span class="cap-why">${esc(row.source)}</span>` : ""}</td><td>${esc(row.summary || "")}${row.reason ? `<span class="cap-why">${esc(row.reason)}</span>` : ""}</td></tr>`).join("")}</tbody></table></section>`;
+  return old + registered + attached + captureDriveCardHtml(d) + history;
+}
+function captureWindowBodyHtml() {
+  const detail = S.capDetail;
+  if (!detail || detail.phase === "loading") return `<p class="sub fill-center">메시지를 불러오는 중이에요…</p>`;
+  if (detail.phase === "missing") return `<p class="sub fill-center">이 메시지의 기록을 찾지 못했어요. 창을 닫고 목록에서 다시 골라 주세요.</p>`;
+  if (detail.phase !== "ready" || !detail.data) return `<p class="sub fill-center">이 메시지의 기록을 읽지 못했어요. 창을 닫고 줄을 다시 눌러 주세요.</p>`;
+  const d = detail.data;
+  const tab = CAP_TABS.some(([key]) => key === detail.tab) ? detail.tab : "original";
+  const body = tab === "summary" ? captureSummaryTabHtml(d) : tab === "record" ? captureRecordTabHtml(d) : captureOriginalTabHtml(d);
+  return captureMetaHtml(d, tab) + captureTabsHtml(d, tab) + body;
+}
+function renderCaptureWindow() {
+  root().innerHTML = homeHtml(true) + windowHtml(CAP_NAMES.list, captureWindowBodyHtml(), true) + toastHtml();
+}
+
+/* 인쇄 — 글자만 넣은 문서를 숨은 iframe에 쓰고 그 문서를 인쇄한다 (출결 창의 나이스 인쇄와 같은 방식).
+   앱의 CSS가 닿지 않는 문서라 인쇄 모양은 여기서 정한다. 메시지에서 온 글은 모두 esc()를 거친다. */
+const CAPTURE_PRINT_CSS = 'body{font-family:"Malgun Gothic",sans-serif;font-size:10.5pt;line-height:1.6;color:#000;margin:0;padding:0 15mm}'
+  + "h1{font-size:15pt;margin:0 0 1mm}h2{font-size:12pt;margin:8mm 0 2mm;padding-bottom:1mm;border-bottom:1px solid #888;break-after:avoid}"
+  + "h3{font-size:10.5pt;margin:5mm 0 1mm;break-after:avoid}p{margin:0 0 2mm}.meta{color:#444;font-size:9.5pt}"
+  // An item (its title, facts and text) stays on one page when it fits, and a heading is never the last line of a page.
+  + ".text{white-space:pre-wrap;overflow-wrap:anywhere}.item{margin:0 0 6mm;break-inside:avoid}"
+  // The body as it looked in Brity (BRITY-FORMAT-01): its own colours and sizes, and the highlight is printed.
+  + ".rich{margin:3mm 0 2mm;background:#fff;color:#000;font-size:10pt;line-height:1.6;print-color-adjust:exact;-webkit-print-color-adjust:exact}"
+  + ".rich p{margin:0 0 .6mm;white-space:pre-wrap;overflow-wrap:anywhere}"
+  // A table of the note (BRITY-TABLE-01): its own grid, header rows repeated on every page, a row never cut in two.
+  + ".rich table{width:auto;max-width:100%;margin:1.5mm 0 2.5mm}.rich th,.rich td{border:1px solid #555;padding:.8mm 1.6mm;vertical-align:middle;word-break:keep-all;overflow-wrap:break-word;background:#fff;font-weight:400}"
+  + ".rich th{text-align:center;white-space:normal}.rich .cap-ctr{text-align:center}.rich .cap-nw p{white-space:nowrap}.rich td p,.rich th p{margin:0}.rich thead{display:table-header-group}"
+  + "table{width:100%;border-collapse:collapse;margin:0 0 3mm}th,td{border:1px solid #888;padding:1.2mm 1.6mm;text-align:left;vertical-align:top;overflow-wrap:anywhere}"
+  + "th{background:#eee;font-weight:600;white-space:nowrap}tr{break-inside:avoid}.facts th{width:24mm}"
+  // A record block (its heading, header row and rows) stays on one page when it fits; when it is longer
+  // than a page the heading, header row and first row still stay together (BOARD-01, owner 2026-11-23).
+  + ".keep{break-inside:avoid}.keep>table>tbody>tr:first-child{break-before:avoid}"
+  // The page margin is 0, so the browser has no room for its own header and footer line (date, title,
+  // the 127.0.0.1 address, page number). The 15mm edge is made inside the document: side padding on the
+  // body, and an empty head and foot of the .sheet table that repeat at the top and bottom of every page.
+  + ".sheet{table-layout:fixed;margin:0}.sheet>thead,.sheet>tfoot{break-inside:avoid}.sheet>tbody>tr{break-inside:auto}"
+  + ".sheet>thead>tr>td,.sheet>tfoot>tr>td,.sheet>tbody>tr>td{border:0;padding:0}.edge{height:15mm}"
+  + "@page{size:A4 portrait;margin:0}";
+// The outline summary, when one was made, is the first thing on a 요약 or 전체 print. The greetings
+// are left out of the paper; one small line says how many lines were.
+function capturePrintOutline(d) {
+  const g = d.outline && typeof d.outline === "object" ? d.outline : {};
+  const drawn = g.layout ? outlineHtml(g.layout, true, g.meta) : "";
+  // PRINT-ONE-TITLE-01 (owner 2026-12-02): the page's own h1 already says 첨부파일 포함 내용 요약정리; no second heading.
+  return drawn ? `${typeof g.read_text === "string" && g.read_text ? `<p class="meta">${esc(g.read_text)}</p>` : ""}${drawn}` : "";
+}
+function capturePrintOriginal(d) {
+  const whole = d.original || {};
+  // NOTE-MERGE-01: the originals of a merged note, each under its number.
+  if (Array.isArray(whole.merged) && whole.merged.length) {
+    return whole.merged.map((one) => `<h2>${esc(String(one?.no || ""))} 메시지 원문</h2>${capturePrintOriginalOne(one || {})}`).join("");
+  }
+  return capturePrintOriginalOne(whole);
+}
+function capturePrintOriginalOne(o) {
+  // PRINT-ONE-TITLE-01: the page's h1 is 메시지 원문; no second 원문 heading under it.
+  if (!o.saved) return `<p>${esc(o.missing_text || "")}</p>`;
+  // ORIG-NO-ATT-TEXT-01: the note's head rows and body only; no text read out of the attachments.
+  const rich = o.body ? captureRichBodyHtml(o, true) : "";
+  const head = o.head ? captureHeadRowsHtml(o.head, true) : rich && o.formatted.head ? `<p class="text">${esc(o.formatted.head)}</p>` : "";
+  const text = rich ? `${head}<div class="rich">${rich}</div>` : o.body ? `${o.head ? head : ""}<p class="text">${esc(o.body)}</p>` : "";
+  return text;
+}
+function capturePrintSummary(d) {
+  // MSG-ITEMS-01: the registered items are no longer part of this tab or its print.
+  return d.long_summary ? `<h2>긴 글을 줄인 내용</h2><p class="text">${esc(d.long_summary)}</p>` : "";
+}
+function printCapture(d, part) {
+  const title = { original: "메시지 원문", summary: CAP_NAMES.summaryTab }[part] || "메시지";
+  const meta = [`처리한 때 ${d.when_text || ""}`, d.sender_text || "", d.status?.label ? `상태 ${d.status.label}` : ""].filter(Boolean).join(" · ");
+  const outline = part === "original" ? "" : capturePrintOutline(d);
+  // Which message this is: the outline's own header block (title, sender, time) when it is
+  // printed, else the saved first words (which start with a file name for a note without a subject).
+  const which = part === "summary" && d.preview && !(outline && d.outline && d.outline.meta && d.outline.meta.title)
+    ? `<p class="meta">${esc(d.preview)}</p>` : "";
+  const body = outline + (part === "summary" ? "" : capturePrintOriginal(d))
+    + (part === "original" ? "" : capturePrintSummary(d));
+  const frame = document.createElement("iframe");
+  frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0";
+  document.body.appendChild(frame);
+  const w = frame.contentWindow;
+  w.document.open();
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${CAPTURE_PRINT_CSS}${outline ? outlinePrintCss() : ""}</style></head><body><table class="sheet"><thead><tr><td><div class="edge"></div></td></tr></thead><tfoot><tr><td><div class="edge"></div></td></tr></tfoot><tbody><tr><td><h1>${esc(title)}</h1><p class="meta">${esc(meta)}</p>${which}${body}</td></tr></tbody></table></body></html>`);
+  w.document.close();
+  setTimeout(() => { w.focus(); w.print(); setTimeout(() => frame.remove(), 1000); }, 100);
+}
+async function reloadCaptureViews(page, markFresh) {
+  await Promise.all([
+    S.mode === "message" ? loadCaptureDetail() : null,
+    loadCapturePage(page, { quiet: true, markFresh }),
+  ]);
+}
+bindActions({
   "cap-page": (el) => {
     const page = Number(el.dataset.page || 1);
     if (page >= 1 && page <= S.capsTotalPages && page !== S.capsPage) loadCapturePage(page);
+  },
+  "cap-open": (el) => openCaptureDetail(String(el.dataset.sourceHash || ""), String(el.dataset.when || "")),
+  // NOTE-MERGE-01. A press on the box or its cell ends here, so it never opens the note. The pick itself is
+  // taken from the box's change event below.
+  "cap-pick-area": () => {},
+  "cap-merge": async () => {
+    const hashes = [...S.capPicks];
+    if (hashes.length < 2 || S.mode !== "home") return;
+    const plan = await call("capture_merge_plan", hashes);
+    if (!plan || !plan.ok) { setBanner("warn", (plan && plan.reason) || "통합할 쪽지를 확인하지 못했어요. 원인은 아직 확인하지 못했어요."); return; }
+    S.mergeAsk = { hashes, plan };
+    render();
+    requestAnimationFrame(() => { const cancel = document.querySelector(".mg-dialog [data-action='merge-cancel']"); if (cancel) cancel.focus(); });
+  },
+  "merge-cancel": () => { S.mergeAsk = null; render(); },
+  "merge-go": async () => {
+    const ask = S.mergeAsk;
+    if (!ask) return;
+    let result = null;
+    try { result = await call("capture_merge", ask.hashes); }
+    finally { if (S.mergeAsk === ask) S.mergeAsk = null; }
+    if (result && result.state === "queued") {
+      S.capPicks.clear();
+      showToast(`쪽지 ${Number(result.count || ask.plan.count || 0)}개를 통합하기 시작했어요. 끝나면 목록 맨 위에 나와요.`);
+      startCapturePoll();
+      return;
+    }
+    setBanner("warn", (result && result.message) || "통합을 시작하지 못했어요. 원인은 아직 확인하지 못했어요.");
+  },
+  "cap-tab": (el) => {
+    const tab = String(el.dataset.tab || "original");
+    if (!S.capDetail || S.capDetail.tab === tab) return;
+    S.capDetail.tab = tab;
+    render();
+    const body = document.querySelector(".win-body");
+    if (body) body.scrollTop = 0;
+  },
+  "cap-print": (el) => {
+    const d = S.capDetail && S.capDetail.phase === "ready" ? S.capDetail.data : null;
+    const part = String(el.dataset.part || "");
+    if (d && (part === "original" || part === "summary")) printCapture(d, part);
+  },
+  // The Drive file of one attachment, opened in the browser through the https-only open_url path.
+  "cap-drive-open": async (el) => {
+    const d = S.capDetail && S.capDetail.phase === "ready" ? S.capDetail.data : null;
+    const files = Array.isArray(d?.attachments?.files) ? d.attachments.files : [];
+    const url = String(files[Number(el.dataset.index)]?.cloud_url || "");
+    if (url) await call("open_url", url);
+  },
+  // ATT-OPEN-01: one attachment of the opened note, from this PC (or its Drive link when this PC lost it).
+  "cap-file-open": async (el) => {
+    const d = S.capDetail && S.capDetail.phase === "ready" ? S.capDetail.data : null;
+    const name = String(el.dataset.name || "");
+    if (!d || !name) return;
+    const result = await call("capture_open_attachment", String(d.source_hash || ""), name);
+    if (result && typeof result.message === "string" && result.message) showToast(result.message);
+  },
+  // REANALYZE-01: one press asks the helper once (the bridge refuses a second ask while the first runs).
+  "cap-reanalyze": async () => {
+    const detail = S.capDetail;
+    const d = detail && detail.phase === "ready" ? detail.data : null;
+    if (!d || !d.reanalyze?.available) return;
+    const result = await call("capture_reanalyze", String(d.source_hash || ""));
+    if (S.capDetail !== detail) return;
+    if (result && result.state === "queued") {
+      showToast("다시 분석을 시작했어요. 이 창을 닫아도 계속해요.");
+      await loadCaptureDetail();
+      watchReanalyze(detail);
+      return;
+    }
+    if (result && result.message) setBanner("warn", result.message);
+    await loadCaptureDetail();
+  },
+  // DRIVE-NOTE-FOLDER-01: the note's Drive folder in the browser (https-only open_url path).
+  "cap-drive-folder": async () => {
+    const d = S.capDetail && S.capDetail.phase === "ready" ? S.capDetail.data : null;
+    const url = String(d?.drive_note?.url || "");
+    if (url) await call("open_url", url);
+  },
+  // REREG-01: one press asks the helper once (the bridge refuses a second ask while the first runs).
+  "cap-reregister": async () => {
+    const detail = S.capDetail;
+    const d = detail && detail.phase === "ready" ? detail.data : null;
+    if (!d || !d.reregister?.available) return;
+    const result = await call("capture_reregister", String(d.source_hash || ""));
+    if (S.capDetail !== detail) return;
+    if (result && result.state === "queued") {
+      showToast("AI로 처음부터 다시 등록을 시작했어요. 이 창을 닫아도 계속해요.");
+      await loadCaptureDetail();
+      watchReregister(detail);
+      return;
+    }
+    if (result && result.message) setBanner("warn", result.message);
+    await loadCaptureDetail();
   },
   "cap-retry": async (el) => {
     const result = await call(
@@ -4597,16 +6838,29 @@ bindActions({
     );
     if (result.success) showToast(result.message);
     else setBanner("warn", result.message);
-    await loadCapturePage(1, { quiet: true, markFresh: true });
+    await reloadCaptureViews(1, true);
   },
   "outbox-decision": async (el) => {
     await call("brity_outbox_decide", String(el.dataset.sourceHash || ""), String(el.dataset.actionKey || ""), String(el.dataset.choice || ""));
-    await loadCapturePage(S.capsPage || 1, { quiet: true });
+    await reloadCaptureViews(S.capsPage || 1, false);
   },
+});
+
+// NOTE-MERGE-01: ticking a box. The row and [통합] are updated in place (no redraw: the focus stays on the box).
+document.addEventListener("change", (event) => {
+  const box = event.target;
+  if (!box || !box.matches || !box.matches("#app .mg-ck input[type=checkbox]")) return;
+  const hash = String(box.dataset.sourceHash || "");
+  if (!hash) return;
+  if (box.checked) S.capPicks.add(hash); else S.capPicks.delete(hash);
+  const line = box.closest(".cap-line");
+  if (line) line.classList.toggle("picked", box.checked);
+  syncMergeButton();
 });
 
 /* ---------- 처리 진행 폴링: 평소 2초, active면 0.4초 ---------- */
 let capTimer = null;
+let capBoardStamp = "";   // captures.jsonl's last change seen by the Home poll (BOARD-STAMP-01)
 function stopCapturePoll() { if (capTimer) { clearTimeout(capTimer); capTimer = null; } }
 function startCapturePoll() { if (capTimer || S.capPollBusy) return; capTimer = setTimeout(runCapturePoll, 0); }
 async function runCapturePoll() {
@@ -4618,6 +6872,12 @@ async function runCapturePoll() {
     const p = await call("capture_progress");
     active = p.active === true;
     applyProgress(p);
+    // BOARD-STAMP-01 (OBS-01): a run without a progress card (the helper's later AI send) changed the board.
+    const stamp = typeof p.board_stamp === "string" ? p.board_stamp : "";
+    if (stamp && capBoardStamp && stamp !== capBoardStamp && !active && S.caps !== null) {
+      loadCapturePage(S.capsPage || 1, { quiet: true });
+    }
+    if (stamp) capBoardStamp = stamp;
   } catch (error) { console.error(error); /* 폴링 실패는 다음 틱에 다시 */ }
   finally { S.capPollBusy = false; }
   if (S.mode === "home") capTimer = setTimeout(runCapturePoll, active ? 400 : 2000);
@@ -4648,10 +6908,10 @@ function applyProgress(p) {
 
 /* ---------- 홈 ---------- */
 const CARDS = [
-  { key: "identity", icon: "user", title: "내 정보", detail: "이름 · 학교 · 담임 · 하루 일과" },
-  { key: "timetable", icon: "table", title: "시간표 · 담임학급 학생-학부모 명단", detail: "주간 시간표 · 학생-학부모 명단 · 휴일" },
-  { key: "settings", icon: "sliders", title: "설정", detail: "컴퓨터 준비 · Google 로그인 · 단축키 · 자동 실행" },
-  { key: "connect", icon: "link", title: "연결", detail: "Calendar · Tasks · Gemini 연결 API 키 · 출결" },
+  { key: "identity", icon: "user", title: "내 정보", detail: "이름 · 학년도 · 학교 · 담임 · 하루 일과" },
+  { key: "timetable", icon: "table", title: "시간표 · 담임학급 학생·학부모 명단", detail: "시간표 · 담임학급 학생·학부모 명단 · 휴일·학사일정" },
+  { key: "settings", icon: "sliders", title: "설정", detail: "AI CLI 설치하기 · Google 계정 준비 · 메신저 단축키" },
+  { key: "connect", icon: "link", title: "연결", detail: "Calendar · Tasks · AI 연결 · 출결" },
 ];
 function cardStatus(card) {
   if (checksRetry.dirtyCards.has(card.key)) return checksRetry.failedAt
@@ -4672,7 +6932,7 @@ function cardBadges(card) {
 }
 function cardDetail(card) {
   if (card.key === "connect" && !attendanceUiEnabled()) {
-    return "Calendar · Tasks · Gemini 연결 API 키";
+    return "Calendar · Tasks · AI 연결";
   }
   return card.detail;
 }
@@ -4704,7 +6964,7 @@ async function refreshChecks() {
     && context === accountContext();
   const paint = () => {
     if (S.mode === "home") render();
-    else if (S.mode === "edit" || S.mode === "about" || S.mode === "attendance") {
+    else if (S.mode === "edit" || S.mode === "about" || S.mode === "attendance" || S.mode === "message") {
       // Preserve the open form, including text not yet committed by change.
       const background = document.querySelector("#app > .body");
       if (background) background.outerHTML = homeHtml(true);
@@ -4772,7 +7032,7 @@ function scheduleConnectionRefresh(delay = CONNECTION_REFRESH_INTERVAL_MS) {
   connectionRefreshTimer = setTimeout(async () => {
     connectionRefreshTimer = null;
     // Do not interrupt setup, an edit, or another ongoing read/write.
-    if (!["home", "about"].includes(S.mode) || (!isGoogleReady(S.google) && !googleAuthCheckFailed(S.google))
+    if (!["home", "about", "message"].includes(S.mode) || (!isGoogleReady(S.google) && !googleAuthCheckFailed(S.google))
         || connectionRefreshActive() || connectionRefreshBlocked()) {
       scheduleConnectionRefresh(60000);
       return;
@@ -4788,6 +7048,10 @@ function refreshConnectionStatus(options = {}) {
   connectionRefreshPending = pending;
   attendanceCardMount?.read?.();
   const current = () => connectionRefreshPending === pending && pending.context === googleListContext();
+  // REFRESH-LOG-01: the start and the end of each connection refresh are written to the local diagnostics
+  // file (two fixed words, no account data), so a 30-minute refresh can be confirmed afterwards (OBS-03).
+  logAttendanceUiDiagnostic({ event: "connection_refresh", state: "running" });
+  let ended = "blocked";   // left early: the account is not ready or the read no longer belongs to this screen
   pending.promise = (async () => {
     try {
       const status = options.googleStatus || await readGoogleStatus();
@@ -4814,10 +7078,13 @@ function refreshConnectionStatus(options = {}) {
         invalidateCardChecks("connect", "settings");
         await refreshChecks();
       }
+      ended = "success";
     } catch (error) {
+      ended = "error";
       // Account verification failures already update the shared login state.
       if (current() && !(error instanceof StaleAccountResponse)) paintSettingsReadiness();
     } finally {
+      logAttendanceUiDiagnostic({ event: "connection_refresh", state: connectionRefreshPending === pending ? ended : "stale" });
       if (connectionRefreshPending === pending) {
         connectionRefreshPending = null;
         scheduleConnectionRefresh();
@@ -4834,14 +7101,43 @@ function cardPanelRefreshShown() {
   return S.mode === "edit" && S.edit === "timetable" && S.timetableTab === "holidays";
 }
 bindActions({ "card-panel-refresh": () => { attendanceCardMount?.read?.(); } });
-bindActions({ "connection-refresh": () => { syncConnectFields(); return refreshConnectionStatus(); } });
+// The ↻ also asks the chosen AI program's state again (AI-ROWS-01); its own grey badge shows it.
+bindActions({ "connection-refresh": () => { syncConnectFields(); aiCliRecheck(); return refreshConnectionStatus(); } });
+// Owner 2026-12-02: the last answer for this account says it has no school year, and the saved
+// profile says homeroom teacher. A failed read leaves hasAnyYear unread and shows nothing (C6, C8).
+function homeYearMissing() {
+  return attendanceUiEnabled() && isHomeroomTeacher() && isGoogleReady(S.google) && S.google.hasAnyYear === false;
+}
+bindActions({
+  // One answer is not taken as certain: the press reads the account once more. Only a second
+  // "no year" opens the wizard at step 3; a read that fails says so in grey and changes nothing.
+  "year-setup-again": async () => {
+    let status = null;
+    try { status = await call("google_status"); } catch (error) { if (error instanceof StaleAccountResponse) return; }
+    if (status) adoptGoogleStatus(status);
+    if (S.mode !== "home") return;
+    if (!status || typeof S.google?.hasAnyYear !== "boolean") {
+      setBanner("muted", "학년도를 지금 다시 확인하지 못했어요. 원인은 아직 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요.");
+      return;
+    }
+    if (S.google.hasAnyYear) { showToast("학년도를 확인했어요"); render(); return; }
+    if (!(await call("begin_year_setup"))) { render(); return; }
+    accountProfileNeedsReload = true;
+    await reloadAccountProfile();
+  },
+});
 function homeHtml(behind) {
   const info = S.info;
   const visibleChecks = effectiveChecks().filter(
     (row) => attendanceUiEnabled() || row.tab !== "attendance"
   );
   const summary = checkSummary(visibleChecks);
-  const problems = summary.bad;
+  const yearMissing = homeYearMissing();
+  // No green 모두 정상 while the year is missing (C6, C8).
+  const problems = summary.bad + (yearMissing ? 1 : 0);
+  const yearLine = yearMissing
+    ? `<div class="banner warn year-missing" role="status"><span>서버에서 이 계정의 학년도를 찾지 못했어요. 출결을 쓰려면 학년도를 다시 설정해 주세요.</span><button class="btn-tonal" data-action="year-setup-again" data-busy-text="확인 중…">학년도 다시 설정하기</button></div>`
+    : "";
   const pill = checksRetry.dirtyCards.size ? badge(checksRetry.failedAt ? "y" : "n", checksRetry.failedAt ? "변경 사항 확인 필요" : "변경 사항 점검 중…")
     : !S.checks.length ? badge("n", "점검 중…")
     : problems ? badge("y", `확인할 항목 ${problems}개`)
@@ -4850,14 +7146,17 @@ function homeHtml(behind) {
     : summary.unread ? badge("n", S.google?.server_unreachable ? SERVER_UNREACHABLE_TEXT : unreadText(summary.unreadCards))
     : badge("g", "모두 정상");
   const name = (S.profileCache && S.profileCache["선생님이름"]) ? `${S.profileCache["선생님이름"]} 선생님, ` : "";
-  const tiles = attendanceTileHtml() + CARDS.map((card) => {
+  // HOME-GROUP-01 (owner 2026-11-30): the four setup tiles first, then the daily work (the two
+  // attendance tiles and the processed-notes card). DOM order is the visual and the keyboard order.
+  const setupTiles = CARDS.map((card) => {
     const st = cardStatus(card);
     const warn = st.kind === "y" ? " warn" : "";
     return `<button class="tile${warn}" data-action="open-card" data-card="${card.key}">
       <span class="icbox${warn}">${icon(card.icon)}</span>
-      <span class="tx"><span class="tt">${esc(card.title)} ${cardBadges(card)}</span>
+      <span class="tx"><span class="tt"><span class="tn">${esc(card.title)}</span> ${cardBadges(card)}</span>
       <span class="ds">${esc(cardDetail(card))}</span></span></button>`;
   }).join("");
+  const dailyTiles = attendanceTilesHtml();
   const firstNotice = S.firstHomeNotice
     ? `<div class="first-banner"><span><b>모두 준비됐어요.</b> 이제 Brity 메신저에 메시지를 띄우고
         <b>${esc(prettyHotkey(S.draft.bridge.hotkey || DEFAULT_HOTKEY))}</b> 조합을 눌러 보세요 — 구글에 자동으로 정리돼요.</span>
@@ -4870,14 +7169,16 @@ function homeHtml(behind) {
     : "";
   return `<div class="body home-body"${behind ? " inert" : ""}><div class="body-inner"><div class="page">
     ${behind ? "" : bannerHtml()}
+    ${yearLine}
     ${updateBanner}
     ${firstNotice}
     <div class="hero"><span class="hi">${esc(name)}안녕하세요</span><span class="pill">${pill}</span></div>
     ${checksRetry.inflight && S.checks.length ? '<p class="sub" style="margin:-6px 0 10px">다시 확인하고 있어요</p>' : ""}
     ${liveCardHtml()}
-    <div class="tiles">${tiles}</div>
-    <div class="section-h" style="margin-top:22px">처리한 메시지</div>
-    <p class="sub" style="margin:-2px 0 12px">메시지를 정리해서 캘린더와 할일에 등록한 내역이에요</p>
+    <h2 class="home-group">기본 설정</h2>
+    <div class="tiles">${setupTiles}</div>
+    <h2 class="home-group">매일 하는 일</h2>
+    ${dailyTiles ? `<div class="tiles home-daily">${dailyTiles}</div>` : ""}
     ${capListHtml()}
     <div class="infobar"><b>${esc(info.branding.name)} v${esc(info.version)}</b> · ${esc(info.branding.credit)}
       <span class="links">
@@ -4886,7 +7187,7 @@ function homeHtml(behind) {
   </div></div></div>`;
 }
 function renderHome() {
-  root().innerHTML = homeHtml(false) + toastHtml();
+  root().innerHTML = homeHtml(false) + mergeDialogHtml() + toastHtml();
   if (shouldAutoRefreshChecks()) refreshChecks();
   if (!S.profileCache) call("read_profile").then((p) => {
     S.profileCache = p;
@@ -4911,6 +7212,7 @@ function windowHtml(title, body, big) {
         ${S.mode === "edit" && S.edit === "connect" ? connectionRefreshButtonHtml() : ""}
         ${inSettingsWindow() ? settingsRefreshButtonHtml() : ""}
         ${cardPanelRefreshShown() ? `<button type="button" class="win-refresh" data-action="card-panel-refresh" title="새로 읽기" aria-label="새로 읽기">${icon("refresh", "small")}</button>` : ""}
+        ${S.mode === "message" ? capturePrintButtonsHtml() : ""}
         <button class="win-x" data-action="back-home" aria-label="닫기">✕</button></div>
       <div class="win-body"><div class="page">${messages}${body}</div></div>
     </div></div>`;
@@ -4926,6 +7228,7 @@ async function closeWindow(opensAnother = false) {
     if (attendanceSessionEnded) { attendanceSessionEnded = false; checkGoogleOnReturn().catch(reportBackgroundFailure); }
     return true;
   }
+  if (S.mode === "message") { closeCaptureWindow(); return true; }
   if (S.rosterEditor?.busy) return;
   // 이름·이메일을 하나도 넣지 않은 명단은 저장할 것이 없으니 그대로 닫는다(빈 명단 창이 ✕로 닫히지 않던 문제).
   if (S.mode === "edit" && S.edit === "timetable" && S.rosterEditor?.dirty && !S.rosterEditor.rows.some(rosterRowHasStudent)) S.rosterEditor = null;
@@ -4941,6 +7244,8 @@ async function closeWindow(opensAnother = false) {
   S.mode = "home"; S.edit = null; S.banner = null; S.hk = null; render();
   // A linked window came from the attendance window: closing it goes back there (SCREENS).
   if (attendanceReturnPending && !opensAnother) openAttendanceWindow();
+  // A reread of the saved screen waited for this window to close.
+  if (accountProfileNeedsReload && !accountProfileReloadPromise && !opensAnother) reloadAccountProfile().catch(reportBackgroundFailure);
   return true;
 }
 /* 저장 상태 한 줄 — 창 제목 줄에 잠깐 나타난다.
@@ -5060,13 +7365,14 @@ const editInputTargets = new WeakSet();
    그때도 저장하면 홈 점검 결과를 버리게 되어, 되돌아갈 때마다 홈이 처음부터 다시 점검한다. */
 let editDirtyFields = new Set();
 const SCOPED_IDENTITY_FIELDS = new Set([
-  "선생님이름", "학년도", "학교명", "학교급", "담임여부", "담임학년", "담임반", "반이름",
+  "선생님이름", "학년도", "학교명", "학교급", "담임여부", "담임학년", "담임반", "반이름", "부서직책", "담당업무",
   "출근시간", "퇴근시간", "조회시작", "1교시시작", "점심종료시간",
   "월요일마지막교시", "화요일마지막교시", "수요일마지막교시", "목요일마지막교시", "금요일마지막교시",
 ]);
 const SCOPED_CALENDAR_FIELDS = new Set(CAL_LINK_FIELDS.flatMap(([id, name]) => [id, name]));
 const SCOPED_TASK_FIELDS = new Set(TASK_LINK_FIELDS.flatMap(([id, name]) => [id, name]));
-const SCOPED_GEMINI_FIELDS = new Set(["gemini_api_key", "gemini_model"]);
+// AI-PROVIDER-01: the same scoped save carries the company and each company's key, model, effort.
+const SCOPED_GEMINI_FIELDS = new Set([...AI_FIELD_NAMES, ...AI_SUMMARY_FIELDS]);
 const CONNECT_FIELD_PAIRS = Object.fromEntries(
   [...CAL_LINK_FIELDS, ...TASK_LINK_FIELDS].flatMap(([id, name]) => [[id, name], [name, id]])
 );
@@ -5228,7 +7534,7 @@ for (const eventName of ["input", "change"]) {
   document.addEventListener(eventName, (event) => {
     const box = event.target;
     if (box?.dataset?.rosterCell || box?.closest?.(".att")) return;
-    // 학급 단톡방 이름은 치는 즉시 상태로 보관한다 — 폴링 render가 지우지 않게 (검토 C3)
+    // 학급 단체톡 이름은 치는 즉시 상태로 보관한다 — 폴링 render가 지우지 않게 (검토 C3)
     if (box && box.name === "class-space-name") S.spaceDraftName = box.value;
     if (S.mode !== "edit") return;
     const changedField = editedFieldName(box);
@@ -5335,13 +7641,18 @@ async function loadForEdit(key, request) {
   if (grid !== null) S.draft.grid = grid;
   if (settings !== null) {
     S.draft.bridge = Object.assign({}, settings);
+    // Model lists, key checks and rough costs arrive with the saved settings for this visit.
+    S.aiInfo = settings.ai && typeof settings.ai === "object" ? settings.ai : {};
+    delete S.draft.bridge.ai;
+    S.aiKeyStatus = {}; S.aiKeyTouched = {}; S.aiCliChecked = {}; S.aiCliCheckFailed = {};
+    S.aiCliJob = {}; aiCliStopPolls();
     S.hk = {
       current: settings.hotkey || DEFAULT_HOTKEY,
       recording: false,
       status: null,
     };
   }
-  if (key === "connect") S.connectTab = "messenger";
+  if (key === "connect") S.connectTab = "ai";   // the first tab (CONNECT-AI-TAB-01)
   // The roster lives on the server: a new opening reads it again, unless typing or a locked request waits here.
   if (key === "timetable" && S.rosterEditor && !S.rosterEditor.dirty && !S.rosterEditor.busy && !S.rosterEditor.pendingWrite) S.rosterEditor = null;
   // openCard가 화면 소유권을 먼저 settings로 바꾼 뒤 refreshSettingsStatus()를 시작한다.
@@ -5374,7 +7685,7 @@ function renderAbout() {
 async function openCard(key) {
   // 창이 떠 있는 채로 다른 카드를 여는 길(홈 점검의 "설정 열기" 등)은 지금 창을
   // 같은 닫기 흐름(저장 마무리 포함)으로 닫고 나서 연다 — 한 번에 한 창.
-  if (S.mode === "edit" || S.mode === "about" || S.mode === "attendance") {
+  if (S.mode === "edit" || S.mode === "about" || S.mode === "attendance" || S.mode === "message") {
     if (!(await closeWindow(true))) return;
   }
   S.banner = null;
@@ -5415,13 +7726,18 @@ bindActions({
   "open-card": (el) => openCard(el.dataset.card),
   "back-home": () => closeWindow(),
   "open-about": () => { S.mode = "about"; render(); },
-  "open-attendance": () => openAttendanceWindow(),
+  "open-attendance": (el) => openAttendanceWindow(el.dataset.window === "chat" ? "chat" : "att"),
 });
 
-/* ---------- the attendance window (web/attendance.js) ----------
+/* ---------- the attendance windows (web/attendance.js) ----------
    Preact keeps its tree in #att-root, beside #app, because render() replaces #app on every paint.
-   While it is open S.mode is "attendance" and Home paints behind it. */
+   While one is open S.mode is "attendance" and Home paints behind it.
+   WIN-SPLIT-01 (owner 2026-11-27): the same module draws two windows, one at a time. "att" is 출결 (records,
+   reports, 종합); "chat" is Google Chat 보내기 (reminders, links, messenger content). attendanceWindowKind is the
+   one that is open, or was open last: a linked card window returns to it. */
 let attendanceMount = null;
+let attendanceWindowKind = "att";
+let attendanceJump = null;             // { tab? } for the next mount: a jump from the other window.
 let attendanceChatSetupPending = false;
 let attendanceSessionEnded = false;
 let attendanceReturnPending = false;   // A linked window is open and goes back to this window.
@@ -5432,30 +7748,76 @@ function attendanceTileVisible() {
   // unread, which changes nothing (MAIN §7.14): the tile stays, grey.
   return attendanceUiEnabled() && isHomeroomTeacher() && S.google?.hasAnyYear !== false;
 }
+// NOTICE-TAB-01: the notices of today that this PC holds (its own files, no request), for the Google Chat 보내기 tile's
+// "오늘 보낼 안내". Kept with the account context and the day they were read for: another account's or another day's
+// read is never shown. Read again when the tile is painted and the last read is older than HOME_NOTICES_MS.
+const HOME_NOTICES_MS = 30000;
+let homeNotices = null;        // { context, day, out, at }
+let homeNoticesPending = "";   // context + day of the read that is running
+function localDay() {
+  const now = new Date(), two = n => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
+}
+function homeNoticesNow() {
+  const held = homeNotices;
+  return held && held.context === googleListContext() && held.day === localDay() ? held : null;
+}
+function loadHomeNotices(force = false) {
+  if (!attendanceTileVisible() || !isGoogleReady(S.google)) return;
+  const context = googleListContext(), day = localDay(), key = `${context}|${day}`, held = homeNoticesNow();
+  if (homeNoticesPending === key || (!force && held && Date.now() - held.at < HOME_NOTICES_MS)) return;
+  homeNoticesPending = key;
+  call("daily_notices", day)
+    .then(out => { if (context === googleListContext()) { homeNotices = { context, day, out, at: Date.now() }; paintAttendanceTile(); } })
+    .catch(error => { if (context === googleListContext()) homeNotices = { context, day, out: { notes: [], failed: true }, at: Date.now() }; reportBackgroundFailure(error); })
+    .finally(() => { if (homeNoticesPending === key) homeNoticesPending = ""; });
+}
 // A failure here is logged and the tile stays grey: the rest of Home does not depend on it (OBS-09).
-function attendanceTileSummary(answer) {
+function attendanceTileSummary(answer, which) {
   try {
-    return window.TMAttendance.homeSummary(answer);
+    if (which === "chat" && answer) loadHomeNotices();
+    return window.TMAttendance.homeSummary(answer, which, which === "chat" ? homeNoticesNow() : undefined);
   } catch (error) {
     console.error(error);
     return { tone: "muted", text: "확인하지 못했어요", detail: "" };
   }
 }
-function attendanceTileHtml() {
+// WORK-CONNECT-01: the 연결 check's counts from the same whole read as the tiles; null when there is none to judge by.
+function attendanceConnectWork() {
+  const year = currentClassYear();
+  if (!attendanceTileVisible() || year?.phase !== "ready" || year.stale || !window.TMAttendance?.connectWork) return null;
+  try {
+    return window.TMAttendance.connectWork(year.answer);
+  } catch (error) {
+    console.error(error);
+    return null;
+  }
+}
+// TILE-TEXT-01 (owner 2026-12-01): a tile with nothing to do, or not read yet, still says what its window holds,
+// in words taken from that window's tab names, so the sub-line is never empty and the tile keeps its height.
+const ATTENDANCE_TILES = [
+  { which: "att", id: "attendance-tile", title: "출결", icon: "calendar-check", idle: "출결기록하기 · 직접 신고한 출결 기록 · 종합" },
+  { which: "chat", id: "chat-tile", title: "Google Chat 보내기", icon: "message-square", idle: "출결서류 독려 · Brity messenger 내용 · 출결신고 링크" },
+];
+function attendanceTileHtml(tile = ATTENDANCE_TILES[0]) {
   if (!attendanceTileVisible()) return "";
   const year = currentClassYear();
   const reading = googleAuthCheckFailed(S.google) ? false : !isGoogleReady(S.google) || !year || year.phase === "pending";
   const summary = reading ? { tone: "muted", text: "확인 중…", detail: "" }
-    : attendanceTileSummary(year?.phase === "ready" && !year.stale ? year.answer : null);
+    : attendanceTileSummary(year?.phase === "ready" && !year.stale ? year.answer : null, tile.which);
   const kind = summary.tone === "ok" ? "g" : summary.tone === "warn" ? "y" : "n";
-  return `<button class="tile tile-wide" id="attendance-tile" data-action="open-attendance">
-      <span class="icbox">${icon("calendar-check")}</span>
-      <span class="tx"><span class="tt">출결·메신저 ${badge(kind, summary.text)}</span>
-      <span class="ds">${esc(summary.detail || "")}</span></span></button>`;
+  return `<button class="tile" id="${tile.id}" data-action="open-attendance" data-window="${tile.which}">
+      <span class="icbox">${icon(tile.icon)}</span>
+      <span class="tx"><span class="tt"><span class="tn">${esc(tile.title)}</span> ${badge(kind, summary.text)}</span>
+      <span class="ds">${esc(summary.detail || tile.idle)}</span></span></button>`;
 }
+// The two tiles share the first row: 출결 at the left, Google Chat 보내기 immediately to its right.
+function attendanceTilesHtml() { return ATTENDANCE_TILES.map(attendanceTileHtml).join(""); }
 function paintAttendanceTile() {
-  const tile = document.querySelector("#attendance-tile");
-  if (tile) replaceIfChanged(tile, attendanceTileHtml());
+  ATTENDANCE_TILES.forEach((tile) => {
+    const element = document.querySelector(`#${tile.id}`);
+    if (element) replaceIfChanged(element, attendanceTileHtml(tile));
+  });
 }
 function attendancePcInfo() { return attendancePcInfoValue; }
 function readAttendancePcInfo() {
@@ -5463,23 +7825,54 @@ function readAttendancePcInfo() {
   const grade = String(p["담임학년"] || "").trim(), classNumber = String(p["담임반"] || "").trim();
   attendancePcInfoValue = { hasGeminiKey: null, profile: { schoolName: String(p["학교명"] || "").trim(), grade, classNumber,
     classLabel: grade && classNumber ? `${grade}학년 ${classNumber}반` : "", teacherName: String(p["선생님이름"] || "").trim() } };
-  // Only whether a key is here leaves this function, never the key.
+  // Only whether a key is here leaves this function, never the key. AI-ATT-01: AI 출결 입력 uses
+  // the chosen AI, so the key that counts is that company's; a program on this PC has none and
+  // is checked when it runs (the name hasGeminiKey is the attendance window's existing field).
   call("get_messenger_settings")
-    .then(saved => { attendancePcInfoValue = { ...attendancePcInfoValue, hasGeminiKey: Boolean(String(saved?.gemini_api_key || "").trim()) }; })
+    .then(saved => {
+      const chosen = aiProvider(saved || {});
+      attendancePcInfoValue = { ...attendancePcInfoValue,
+        hasGeminiKey: aiIsCli(chosen) || Boolean(String(saved?.[`${chosen}_api_key`] || "").trim()) };
+    })
     .catch(reportBackgroundFailure);
 }
 function mountAttendanceWindow() {
   if (attendanceMount) return;  // One window, one tree.
   const year = currentClassYear();
+  const jump = attendanceJump || {};
+  attendanceJump = null;
   attendanceMount = window.TMAttendance.mount(document.getElementById("att-root"), {
+    window: attendanceWindowKind, startTab: jump.tab || "",
     dataCall, readChatStatus: readClassChat, watchChatStatus: watchClassChat,
+    // CHAT-IMAGE-01: the app's own screenshot of the class-notice card the window drew (PNG, memory only).
+    captureCard: (clips, scale) => call("capture_card_images", clips, scale),
+    // CHAT-IMAGE-01: today's notices out of the saved 종합 정리, and this PC's record of what was sent of them.
+    dailyNotices: (today) => call("daily_notices", today),
+    // LOG-VIEW-01: the notes this PC still has for the note keys of a send in the log (to draw its pages again).
+    noticeNotes: (keys) => call("notice_notes", keys),
+    // SENT-LOG-GROUP-01: the pictures of a notice send, kept on this PC only.
+    noticeImagesSave: (requestId, images, names, year) => call("notice_images_save", requestId, images, names || [], year || 0),
+    noticeImagesList: (requestIds) => call("notice_images_list", requestIds),
+    noticeImagesRead: (requestId) => call("notice_images_read", requestId),
+    noticeImagesPrune: (keep, year, olderThan) => call("notice_images_prune", keep, year, olderThan),
+    noticeBegin: (keys, reader, today, more, students, sig) => call("notice_begin", keys, reader, today, more, students || null, sig || ""),
+    noticeFinish: (keys, reader, requestId, outcome, counts, students) => call("notice_finish", keys, reader, requestId, outcome, counts, students || null),
+    // NOTICE-TAB-01 [삭제]: a notice is taken off today's list for one reader (this PC's record only).
+    noticeSkip: (key, reader, students) => call("notice_skip", key, reader, students || null),
+    saveCard: (images, name) => call("save_card_images", images, name),
     chatSetup: attendanceChatSetupPending,
     aiInput: args => call("attendance_ai_input", args),
+    aiProgress: token => call("attendance_ai_progress", token),
     diagnostic: logAttendanceUiDiagnostic,
     openLinked: openAttendanceLink,
     openSms: (number, text) => call("open_sms", number, text),
     // 모든 학년도 출결 기록 엑셀로 내보내기 lives in the 종합 tab (owner 2026-11-17).
     exportAll: () => call("attendance_export"),
+    // NEIS-SAVE-01: the 나이스 모양 month as xlsx or PDF where the teacher chooses, and Explorer on that file.
+    neisSave: (kind, name, doc) => call("neis_save", kind, name, doc),
+    neisOpenFolder: () => call("neis_open_folder"),
+    // VOICE-WINH-01: the program sends Win+H so Windows voice typing turns on for the AI box.
+    voiceTyping: () => call("voice_typing_press"),
     onClose: () => closeWindow(),
     pcInfo: attendancePcInfo,
     initialRead: year?.phase === "ready" && !year.stale && year.answer?.year ? year.answer : undefined,
@@ -5491,13 +7884,16 @@ function unmountAttendanceWindow() {
   const mounted = attendanceMount;
   attendanceMount = null;
   if (mounted) mounted.unmount();
+  if (mounted) loadHomeNotices(true);   // what was sent or taken off in the window shows on the tile
 }
 function leaveAttendanceWindow() {
   unmountAttendanceWindow();
   if (S.mode === "attendance") { S.mode = "home"; S.edit = null; }
 }
-function openAttendanceWindow() {
+function openAttendanceWindow(kind = attendanceWindowKind, jump = null) {
   if (S.mode === "attendance" || !window.TMAttendance) return;
+  attendanceWindowKind = kind === "chat" ? "chat" : "att";
+  attendanceJump = jump;
   attendanceReturnPending = false;
   attendanceMemoAccount = verifiedGoogleAccount(S.google) || attendanceMemoAccount;
   S.timetableTab = "timetable";  // A link's roster tab ends with that link.
@@ -5515,6 +7911,15 @@ function openAttendanceWindow() {
 async function openAttendanceLink(target) {
   const kind = String(target?.kind || "");
   if (kind === "external") { await call("open_url", String(target.url || "")); return; }
+  // A link pressed inside the embedded 연결 → 출결 card has no attendance window to come back to.
+  const fromWindow = S.mode === "attendance";
+  // WIN-SPLIT-01: a jump between the two windows (a tab of the other one).
+  if (kind === "chat-window" || kind === "attendance-window") {
+    if (!fromWindow) return;
+    leaveAttendanceWindow();
+    openAttendanceWindow(kind === "chat-window" ? "chat" : "att", { tab: String(target.tab || "") });
+    return;
+  }
   // During setup a link inside an embedded card moves between wizard steps; it never opens a dashboard card.
   if (S.mode === "wizard") {
     if (kind === "roster") {
@@ -5525,14 +7930,15 @@ async function openAttendanceLink(target) {
       await goStepAsync(6);
     } else if (kind === "profile") await goStepAsync(3);
     else if (kind === "brity" || kind === "attendance-connect") {
-      S.connectTab = kind === "brity" ? "messenger" : "attendance";
+      // "brity" comes only from the attendance AI's missing-key fix: the key is on the AI 연결 tab now (CONNECT-AI-TAB-01).
+      S.connectTab = kind === "brity" ? "ai" : "attendance";
       if (S.step === 8) render(); else await goStepAsync(8);
     } else if (kind === "reapprove") await actions["reauthorize-google"]();
     else if (kind === "relogin") await signInAgainFromAttendance();
     return;
   }
   leaveAttendanceWindow();
-  attendanceReturnPending = true;
+  attendanceReturnPending = fromWindow;
   try {
     if (kind === "roster") {
       const student = target.studentId && currentClassYear()?.answer?.students?.find(row => row.id === target.studentId);
@@ -5547,7 +7953,7 @@ async function openAttendanceLink(target) {
     } else if (kind === "attendance-connect") {
       await openCard("connect"); S.connectTab = "attendance"; render();
     } else if (kind === "brity") {
-      await openCard("connect");
+      await openCard("connect");   // opens on the AI 연결 tab, where the missing key is entered (CONNECT-AI-TAB-01)
     } else if (kind === "profile") {
       await openCard("identity");
     } else if (kind === "reapprove") {
@@ -5618,6 +8024,8 @@ document.addEventListener("mousedown", (event) => {
 document.addEventListener("click", (event) => {
   if (!backdropPressed) return;
   backdropPressed = false;
+  // A double-click on a board row: its second click lands on the backdrop of the window just opened.
+  if (S.mode === "message" && Date.now() - capDetailOpenedAt < 500) return;
   if (event.target.classList && event.target.classList.contains("win-overlay")) closeWindow();
 });
 /* Esc로 닫기 — 단축키를 새로 누르는 중이면 위쪽의 잡기 전용 리스너가 녹음 취소만 하고
@@ -5627,8 +8035,9 @@ document.addEventListener("keydown", (event) => {
   if (hotkeyCapture.active) return;
   if (attendanceCardMount?.hasDialog()) return;
   if (S.workspaceGuideOpen) { S.workspaceGuideOpen = false; render(); return; }
+  if (S.mergeAsk && S.mode === "home") { S.mergeAsk = null; render(); return; }   // NOTE-MERGE-01: Esc is [취소]
   // The attendance window decides for itself: an open dialog or the selection first (SCREENS).
-  if (S.mode !== "edit" && S.mode !== "about") return;
+  if (S.mode !== "edit" && S.mode !== "about" && S.mode !== "message") return;
   closeWindow();
 });
 
@@ -5771,8 +8180,8 @@ function render() {
     googleLoginResumeContext = null;
     call("gws_login_cancel").catch(() => {});
   }
-  if (S.mode !== "home") stopCapturePoll();
-  document.body.classList.toggle("win-open", S.mode === "edit" || S.mode === "about" || S.mode === "attendance");
+  if (S.mode !== "home") { stopCapturePoll(); S.mergeAsk = null; }
+  document.body.classList.toggle("win-open", S.mode === "edit" || S.mode === "about" || S.mode === "attendance" || S.mode === "message");
   if (S.mode === "loading") {
     root().innerHTML = `<div class="boot">${bootGoogleRecheckWaiting ? esc(BOOT_GOOGLE_RECHECK_MESSAGE) : "여는 중이에요…"}</div>`;
     return;
@@ -5790,9 +8199,11 @@ function render() {
   if (S.mode === "wizard") renderWizard();
   else if (S.mode === "edit") renderEdit(S.edit);
   else if (S.mode === "about") renderAbout();
+  else if (S.mode === "message") renderCaptureWindow();
   else if (S.mode === "attendance") root().innerHTML = homeHtml(true) + toastHtml();  // #app only, never #att-root
   else renderHome();
   lastScreenKey = screenKey();
+  markHotkeyGroups();
   if (sameScreen) {
     if (prevScroll) {
       const nextBody = document.querySelector(".body");
@@ -5939,6 +8350,9 @@ function adoptAppInfo(info) {
   S.step = Math.min(info.step || 1, WIZARD_STEPS.length);
   S.maxStep = Math.min(Math.max(info.max_step || S.step, S.step), WIZARD_STEPS.length);
   S.draft = Object.assign({ profile: {}, grid: null, bridge: {} }, info.draft || {});
+  // Another account's or another start's model lists and key checks are read again.
+  S.aiInfo = null; S.aiKeyStatus = {}; S.aiKeyTouched = {}; S.aiCliChecked = {}; S.aiCliCheckFailed = {};
+  S.aiCliJob = {}; aiCliStopPolls();
 }
 if (window.pywebview && window.pywebview.api) boot();
 else window.addEventListener("pywebviewready", boot);

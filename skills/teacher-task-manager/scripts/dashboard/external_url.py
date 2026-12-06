@@ -55,7 +55,8 @@ def _validated_https_url(value) -> str:
 def with_google_account(url: str, account: str) -> str:
     """Route through account selection, including accounts absent from the browser."""
     parsed = urlsplit(_validated_https_url(url))
-    if parsed.hostname not in {"docs.google.com", "drive.google.com", "chat.google.com", "script.google.com"}:
+    # aistudio.google.com: the Gemini key limit page of the signed-in account (P6f, owner 2026-12-01).
+    if parsed.hostname not in {"docs.google.com", "drive.google.com", "chat.google.com", "script.google.com", "aistudio.google.com"}:
         raise ValueError("Google 자료의 주소를 확인해 주세요.")
     checked = google_account.require_goedu_email(account)
     query = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True)

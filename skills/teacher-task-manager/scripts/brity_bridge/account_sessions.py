@@ -306,6 +306,22 @@ def _own_finished_folders(root, account):
     return found
 
 
+def signin_starts_first_setup(config_dir, email):
+    """Read only: would ``activate_verified`` give this account a folder with no finished setup?
+
+    The same choice as ``activate_verified`` (ACCT-01), without its writes: the account that owns
+    the folder in use stays in it, and an account with exactly one finished folder returns to it.
+    Any other account starts first setup. Nothing is locked, created or changed here.
+    """
+    account = _email(email)
+    root = root_config_dir(config_dir)
+    state = read_state(root)
+    owner = state.get('settings_owner') or _legacy_owner(active_config_dir(root, state))
+    if owner == account:
+        return False
+    return len(_own_finished_folders(root, account)) != 1
+
+
 def _state(root, phase, account='', **extra):
     value = {'managed': True, 'phase': phase, 'account': account,
              'generation': uuid.uuid4().hex, **extra}

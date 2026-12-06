@@ -125,6 +125,11 @@ def _run_background(config_dir) -> None:
             engine.ensure_helper_running,
             lambda: engine.ensure_desktop_shortcut(config_dir, paths.skill_root()),
         )
+        # AI-INSTALL-01: the AI programs that are not on this PC (installed app only, own thread).
+        try:
+            engine.start_ai_cli_auto_install(config_dir)
+        except Exception:  # noqa: BLE001 - an install never stops the app
+            pass
     except Exception:  # noqa: BLE001 - 배경 준비 전체가 화면 실행을 막으면 안 된다
         pass
 

@@ -13,6 +13,7 @@ from typing import NamedTuple
 
 from brity_bridge import (
     account_sessions,
+    analysis_retry,
     attach_read,
     autostart_win,
     capture_store,
@@ -20,12 +21,17 @@ from brity_bridge import (
     hotkey,
     hotkey_win,
     local_attachment_server,
+    message_archive,
+    note_merge,
+    reanalyze,
     outbox,
     paths,
     pipeline,
+    reregister,
     screen_read,
     settings as settings_module,
     status_log,
+    structure_summary,
 )
 
 WM_CLOSE = 0x0010
@@ -161,6 +167,8 @@ class QueuedCapture(NamedTuple):
     attachment_paths: tuple[Path, ...]
     preflight_message: str
     session_token: tuple[str, str] | None = None
+    # REREG-01: the source hash of a saved note the [다시 등록하기] button asked for (no screen capture then).
+    reregister: str = ""
 
 
 class StatusNotice(NamedTuple):
@@ -265,6 +273,8 @@ class TrayApp:
         self._batch_completed = 0
         self._batch_failed = 0
         self._batch_last_failure = ""
+        self._batch_duplicates = 0
+        self._batch_last_duplicate = ""
         self._icon_lock = threading.Lock()
         self.hwnd = None
         self._modifier_listener = None
@@ -293,6 +303,10 @@ class TrayApp:
         self._update_check_running = False  # [새 버전 확인]이 인터넷에 나가 있는 중
         # 메시지 루프가 끝난 까닭 — run_tray가 helper-*.log에 남긴다(PEND-43, R7-3).
         self.exit_reason = ""
+        # AI-RETRY-01: the notes whose busy analysis this helper sends again later (one thread each).
+        self._analysis_wait_lock = threading.Lock()
+        self._analysis_waits: dict[str, threading.Thread] = {}
+        self._reregister_take_lock = threading.Lock()   # REREG-01
 
     # --- 알림 ---
 
@@ -340,6 +354,11 @@ class TrayApp:
                 setter(action)
             except Exception:  # noqa: BLE001
                 pass
+
+    def _press_idle(self) -> bool:
+        """No press is waiting, being read or being handled (DRIVE-BACKFILL-01 goes on only then)."""
+        with self._queue_lock:
+            return not (self._pending_captures > 0 or self._queue_worker_running or self._capture_lock.locked())
 
     def _display_notice(self, notice: StatusNotice, defer_if_busy: bool = True) -> None:
         with self._notice_lock:
@@ -457,6 +476,8 @@ class TrayApp:
                     self._batch_completed = 0
                     self._batch_failed = 0
                     self._batch_last_failure = ""
+                    self._batch_duplicates = 0
+                    self._batch_last_duplicate = ""
                     if self._current_notice is not None and self._current_notice.update_info:
                         self._deferred_notice = self._current_notice
                     self._current_notice = None
@@ -501,7 +522,18 @@ class TrayApp:
                     )
                 except (OSError, ValueError):
                     pass
-            if not capture.ok:
+            if getattr(capture, "format_diagnostic", ""):
+                # Counts only (state, runs, paragraphs, ms): no text (BRITY-FORMAT-01).
+                try:
+                    status_log.append_log(
+                        paths.logs_dir(self.config_dir), True, "capture", "", capture.format_diagnostic
+                    )
+                except (OSError, ValueError):
+                    pass
+            if not capture.ok and capture.reason == screen_read.CHAT_ROOM_REASON:
+                # CHATROOM-01: a chat room is neither saved nor analysed; only the toast says so.
+                failure_message = screen_read.CHAT_ROOM_TEXT
+            elif not capture.ok:
                 retry = screen_read.capture_failure_message(capture.reason)
                 self._enqueue_capture(capture, (), retry, session_token)
             else:
@@ -554,6 +586,8 @@ class TrayApp:
                     self._batch_completed = 0
                     self._batch_failed = 0
                     self._batch_last_failure = ""
+                    self._batch_duplicates = 0
+                    self._batch_last_duplicate = ""
             text = message if not counts else f"{message}\n{counts}"
             self._display_notice(StatusNotice(text, 4.0 if not active_batch else None, None), False)
         if deferred is not None:
@@ -597,6 +631,7 @@ class TrayApp:
                 return
 
             succeeded = False
+            duplicate = False
             result_message = ""
             try:
                 if queued.session_token is None and account_sessions.read_state(self._account_root).get("managed"):
@@ -608,7 +643,12 @@ class TrayApp:
 
                     def emit(step: str, message: str = "") -> None:
                         writer.emit(step, message)
-                        if step in ("analyze", "register"):
+                        if step == "analyze" and message:
+                            # AI-SHOWN-01: the AI and model this note is sent to, on the line above the progress.
+                            self._update_batch_status(
+                                f"{message}\n{queued.sequence}번째 쪽지 · {capture_toast.stage_text(step)}"
+                            )
+                        elif step in ("analyze", "upload", "register"):
                             self._update_batch_status(
                                 f"{queued.sequence}번째 쪽지 · {capture_toast.stage_text(step, message)}"
                             )
@@ -616,7 +656,9 @@ class TrayApp:
                     succeeded = False
                     result_message = ""
                     try:
-                        if queued.preflight_message:
+                        if queued.reregister:
+                            succeeded, duplicate, result_message = self._run_reregister(queued, emit)
+                        elif queued.preflight_message:
                             result_message = queued.preflight_message
                             if queued.capture.ok:
                                 pipeline.record_preflight_failure(
@@ -624,6 +666,8 @@ class TrayApp:
                                     result_message,
                                     "등록하지 않음 · " + result_message,
                                     capture=queued.capture,
+                                    # The only stop before the files are read: a file is not on this PC.
+                                    reason_code="missing",
                                 )
                             else:
                                 pipeline.record_screen_failure(
@@ -631,9 +675,15 @@ class TrayApp:
                                 )
                             emit("fail", result_message)
                         elif queued.capture.attachments:
-                            self._update_batch_status(f"{queued.sequence}번째 쪽지 · 첨부 읽는 중")
+                            # DUP-LAYOUT-01: a note this PC already completed is told from its files'
+                            # fingerprints alone, so its files' text is not read again (owner 2026-11-26).
+                            light = pipeline.completed_screen_record(
+                                self.config_dir, queued.capture, queued.attachment_paths
+                            )
+                            if light is None:
+                                self._update_batch_status(f"{queued.sequence}번째 쪽지 · 첨부 읽는 중")
                             try:
-                                record, note = screen_read.build_screen_record(
+                                record, note = (light, "") if light is not None else screen_read.build_screen_record(
                                     queued.capture,
                                     Path(self.settings.brity_download_dir),
                                     attachment_paths=queued.attachment_paths,
@@ -646,9 +696,18 @@ class TrayApp:
                                     result_message,
                                     "등록하지 않음 · " + result_message,
                                     capture=queued.capture,
+                                    # The real stop reason and what was read before it (ATT-OFFICE-01).
+                                    reason_code=error.reason,
+                                    local_names=tuple(Path(path).name for path in queued.attachment_paths),
+                                    analyzed_names=getattr(error, "read_names", ()),
+                                    skipped_names=getattr(error, "skipped_names", ()),
+                                    unread_names=getattr(error, "unread_names", ()),
+                                    reads=getattr(error, "reads", ()),
                                 )
                                 emit("fail", result_message)
                             else:
+                                record = self._settled(record)
+                                self._take_over_analysis(record.source_hash)
                                 result = pipeline.run_capture_flow(
                                     pipeline.CaptureContext(clipboard_text=None, clipboard_html=None),
                                     self.config_dir,
@@ -657,8 +716,12 @@ class TrayApp:
                                     progress=emit,
                                     attachment_link_ready=self._attachment_link_ready,
                                     attachment_link_failure=self._attachment_link_failure,
+                                    ai_wait_ok=True,
                                 )
+                                duplicate = result.stage == "duplicate"
                                 succeeded = bool(result.ok)
+                                self._start_analysis_wait(record, result, queued.session_token)
+                                self._start_auto_outline(record, result, queued.session_token)
                                 result_message = result.message
                                 if note:
                                     result_message = result_message + "\n" + note
@@ -668,6 +731,8 @@ class TrayApp:
                                 Path(self.settings.brity_download_dir),
                                 attachment_paths=(),
                             )
+                            record = self._settled(record)
+                            self._take_over_analysis(record.source_hash)
                             result = pipeline.run_capture_flow(
                                 pipeline.CaptureContext(clipboard_text=None, clipboard_html=None),
                                 self.config_dir,
@@ -676,15 +741,20 @@ class TrayApp:
                                 progress=emit,
                                 attachment_link_ready=self._attachment_link_ready,
                                 attachment_link_failure=self._attachment_link_failure,
+                                ai_wait_ok=True,
                             )
+                            duplicate = result.stage == "duplicate"
                             succeeded = bool(result.ok)
+                            self._start_analysis_wait(record, result, queued.session_token)
+                            self._start_auto_outline(record, result, queued.session_token)
                             result_message = result.message
                             if note:
                                 result_message = result_message + "\n" + note
                     except Exception:  # noqa: BLE001 - 한 건의 실패가 뒤 메시지를 막으면 안 된다
                         result_message = "처리 중 예상하지 못한 오류가 발생했어요. 다음 쪽지는 계속 처리합니다."
                         try:
-                            pipeline.record_unexpected_failure(self.config_dir, queued.capture)
+                            if not queued.reregister:   # a saved note has no screen capture to record
+                                pipeline.record_unexpected_failure(self.config_dir, queued.capture)
                         except Exception:  # noqa: BLE001 - 기록 실패도 다음 쪽지를 막으면 안 된다
                             pass
                         emit("fail", result_message)
@@ -692,13 +762,424 @@ class TrayApp:
                 result_message = str(error)
             finally:
                 self._capture_queue.task_done()
-                self._complete_queued_capture(queued.sequence, succeeded, result_message)
+                if queued.reregister:
+                    # The message window reads this as the button's result (REREG-01).
+                    reregister.finish(self.config_dir, queued.reregister, succeeded and not duplicate, result_message)
+                self._complete_queued_capture(queued.sequence, succeeded, result_message, duplicate=duplicate)
 
-    def _complete_queued_capture(self, sequence: int, succeeded: bool, message: str) -> None:
+    # ---------- REREG-01: [다시 등록하기] of 처리한 메시지 ----------
+
+    def _reregister_requested(self) -> None:
+        """WM_REREGISTER from the dashboard: claim each waiting request and put its note in the press queue."""
+        threading.Thread(target=self._take_reregister_requests, name="tm-reregister", daemon=True).start()
+
+    def _take_reregister_requests(self) -> None:
+        try:
+            from brity_bridge import note_drive
+
+            note_drive.take_requests(self.config_dir, self.settings)   # DRIVE-NOTE-FOLDER-01: outlines saved elsewhere
+        except Exception:  # noqa: BLE001
+            pass
+        with self._reregister_take_lock:   # two quick messages claim each request once
+            try:
+                config_dir = self.config_dir
+                for source_hash, request in reregister.queued(config_dir):
+                    reregister.claim(config_dir, source_hash, request)
+                    deadline = time.monotonic() + 60.0
+                    while True:
+                        refusal = self._enqueue_reregister(
+                            source_hash, reregister.session_token_of(request),
+                            note_merge.QUEUED_TEXT if reregister.merge_picks(request)
+                            else reanalyze.QUEUED_TEXT if reregister.is_reanalyze(request) else reregister.QUEUED_TEXT)
+                        if refusal != "busy" or time.monotonic() > deadline:
+                            break
+                        time.sleep(2.0)   # the helper is closing a batch or sending an AI retry right now
+                    if refusal:
+                        text = reregister.FULL_TEXT if refusal == "busy" else refusal
+                        reregister.finish(config_dir, source_hash, False, text)
+                        self._show_batch_text(text)
+            except Exception:  # noqa: BLE001 - a request that could not be taken is pressed again
+                pass
+
+    def _enqueue_reregister(self, source_hash: str, session_token, queued_text: str = reregister.QUEUED_TEXT) -> str:
+        """The button's note joins the queue of hotkey presses (one run at a time, the same status window).
+        Returns "" when queued, "busy" when the helper cannot start a batch just now, or a refusal sentence."""
+        start_worker = False
+        with self._queue_lock:
+            if self._pending_captures >= MAX_PENDING_CAPTURES:
+                return reregister.FULL_TEXT
+            continuing_batch = self._batch_total > 0
+            starting_batch = (
+                self._pending_captures == 0 and not self._queue_worker_running and not continuing_batch
+            )
+            if starting_batch:
+                if not self.busy.acquire(blocking=False):
+                    return "busy"
+                self._batch_total = 0
+                self._batch_completed = 0
+                self._batch_failed = 0
+                self._batch_last_failure = ""
+                self._batch_duplicates = 0
+                self._batch_last_duplicate = ""
+            self._batch_total += 1
+            sequence = self._batch_total
+            self._pending_captures += 1
+            self._capture_queue.put_nowait(QueuedCapture(
+                sequence, None, (), "", session_token, reregister=source_hash))
+            if not self._queue_worker_running:
+                self._queue_worker_running = True
+                start_worker = True
+            counts = self._counts_locked()
+        self._show_batch_text(f"{queued_text}\n{counts}")
+        if start_worker:
+            threading.Thread(target=self._drain_capture_queue, daemon=False).start()
+        return ""
+
+    def _run_reregister(self, queued, emit) -> tuple[bool, bool, str]:
+        """One [다시 등록하기] run, inside the account work lock: (ok, duplicate, message). The note is checked
+        again, rebuilt as a press would make it, and handed to the press's own run_capture_flow."""
+        from brity_bridge import capture_view
+
+        config_dir = self.config_dir
+        source_hash = queued.reregister
+        logs = paths.logs_dir(config_dir)
+
+        def log(ok: bool, detail: str) -> None:
+            try:
+                status_log.append_log(logs, ok, "capture", source_hash, f"reregister {detail}")
+            except (OSError, ValueError):
+                pass
+
+        # REANALYZE-01: [다시 분석] re-reads, re-summarizes and fills the Drive folder; it registers nothing.
+        if reregister.is_reanalyze(reregister.read_request(config_dir, source_hash)):
+            return self._run_reanalyze(queued, emit, log)
+        # NOTE-MERGE-01: a [통합] request, or [AI로 처음부터 다시 등록] of a merged note that did not finish.
+        picks = reregister.merge_picks(reregister.read_request(config_dir, source_hash))
+        if picks or note_merge.merge_of(message_archive.load(paths.bridge_state_dir(config_dir), source_hash)):
+            return self._run_merge(queued, emit, picks, log)
+        view = capture_view.reregister_state(config_dir, source_hash, own_request=True)
+        if not view.get("available"):
+            reason = view.get("reason") or ""
+            text = {
+                reregister.REASON_REGISTERED: reregister.ALREADY_TEXT,
+                reregister.REASON_AI_WAIT: reregister.AI_WAIT_TEXT,
+                reregister.REASON_UNSAVED: reregister.UNSAVED_TEXT,
+                reregister.REASON_RUNNING: "이 메시지는 다른 창에서 처리 중입니다. 현재 처리가 끝날 때까지 기다려 주세요.",
+                # NOTE-LOCK-READ-01 (C11): the note could not be read just now; not "busy", not "not failed".
+                reregister.REASON_UNKNOWN: "이 메시지의 지금 상태를 확인하지 못해 다시 등록하지 않았어요. 잠시 뒤 다시 눌러 주세요.",
+            }.get(reason, reregister.NOT_FAILED_TEXT)
+            log(False, "refused=state")
+            emit("fail", text)
+            return False, False, text
+        log(True, "start")
+        try:
+            record, note = reregister.rebuild(config_dir, source_hash, Path(self.settings.brity_download_dir))
+        except reregister.Refused as error:
+            log(False, "refused=rebuild")
+            if error.record_row:
+                with pipeline.capture_trigger(reregister.TRIGGER):
+                    result = pipeline.record_reregister_stop(
+                        config_dir, source_hash, error.message, summary=error.summary, retry=error.retry,
+                        progress=emit)
+                return False, False, result.message
+            emit("fail", error.message)
+            return False, False, error.message
+        except attach_read.AttachmentBlocked as error:
+            log(False, f"refused=attachment-{error.reason}")
+            with pipeline.capture_trigger(reregister.TRIGGER):
+                result = pipeline.record_reregister_stop(
+                    config_dir, source_hash, error.message or "첨부파일을 읽지 못했어요.",
+                    reason_code=error.reason, progress=emit)
+            return False, False, result.message
+        self._take_over_analysis(source_hash)
+        with pipeline.capture_trigger(reregister.TRIGGER):
+            result = pipeline.run_capture_flow(
+                pipeline.CaptureContext(clipboard_text=None, clipboard_html=None),
+                config_dir,
+                self.settings,
+                record=record,
+                progress=emit,
+                attachment_link_ready=self._attachment_link_ready,
+                attachment_link_failure=self._attachment_link_failure,
+                ai_wait_ok=True,
+            )
+        log(bool(result.ok), f"result={result.stage}")
+        self._start_analysis_wait(record, result, queued.session_token)
+        self._start_auto_outline(record, result, queued.session_token)
+        message = result.message + ("\n" + note if note else "")
+        return bool(result.ok), result.stage == "duplicate", message
+
+    def _run_reanalyze(self, queued, emit, log) -> tuple[bool, bool, str]:
+        """REANALYZE-01 (owner 2026-12-03): one [다시 분석] run inside the account work lock: (ok, False, message)."""
+        source_hash = queued.reregister
+        root = self._account_root
+        token = queued.session_token
+
+        def still_current() -> bool:
+            try:
+                return token is None or account_sessions.token(root) == tuple(token)
+            except account_sessions.AccountSessionError:
+                return False
+
+        def progress(text: str) -> None:
+            self._update_batch_status(f"{queued.sequence}번째 쪽지 · {text}")
+
+        log(True, "reanalyze start")
+        self._take_over_analysis(source_hash)
+        ok, message = reanalyze.run(self.config_dir, source_hash, self.settings, still_current=still_current, progress=progress)
+        log(ok, f"reanalyze result={'ok' if ok else 'stopped'}")
+        emit("done" if ok else "fail", message)
+        return ok, False, message
+
+    def _run_merge(self, queued, emit, picks, log) -> tuple[bool, bool, str]:
+        """NOTE-MERGE-01: one [통합] run inside the account work lock: (ok, duplicate, message).
+
+        The merged note's record is written first, then the server removes what the picked notes registered,
+        then the combined text is analysed and registered as a press of the merged note. A removal whose
+        result is not known stops the run before anything is registered; nothing is sent again by itself
+        (C7). A later run (the same rows picked again, or the merged note's own button) asks only for what
+        is not done."""
+        from brity_bridge import capture_view
+
+        config_dir = self.config_dir
+        merged = queued.reregister
+        state_dir = paths.bridge_state_dir(config_dir)
+
+        def stop(text: str) -> tuple[bool, bool, str]:
+            emit("fail", text)
+            return False, False, text
+
+        document = message_archive.load(state_dir, merged)
+        listed = bool(capture_store.read_board_attempts(state_dir, merged, ""))
+        if note_merge.merge_of(document):
+            if listed and not picks:
+                view = capture_view.reregister_state(config_dir, merged, own_request=True)
+                if not view.get("available"):
+                    log(False, "merge refused=state")
+                    return stop(reregister.ALREADY_TEXT if view.get("reason") == reregister.REASON_REGISTERED
+                                else reregister.NOT_FAILED_TEXT)
+        else:
+            planned = note_merge.plan(config_dir, picks)
+            if not planned["ok"] or planned["source_hash"] != merged:
+                log(False, "merge refused=plan")
+                return stop(planned["reason"] or note_merge.NOT_LISTED)
+            if any(leaf.get("files") for leaf in planned["leaves"]):
+                # NOTE-MERGE-01 (2026-12-03): begin() reads every file of the picked notes again.
+                self._update_batch_status(f"{queued.sequence}번째 쪽지 · 첨부 읽는 중")
+            try:
+                document = note_merge.begin(config_dir, planned, self.settings.brity_download_dir)
+            except (OSError, ValueError, TypeError):
+                log(False, "merge refused=record")
+                return stop("통합 기록을 이 컴퓨터에 저장하지 못해 통합하지 않았어요. 아무것도 지우지 않았어요.")
+        log(True, f"merge start notes={len(note_merge.leaves(document))}")
+        self._update_batch_status(f"{queued.sequence}번째 쪽지 · 앞서 등록한 일정·할 일을 지우는 중")
+        outcome = note_merge.remove_registered(config_dir, merged)
+        document = message_archive.load(state_dir, merged)
+        log(bool(outcome["done"]), f"merge removal total={outcome['total']} left={outcome['left']} sent={'yes' if outcome['sent'] else 'no'}")
+        if not outcome["done"]:
+            rows = (note_merge.merge_of(document) or {}).get("removals") or ()
+            # The stop becomes a row of the merged note (and the picked notes leave the list) once something
+            # was removed or a result is not known: that must stay on the screen. A stop that proved nothing
+            # was changed is only said; the rows stay as they were and [통합] can be pressed again.
+            shown = listed or any(row.get("status") in {"removed", "unknown", "asked", "in-progress"} for row in rows)
+            reason, summary = note_merge.removal_stop_text(outcome, document, shown)
+            if not shown:
+                return stop(reason)
+            record = note_merge.build_record(config_dir, merged)
+            with pipeline.capture_trigger(note_merge.TRIGGER):
+                result = pipeline.record_merge_stop(config_dir, record, reason, summary, progress=emit)
+            return False, False, result.message
+        record = note_merge.build_record(config_dir, merged)
+        self._take_over_analysis(merged)
+        with pipeline.capture_trigger(note_merge.TRIGGER):
+            result = pipeline.run_capture_flow(
+                pipeline.CaptureContext(clipboard_text=None, clipboard_html=None),
+                config_dir,
+                self.settings,
+                record=record,
+                progress=emit,
+                attachment_link_ready=self._attachment_link_ready,
+                attachment_link_failure=self._attachment_link_failure,
+                ai_wait_ok=True,
+            )
+        log(bool(result.ok), f"merge result={result.stage}")
+        self._start_analysis_wait(record, result, queued.session_token)
+        self._start_auto_outline(record, result, queued.session_token)
+        # Files the merge could not read again (C11), as a hotkey press says of an unsupported file.
+        note = note_merge.reread_note(message_archive.load(state_dir, merged))
+        return bool(result.ok), result.stage == "duplicate", result.message + ("\n" + note if note else "")
+
+    def _settled(self, record):
+        """The record under its note's saved source_hash (DUP-LAYOUT-01), so the automatic outline
+        below uses the message the press really was. A busy saved message is left to the run itself."""
+        try:
+            return pipeline.settle_note(self.config_dir, record)
+        except Exception:  # noqa: BLE001 - run_capture_flow looks it up again and reports a busy message
+            return record
+
+    # ---------- AI-RETRY-01: a busy analysis is sent again later ----------
+
+    def _take_over_analysis(self, source_hash: str) -> None:
+        """The teacher pressed the hotkey on a note that waits for a later send: this press takes over.
+        The waiting mark is removed, so the waiting thread sends nothing (it checks the mark's token
+        before each send, and a send itself runs under the account work lock this press holds now)."""
+        try:
+            analysis_retry.cancel(self.config_dir, source_hash)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _start_analysis_wait(self, record, result, session_token, token: str = "", config_dir=None) -> None:
+        """Start the one thread that sends this note's analysis again later, when the press ended with
+        the AI server not taking it (FlowResult.ai_wait_next). Never two threads for one note."""
+        next_send = int(getattr(result, "ai_wait_next", 0) or 0) if result is not None else 0
+        if not next_send and not token:
+            return
+        config_dir = config_dir or self.config_dir
+        try:
+            with self._analysis_wait_lock:
+                if not token:
+                    analysis_retry.schedule(config_dir, record.source_hash, next_send)
+                running = self._analysis_waits.get(record.source_hash)
+                if running is not None and running.is_alive():
+                    return   # that thread reads the new mark (same note)
+                thread = threading.Thread(
+                    target=self._analysis_wait_loop, args=(config_dir, record, session_token),
+                    name="tm-analysis-wait", daemon=True)
+                self._analysis_waits[record.source_hash] = thread
+            thread.start()
+        except Exception:  # noqa: BLE001 - the press's own result stands
+            pass
+
+    def _analysis_wait_loop(self, config_dir, record, session_token) -> None:
+        source_hash = record.source_hash
+        root = self._account_root
+        try:
+            while True:
+                job = analysis_retry.read(config_dir, source_hash)
+                if job is None:
+                    return   # taken over by a press, or ended
+                token, next_send = job["token"], job["next"]
+                due = job["due"] if isinstance(job.get("due"), (int, float)) else time.time()
+                if self._outbox_stop.wait(max(0.0, due - time.time())):
+                    return   # the program is ending: the mark stays and a starting helper takes it up
+                if not analysis_retry.owns(config_dir, source_hash, token):
+                    continue   # a press took over (the mark is gone) or a new mark was written
+                try:
+                    if session_token is not None and tuple(account_sessions.token(root)) != tuple(session_token):
+                        return   # another account now: the mark stays in that account's folder
+                except account_sessions.AccountSessionError:
+                    return
+                if not analysis_retry.still_failed(config_dir, source_hash):
+                    analysis_retry.cancel(config_dir, source_hash, token)
+                    return
+                result = None
+                if self.busy.acquire(blocking=False):
+                    try:
+                        with account_sessions.work(root, expected_token=session_token, require_active=False):
+                            if analysis_retry.owns(config_dir, source_hash, token):
+                                settings = settings_module.load_settings(paths.settings_path(config_dir))
+                                result = pipeline.run_capture_flow(
+                                    pipeline.CaptureContext(clipboard_text=None, clipboard_html=None),
+                                    config_dir, settings, record=record,
+                                    attachment_link_ready=self._attachment_link_ready,
+                                    attachment_link_failure=self._attachment_link_failure,
+                                    background_send=next_send,
+                                )
+                    except account_sessions.AccountSessionError:
+                        result = None   # a press or a save holds the account now: try again shortly
+                    finally:
+                        self.busy.release()
+                if not analysis_retry.owns(config_dir, source_hash, token):
+                    continue
+                busy = result is None or (
+                    result.stage == "execute" and result.report is None
+                    and str(result.message).startswith("이 메시지는 다른 창에서 처리 중"))
+                if busy:   # nothing was sent: the same send in 30 seconds
+                    analysis_retry.schedule(config_dir, source_hash, next_send, token, due_in=30.0)
+                    continue
+                if result.ai_wait_next:
+                    analysis_retry.schedule(config_dir, source_hash, result.ai_wait_next, token)
+                    continue
+                analysis_retry.cancel(config_dir, source_hash, token)
+                text = result.message
+                if result.ok and result.stage != "duplicate":
+                    text = "AI가 받아 다시 분석해 등록했어요.\n" + text
+                self.notify("Teacher Manager", text)
+                return
+        except Exception:  # noqa: BLE001 - a background send never stops the helper
+            return
+        finally:
+            with self._analysis_wait_lock:
+                if self._analysis_waits.get(source_hash) is threading.current_thread():
+                    self._analysis_waits.pop(source_hash, None)
+
+    def _resume_analysis_waits(self) -> None:
+        """Take up the waiting marks a closed helper left (AI-RETRY-01): each note once, rebuilt from its
+        saved message. A note that cannot be rebuilt exactly is left to the teacher's next press."""
+        try:
+            config_dir = self.config_dir
+            session_token = account_sessions.peek_token(self._account_root)
+            for source_hash, job in analysis_retry.pending(config_dir):
+                if (not analysis_retry.still_failed(config_dir, source_hash)
+                        or time.time() - float(job.get("due") or 0) > analysis_retry.GIVE_UP_AFTER):
+                    analysis_retry.cancel(config_dir, source_hash, job["token"])
+                    continue
+                record = analysis_retry.saved_record(config_dir, source_hash)
+                if record is None:
+                    analysis_retry.cancel(config_dir, source_hash, job["token"])
+                    continue
+                if analysis_retry.take_pid(config_dir, source_hash, job["token"]):
+                    self._start_analysis_wait(record, None, session_token, token=job["token"], config_dir=config_dir)
+        except Exception:  # noqa: BLE001 - never stops the helper's start
+            pass
+
+    def _start_auto_outline(self, record, result, session_token) -> None:
+        """HOTKEY-OUT-01: one background outline run after the press was handled (registration is
+        already handed over). Its result never changes the press's own result or toast."""
+        try:
+            # DRIVE-NOTE-FOLDER-01 (owner 2026-12-03): every handled note gets its Drive folder (원문 · 첨부파일 ·
+            # 요약정리), whatever was registered, on a thread of its own. A press of a note handled before keeps its
+            # first analysis (DUP-LAYOUT-01) and only gets its folder made or filled.
+            from brity_bridge import note_drive
+
+            note_drive.sync_later(self.config_dir, record.source_hash, settings=self.settings)
+        except Exception:  # noqa: BLE001 - the folder never fails a handled note
+            pass
+        try:
+            if getattr(self.settings, "auto_outline", True) is False:
+                return
+            # The note is stored for these outcomes; another window's press starts its own run.
+            if not (result.ok or result.stage in ("gemini", "check", "execute")):
+                return
+            # Owner 2026-11-25: an analysis the AI server did not take (busy, per-minute limit) still
+            # gets its outline, sent later with the outline's own retries (OUTLINE-RETRY-01). Not
+            # started when it would fail the same way: the day's quota is used up, or the key, the
+            # model or the sign-in of the same company is the problem. The message window keeps its button.
+            reason = getattr(result, "reason", "") if result.stage == "gemini" else ""
+            if reason in structure_summary.NO_AUTO_AFTER_ANALYSIS_REASONS:
+                return
+            # The analysis and the outline share the per-minute limit: the first send waits.
+            delay = structure_summary.AFTER_BUSY_ANALYSIS_DELAY if reason in structure_summary.OUTLINE_RETRY_REASONS else 0.0
+            root = self._account_root
+
+            def still_current() -> bool:
+                try:
+                    return session_token is None or account_sessions.token(root) == tuple(session_token)
+                except account_sessions.AccountSessionError:
+                    return False
+
+            structure_summary.start_auto(self.config_dir, record.source_hash, still_current=still_current, first_delay=delay)
+        except Exception:  # noqa: BLE001 - the outline is extra: it never fails a handled note
+            pass
+
+    def _complete_queued_capture(self, sequence: int, succeeded: bool, message: str, *, duplicate: bool = False) -> None:
         failure_label = self._compact_failure_label(message) if not succeeded else ""
         with self._queue_lock:
             self._pending_captures -= 1
             self._batch_completed += 1
+            if succeeded and duplicate:
+                self._batch_duplicates += 1
+                self._batch_last_duplicate = self._duplicate_label(message)
             if not succeeded:
                 self._batch_failed += 1
                 self._batch_last_failure = failure_label
@@ -706,6 +1187,8 @@ class TrayApp:
             pending = self._pending_captures
         if pending > 0:
             label = f"{sequence}번째 쪽지 완료"
+            if succeeded and duplicate:
+                label = f"{sequence}번째 쪽지 · {self._duplicate_label(message)}"
             if not succeeded:
                 label = f"{sequence}번째 쪽지 · {failure_label}"
             self._show_batch_text(f"{label}\n{counts}")
@@ -713,11 +1196,37 @@ class TrayApp:
             self._show_batch_text(f"{failure_label}\n{counts}")
 
     @staticmethod
+    def _duplicate_label(message: str) -> str:
+        """The first line of the status window for a note this PC already completed (DUP-LAYOUT-01)."""
+        if str(message or "").startswith(pipeline.DUPLICATE_REREAD_MESSAGE):
+            return "이미 처리한 쪽지 · 원문만 새로 읽음"
+        return "이미 처리한 쪽지 · 바뀐 것 없음"
+
+    @staticmethod
     def _compact_failure_label(message: str) -> str:
         """두 줄 상태창의 첫 줄에 들어갈 짧고 구체적인 실패 이유."""
         clean = " ".join(str(message or "").split())
+        if clean.startswith(pipeline.ai_wait_text(1)[:16]):   # AI-RETRY-01: waiting, not failed
+            return clean[:40]
+        # REREG-01: the [다시 등록하기] button's own stops.
+        if clean.startswith(reregister.ALREADY_TEXT[:12]):
+            return "이미 등록한 메시지"
+        if clean.startswith(reregister.AI_WAIT_TEXT[:10]):
+            return "AI 대기 중 · 다시 등록 안 함"
+        if clean.startswith(reregister.UNSAVED_TEXT[:12]) or clean.startswith(reregister.REBUILD_TEXT[:12]):
+            return "원문이 없어 다시 등록 못 함"
+        if clean.startswith(reregister.CHANGED_TEXT[:12]):
+            return "첨부파일이 달라짐"
+        if clean.startswith(reregister.FULL_TEXT[:12]):
+            return "다시 등록 못 함 · 잠시 뒤 다시"
         if "첨부파일을 먼저 내려받" in clean:
             return "첨부파일 내려받기 필요"
+        if "첨부파일" in clean and "다운로드 폴더에서 확인하지 못" in clean:
+            return "첨부파일을 찾지 못함"
+        if "첨부파일" in clean and "크기를 넘" in clean:
+            return "첨부파일이 너무 큼"
+        if "첨부파일" in clean and "읽을 수 없" in clean:
+            return "첨부파일 읽기 실패"
         if "첨부파일" in clean and ("읽지 못" in clean or "열지 못" in clean):
             return "첨부파일 읽기 실패"
         if "예상하지 못한" in clean:
@@ -740,6 +1249,8 @@ class TrayApp:
                 completed = self._batch_completed
                 failed = self._batch_failed
                 last_failure = self._batch_last_failure
+                duplicates = self._batch_duplicates
+                last_duplicate = self._batch_last_duplicate
                 counts = self._counts_locked()
                 deferred = self._deferred_notice
                 self._deferred_notice = None
@@ -747,6 +1258,8 @@ class TrayApp:
                 self._batch_completed = 0
                 self._batch_failed = 0
                 self._batch_last_failure = ""
+                self._batch_duplicates = 0
+                self._batch_last_duplicate = ""
                 try:
                     self.busy.release()
                 except RuntimeError:
@@ -756,6 +1269,10 @@ class TrayApp:
                 label = last_failure or "처리 결과 확인 필요"
             elif failed:
                 label = f"쪽지 {total}건 완료 · 확인 필요 {failed}건"
+            elif duplicates and completed == 1:
+                label = last_duplicate   # owner 2026-11-26: a repeat press said "1건 처리를 마쳤어요"
+            elif duplicates:
+                label = f"쪽지 {completed}건 마침 · 이미 처리한 쪽지 {duplicates}건"
             else:
                 label = f"쪽지 {completed}건 처리를 마쳤어요"
             self._show_batch_text(f"{label}\n{counts}")
@@ -966,6 +1483,32 @@ class TrayApp:
         threading.Thread(target=self._drain_outbox_loop, daemon=True).start()
         # No student DM intake loop: dropped for the absence link (Q-L12, 2026-11-12).
         threading.Thread(target=self._student_report_loop, daemon=True).start()
+        threading.Thread(target=self._ai_cli_update_loop, name="ai-cli-update", daemon=True).start()
+        self._resume_analysis_waits()   # AI-RETRY-01
+        try:
+            reregister.clear_stale(self.config_dir)   # REREG-01: a closed helper's request is not taken up again
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            # DRIVE-NOTE-FOLDER-01: only this process talks to the server for note folders; outlines saved by the
+            # message window while the helper was closed are written to Drive now.
+            from brity_bridge import note_drive
+
+            note_drive.IN_HELPER = True
+            note_drive.take_requests(self.config_dir, self.settings)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            # DRIVE-BACKFILL-01 (owner 2026-12-04): notes without a Drive folder get one by themselves, one at a
+            # time, while no press is being handled. It ends with the helper (the same stop as the other loops).
+            from brity_bridge import note_drive
+
+            threading.Thread(
+                target=note_drive.backfill_loop,
+                args=(lambda: account_sessions.active_config_dir(self._account_root), self._outbox_stop, self._press_idle),
+                name="tm-note-drive-backfill", daemon=True).start()
+        except Exception:  # noqa: BLE001
+            pass
 
         # 도우미 창이 이미 있으므로, 여기서 뜨는 대시보드가 도우미를 또 띄우지 않는다.
         if self.on_ready is not None:
@@ -1019,6 +1562,14 @@ class TrayApp:
                     self.busy.release()
             self._outbox_stop.wait(60)
 
+    def _ai_cli_update_loop(self):
+        """AI-CLI-02, CLI-UPDATE-01: once a day, when no AI call is running, the own update command of
+        each of the three AI programs that is on this PC. Five minutes after start, then a look every hour."""
+        from brity_bridge import ai_cli_setup
+
+        ai_cli_setup.update_loop(
+            lambda: account_sessions.active_config_dir(self._account_root), stop=self._outbox_stop)
+
     def _student_report_loop(self):
         """A notification per new student absence submission (2026-11-11 link design, Q-L11): a look
         30 seconds after helper start, then every 5 minutes. The server is read only when it changed."""
@@ -1057,6 +1608,9 @@ class TrayApp:
             return 0
         if message_id == hotkey_win.WM_HOTKEY_RESUME:
             self._hotkey_paused_until = 0.0
+            return 0
+        if message_id == reregister.WM_REREGISTER:
+            self._reregister_requested()
             return 0
         if message_id == WM_USER_TRAY and (lparam & 0xFFFF) == WM_RBUTTONUP:
             self._show_menu()

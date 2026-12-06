@@ -8,12 +8,21 @@
   --tm-green:#00A05C; --tm-green-text:#087443; --tm-green-soft:#E6F6EE; --tm-green-line:#BDE8D3;
   --tm-amber:#D9820B; --tm-amber-text:#8A5A10; --tm-amber-soft:#FFF4DE; --tm-amber-line:#FFD591; --tm-amber-bg:#FFFDF7;
   --tm-red:#E5503C; --tm-red-text:#A03325; --tm-red-soft:#FDECEC; --tm-red-line:#F6C9C4;
+  /* SUMMARY-COLOR-01 (owner 2026-11-24): the 종합 정리 card only. Text colours, all 4.5:1 or more on white.
+     due = a date, a time or a deadline; key = a key word; the rest = one colour per box
+     (name, the bar left of it, its small labels). Never used for a state, a button or another screen. */
+  --tm-ol-due:#D11A2A; --tm-ol-key:#1E3A8A;
+  --tm-ol-todo:#0F766E; --tm-ol-warn:#B45309; --tm-ol-warn-soft:#FFF1E0; --tm-ol-student:#7E22CE;
+  --tm-ol-change:#4D7C0F; --tm-ol-plan:#0369A1; --tm-ol-contact:#7A4B12; --tm-ol-ref:#475569;
   --tm-overlay:rgba(15,23,42,.45);
   --tm-space-1:4px; --tm-space-2:6px; --tm-space-3:8px; --tm-space-4:12px; --tm-space-5:16px; --tm-space-6:20px; --tm-space-7:24px; --tm-space-8:32px;
   --tm-radius-xs:4px; --tm-radius-sm:6px; --tm-radius-md:8px; --tm-radius-lg:12px; --tm-radius-xl:16px; --tm-radius-pill:999px;
   --tm-shadow-card:0 2px 8px rgba(25,31,40,.05); --tm-shadow-pop:0 6px 18px rgba(25,31,40,.16);
   --tm-shadow-dialog:0 10px 30px rgba(0,0,0,.2); --tm-shadow-toast:0 8px 22px rgba(25,31,40,.25);
   --tm-shadow-window:0 24px 64px rgba(15,23,42,.28);
+  /* BTN-SIZE-01 (owner 2026-12-01): the size of every button, measured on 설정 [로그아웃] (height 30, 13px/600,
+     line 16px, radius 11px, 1px edge + 17px side padding). One rule below uses these; no button sets its own. */
+  --tm-btn-h:30px; --tm-btn-px:17px; --tm-btn-fs:13px; --tm-btn-fw:600; --tm-btn-lh:16px; --tm-btn-r:11px;
 }
 @font-face {
   font-family:"Pretendard Variable";
@@ -32,9 +41,32 @@ button, input, select, textarea { font-family:inherit; }
 .boot { display:flex; align-items:center; justify-content:center; height:100%; color:var(--tm-faint); }
 
 /* 레이아웃 */
-.shell { display:flex; height:100%; }
-.rail { width:208px; flex:none; background:var(--tm-surface); border-right:1px solid var(--tm-line); padding:26px 18px; display:flex; flex-direction:column; }
-.body { flex:1; min-width:0; padding:34px 46px 26px; overflow-y:auto; display:flex; flex-direction:column; }
+.shell { display:flex; flex-direction:column; height:100%; }
+/* WIZARD-STEPS-ROW-01 (owner 2026-12-02): the step list is always one row above the page, at every
+   window width, with an arrow between steps. When the row does not fit, app.js (layoutRail) lays it
+   out as a snake: the first line runs left to right, the next right to left, and an arrow turns
+   down from the end of a line to the start of the next. */
+.rail { position:relative; flex:none; width:100%; padding:12px 24px; text-align:center; background:var(--tm-surface); border-bottom:1px solid var(--tm-line); }
+.rail > .step { display:inline-flex; width:auto; }
+.rail .step { flex:0 0 auto; width:auto; padding:6px 8px; white-space:nowrap; }
+.rail-rows { display:inline-flex; flex-direction:column; max-width:100%; text-align:left; }
+.rail[data-turn-right] .rail-rows { padding-right:30px; }
+.rail[data-turn-left] .rail-rows { padding-left:30px; }
+.rail-row { display:flex; align-items:center; flex-wrap:nowrap; }
+.rail-row.rev { flex-direction:row-reverse; }
+/* Owner 2026-12-03 (WIZARD-STEPS-ROW-02): the lines of the snake sit close together so the list takes little
+   height. The turn arrow on the side needs only 2 x its 9px corner between the two line centres. */
+.rail-row .step { padding-top:4px; padding-bottom:4px; }
+.rail-row + .rail-row { margin-top:2px; }
+/* WIZARD-STEPS-HAND-01 (owner 2026-12-03 「순서도는 마우스 갖다대면 다 손가락으로 바뀌게 해줘」): every step shows the hand. */
+.rail .step, .rail .step:disabled { cursor:pointer; }
+.rail-arrow { flex:0 0 34px; width:34px; display:flex; align-items:center; justify-content:center; }
+.rail-arrow svg { width:22px; height:12px; fill:none; stroke:var(--tm-frame); stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+.rail-arrow.passed svg { stroke:var(--tm-faint); }
+.rail-turns { position:absolute; left:0; top:0; pointer-events:none; overflow:visible; }
+.rail-turns path { fill:none; stroke:var(--tm-frame); stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+.rail-turns path.passed { stroke:var(--tm-faint); }
+.body { flex:1; min-width:0; min-height:0; padding:30px 46px 26px; overflow-y:auto; display:flex; flex-direction:column; }
 .body-inner { flex:1; width:100%; }
 .page { width:100%; max-width:1040px; margin:0 auto; text-align:left; }
 .body > .foot { width:100%; max-width:1040px; margin:28px auto 0; }
@@ -47,7 +79,6 @@ button, input, select, textarea { font-family:inherit; }
 .step.active { color:var(--tm-ink); font-weight:700; }
 .step.active .n { background:var(--tm-blue); border-color:var(--tm-blue); color:#fff; }
 .step-label { min-width:0; line-height:1.35; word-break:keep-all; }
-.rail-tail { margin-top:auto; font-size:12px; color:#B0B8C1; padding:0 2px; }
 
 /* 타이포 */
 h1 { font-size:26px; font-weight:700; letter-spacing:-0.3px; margin:0 0 8px; }
@@ -91,7 +122,7 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .login-account-em { color:var(--tm-red-text); font-weight:800; }
 
 /* 처음 설정 전 가입 준비 */
-.start-lede { max-width:720px; line-height:1.6; }
+.start-lede { max-width:720px; font-size:16px; line-height:1.65; } /* WIZARD-GACCT-TEXT-01: 14.5 -> 16px, step 1 only */
 .prep-list { margin:28px 0 0; border-top:1px solid var(--tm-line); }
 .prep-row { display:grid; grid-template-columns:42px minmax(0,1fr) auto; align-items:center;
   gap:14px; min-height:86px; padding:16px 2px; border-bottom:1px solid var(--tm-line); }
@@ -156,8 +187,6 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
   color:var(--tm-sub); background:var(--tm-surface); font-size:13px; line-height:1.6; }
 .chat-boundary b { color:var(--tm-ink); }
 .student-links { display:flex; align-items:center; justify-content:flex-end; gap:10px; margin-top:18px; }
-/* 색은 달라도 세 버튼(가입 안내·Chat 열기·나중에 설정)의 크기는 같게 */
-.student-links > button { padding:0 24px; border-radius:11px; }
 
 /* 내 정보 — 담임 학년·반 고정 행 */
 .homeroom-cell { align-items:center; }
@@ -180,7 +209,7 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 /* 새 버전 안내 — 홈 맨 위 */
 .update-banner { display:flex; align-items:center; gap:12px; background:var(--tm-blue-soft); border:1px solid #B6D5FB; border-radius:13px; padding:12px 16px; font-size:13.5px; margin-bottom:16px; }
 .update-banner b { color:var(--tm-blue); }
-.update-banner .btn { margin-left:auto; flex:none; padding:0 16px; }
+.update-banner .btn { margin-left:auto; flex:none; }
 
 /* 패널(회색 목록 카드) */
 .panel { background:var(--tm-surface); border:1px solid var(--tm-line); border-radius:16px; padding:4px 18px; }
@@ -210,22 +239,49 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .dot.warn { background:var(--tm-amber-soft); color:var(--tm-amber); }
 
 /* 버튼 */
-.btn { background:var(--tm-blue); color:#fff; font-weight:700; font-size:15.5px; border:none; border-radius:12px; padding:13px 40px; font-family:inherit; cursor:pointer; box-shadow:0 4px 12px rgba(49,130,246,.25); }
+.btn { background:var(--tm-blue); color:#fff; font-family:inherit; cursor:pointer; box-shadow:0 4px 12px rgba(49,130,246,.25); }
 .btn:disabled { background:#B7D4FB; box-shadow:none; cursor:default; }
-.btn-tonal { background:var(--tm-blue-soft); color:var(--tm-blue); font-weight:600; font-size:14px; border:none; border-radius:9px; padding:9px 15px; font-family:inherit; cursor:pointer; white-space:nowrap; }
+.btn-tonal { background:var(--tm-blue-soft); color:var(--tm-blue); font-family:inherit; cursor:pointer; }
 .btn-tonal:disabled { opacity:.55; cursor:default; }
-.btn-quiet { background:var(--tm-fill); color:#333D4B; font-weight:600; font-size:14px; border:1px solid var(--tm-line); border-radius:11px; padding:11px 17px; font-family:inherit; cursor:pointer; }
+.btn-quiet { background:var(--tm-fill); color:#333D4B; font-family:inherit; cursor:pointer; }
 .btn-quiet:disabled { opacity:.55; cursor:default; }
 /* 명단 저장 disabled (owner 2026-11-17): the same grey disabled look as the attendance window buttons, not pale blue. */
 .btn[data-action="roster-save"]:disabled, .btn-tonal[data-action="roster-save"]:disabled { background:var(--tm-fill); color:var(--tm-faint); box-shadow:none; opacity:1; }
 /* 마법사 [이전] 버튼 전용 — 카드 창에는 이 자리에 [< 홈]이 없다 (2026-07-31). */
 .btn-prev { background:none; border:none; color:var(--tm-faint); font-size:17px; font-weight:600; font-family:inherit; cursor:pointer; padding:8px 4px; display:inline-flex; align-items:center; gap:5px; }
-/* Action buttons share the reload button's height; labels only change their width. */
-.btn,.btn-tonal,.btn-quiet,.btn-prev {
+/* BTN-SIZE-01 (owner 2026-12-01 「버튼은 지금 로그아웃, 설치하기 이것들이 딱 예쁘거든 … 통일성 있게 크기를 조정」):
+   every button of the app (these classes here and .att-btn, .att-btn-tonal, .att-btn-quiet of attendance.css) has one
+   size: the --tm-btn-* values of :root. Every one has a 1px edge (transparent on a blue button), so a bordered and an
+   unbordered button are the same size. Labels only change the width. A rule elsewhere may fix a width; none sets a
+   height, padding, font size or radius of its own (exception: the two long buttons that may wrap, below). */
+.btn,.btn-tonal,.btn-quiet,.att-btn,.att-btn-tonal,.att-btn-quiet {
+  display:inline-flex; align-items:center; justify-content:center; gap:5px; box-sizing:border-box;
+  height:var(--tm-btn-h); min-height:var(--tm-btn-h); max-height:var(--tm-btn-h); padding:0 var(--tm-btn-px);
+  border:1px solid transparent; border-radius:var(--tm-btn-r);
+  font-size:var(--tm-btn-fs); font-weight:var(--tm-btn-fw); line-height:var(--tm-btn-lh); white-space:nowrap; flex-shrink:0;
+}
+/* The blue main button keeps its bold label (owner 2026-11-12: bold rather than a darker blue). */
+.btn,.att-btn { font-weight:700; }
+/* Wizard [이전] is a text button, not a button shape. */
+.btn-prev {
   display:inline-flex; align-items:center; justify-content:center; gap:5px;
   height:30px; min-height:30px; max-height:30px; padding-top:0; padding-bottom:0;
   font-size:13px; line-height:16px; white-space:nowrap; flex-shrink:0;
 }
+/* BTN-SURFACE-01, 시안 F (owner 2026-12-01 「아주 딱 좋다. 모든 버튼을 이렇게 바꾸자. 시안 F로 가」): a secondary
+   button takes its look from the surface right under it. On white (a card, a panel, a table cell, a dialog): grey —
+   --tm-fill, a --tm-frame edge, --tm-ink2 text (the 로그아웃 look). On grey (the window, outside the cards): white —
+   --tm-white, a --tm-frame edge, --tm-ink text. Disabled: the same ground and edge, --tm-faint text. Not changed: the
+   blue main buttons (.btn), the blue 발급방법 button (.youtube), and buttons in a coloured box (banner, problem, blue
+   notice, link fallback). */
+.btn-tonal:not(.youtube), .btn-quiet { background:var(--tm-fill); color:var(--tm-ink2); border-color:var(--tm-frame); box-shadow:none; }
+.btn-tonal:not(.youtube):disabled, .btn-quiet:disabled { opacity:1; background:var(--tm-fill); color:var(--tm-faint); border-color:var(--tm-frame); }
+/* The grey surfaces of the windows where secondary buttons sit outside a card. */
+:is(.roster-actions, .section-head, #ai-section > .ai-key-acts) :is(.btn-tonal:not(.youtube), .btn-quiet) { background:var(--tm-white); color:var(--tm-ink); border-color:var(--tm-frame); }
+:is(.roster-actions, .section-head, #ai-section > .ai-key-acts) :is(.btn-tonal:not(.youtube), .btn-quiet):disabled { background:var(--tm-white); color:var(--tm-faint); border-color:var(--tm-frame); }
+/* Coloured boxes keep the buttons as they were (exception f). */
+:is(.banner, .problem-panel, .first-banner, .update-banner, .external-link-fallback, .sheet-guide) .btn-tonal { background:var(--tm-blue-soft); color:var(--tm-blue); border-color:transparent; }
+:is(.banner, .problem-panel, .first-banner, .update-banner, .external-link-fallback, .sheet-guide) .btn-tonal:not(.youtube):disabled { background:var(--tm-blue-soft); color:var(--tm-blue); border-color:transparent; opacity:.55; }
 .save-state { font-size:13.5px; color:var(--tm-faint); }
 /* 가려진 칸의 눈 단추 — 칸 안 오른쪽 끝에 겹쳐 놓는다 */
 .field-with-eye { position:relative; display:block; }
@@ -236,8 +292,6 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .field-eye:hover { color:var(--tm-ink); background:var(--tm-fill); }
 .foot { display:flex; align-items:center; margin-top:28px; }
 .foot .btn, .foot .btn-quiet { margin-left:auto; }
-/* 8단계: 건너뛰기(조용한 버튼)도 본문 두 버튼과 같은 크기로 */
-.foot .btn-quiet { padding:0 24px; }
 /* Why a locked 다음 stays locked, beside it. Grey while reading, amber when the teacher has something to do. */
 .foot-why { flex:1; min-width:0; padding:0 16px; text-align:right; font-size:13px; line-height:1.45; color:var(--tm-sub); overflow-wrap:anywhere; }
 .foot-why.warn { color:var(--tm-amber-text); font-weight:600; }
@@ -273,12 +327,45 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .choice input { accent-color:var(--tm-blue); }
 
 /* 세그먼트 컨트롤 — 라디오를 품은 붙은 칸 스위치 */
-.seg { display:inline-flex; background:var(--tm-fill); border-radius:11px; padding:3px; }
+/* SEG-GROUP-01 (owner 2026-11-27): the track is white with a frame line, so the set reads as one control on
+   the grey window too (the old --tm-fill track could not be told from --tm-window). */
+/* SEG-GROUP-01, SEG-ATT-01 (owner 2026-11-27): one look for every segment control. The colours of the track and of the
+   chosen segment are defined here once; .att-seg (the attendance windows' button segments) keeps only its own sizes. */
+.seg, .att-seg { background:var(--tm-white); border:1px solid var(--tm-frame); }
+.seg { display:inline-flex; border-radius:11px; padding:3px; }
 .seg label { display:flex; align-items:center; padding:8px 16px; font-size:13.5px; font-weight:600; color:var(--tm-sub); border-radius:9px; cursor:pointer; }
 .seg input { position:absolute; opacity:0; width:0; height:0; }
-.seg label:has(input:checked) { background:#fff; color:var(--tm-ink); font-weight:700; box-shadow:0 1px 4px rgba(25,31,40,.12); }
+.seg label:has(input:checked), .att-seg button.att-on { background:var(--tm-blue-soft); color:var(--tm-blue-deep); font-weight:700; }
+.att-seg button:focus-visible { outline:2px solid var(--tm-blue); outline-offset:2px; }
+/* The radio is not drawn, so the keyboard focus (never a mouse click) is shown on its segment: every .seg. */
+.seg label:has(input:focus-visible) { outline:2px solid var(--tm-blue); outline-offset:2px; }
 .check { display:flex; align-items:center; gap:8px; font-size:14.5px; margin:10px 0; }
 .check input { width:17px; height:17px; accent-color:var(--tm-blue); }
+/* HOTKEY-OUT-01: the list of what one hotkey press makes (연결 → Brity 메신저, 처음 설정 8단계). */
+/* HK-CROSS-01 (owner 2026-12-02): a faint cross between the four cells, drawn like the T of the 학생에게 card
+   (STUDENT-CARD-T-01 in attendance.css: 1px --tm-line, the bar stops 24px from the card's sides). The vertical line
+   stops 12px from the card's top and bottom. Below 668px the cells stack (as auto-fit did) and only bars stay. */
+#hotkey-out { container-type:inline-size; }
+.hk-out { --hk-row-gap:var(--tm-space-6); --hk-col-gap:40px; position:relative; padding:var(--tm-space-4) 18px; display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:var(--hk-row-gap) var(--hk-col-gap); align-items:start; }
+.hk-cell { min-width:0; position:relative; }
+.hk-out::after { content:""; position:absolute; left:50%; top:12px; bottom:12px; width:1px; margin-left:-.5px; background:var(--tm-line); }
+.hk-cell:nth-child(n+3)::before { content:""; position:absolute; top:calc(var(--hk-row-gap) / -2); height:1px; background:var(--tm-line); }
+.hk-cell:nth-child(3)::before { left:6px; right:calc(var(--hk-col-gap) / -2); }
+.hk-cell:nth-child(4)::before { left:calc(var(--hk-col-gap) / -2); right:6px; }
+@container (max-width:667px) {
+  .hk-out { grid-template-columns:minmax(0,1fr); }
+  .hk-out::after { display:none; }
+  .hk-cell:nth-child(n+2)::before { content:""; position:absolute; top:calc(var(--hk-row-gap) / -2); left:6px; right:6px; height:1px; background:var(--tm-line); }
+}
+.hk-out .check { margin:var(--tm-space-3) 0; flex-wrap:wrap; }
+.hk-out .check.hk-child { margin-left:25px; }
+/* Boxes with a long name (owner 2026-12-01, HOTKEY-OUT-NAMES-01): the name wraps beside its box, and its reason takes its own line. */
+.hk-out .check > input:is([data-hotkey-out="out_drive_files"],[data-hotkey-out="out_work_tasks"],[data-hotkey-out="out_homeroom_tasks"],[data-hotkey-out="auto_outline"]) + span { flex:1 1 0; min-width:0; word-break:keep-all; }
+.hk-out .check > input:is([data-hotkey-out="out_drive_files"],[data-hotkey-out="out_work_tasks"],[data-hotkey-out="out_homeroom_tasks"],[data-hotkey-out="auto_outline"]) + span + .hk-why { flex-basis:100%; margin-left:25px; }
+.hk-out .check.off { color:var(--tm-faint); }
+.hk-out .hk-why { font-size:12.5px; color:var(--tm-faint); }
+.hk-out .hk-note { margin:0 0 var(--tm-space-3) 25px; font-size:12.5px; line-height:1.5; color:var(--tm-sub); word-break:keep-all; overflow-wrap:anywhere; }
 
 /* 시간표 격자 */
 .grid-table { border-collapse:collapse; margin-inline:auto; }  /* 창 가운데로 */
@@ -300,7 +387,15 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .attendance-account-consent > span { flex:1 1 260px; }
 .attendance-account-consent > button { margin-left:auto; flex:0 0 auto; }
 .banner.warn { background:var(--tm-amber-soft); color:#8a5a10; }
-.banner.muted { background:var(--tm-fill); color:var(--tm-sub); }
+/* A line with its one button at the right end: Home's missing school year and step 9's failed last step (owner 2026-12-02). */
+.banner.year-missing, .banner.finish-failure { align-items:center; }
+.banner.year-missing > span, .banner.finish-failure > span { flex:1 1 auto; min-width:0; }
+.banner.year-missing > button, .banner.finish-failure > button { flex:none; margin-left:auto; }
+.banner.finish-failure { margin:18px 0 0; }
+.banner.muted { background:var(--tm-white); box-shadow:inset 0 0 0 1px var(--tm-line); color:var(--tm-sub); }
+/* NOTICE-GROUND-01: inside a white card or dialog a muted banner keeps the grey fill. */
+.panel .banner.muted, .tile .banner.muted { background:var(--tm-fill); box-shadow:none; }
+.banner.ok { background:var(--tm-green-soft); color:var(--tm-green-text); }
 .attendance-script-permission { align-items:center; flex-wrap:wrap; }
 .attendance-script-permission > span { flex:1 1 240px; }
 .attendance-script-permission > button { margin-left:auto; }
@@ -336,13 +431,36 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .tiles { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:13px; }
 .tile { border:1px solid var(--tm-line); border-radius:18px; padding:16px 18px; background:#fff; box-shadow:0 2px 8px rgba(25,31,40,.05); display:flex; gap:13px; align-items:flex-start; text-align:left; font-family:inherit; cursor:pointer; }
 .tile:hover { border-color:var(--tm-frame); }
-.tile-wide { grid-column:1 / -1; }
 .tile.warn { border:1.5px solid var(--tm-amber-line); background:#FFFDF7; }
 .tile .tx { flex:1; min-width:0; }
-.tile .tt { display:flex; align-items:center; flex-wrap:wrap; gap:8px; font-size:15.5px; font-weight:700; margin:1px 0 4px; }
+/* One type for the Home tile title and the Home notes card title (LIST-HEAD-01, HOME-GROUP-01). */
+.tile .tt, .home-notes-head .tt { font-size:15.5px; font-weight:700; }
+/* HOME-GROUP-01 (owner 2026-11-30): two groups with a small grey label each. The notes card's head is a
+   tile's head that is not a button: same icon box, title and sub-line, no pointer, no hover. */
+.home-group { font-size:13px; font-weight:600; color:var(--tm-ink2); margin:0 2px 8px; }
+.tiles + .home-group { margin-top:24px; }
+.home-notes { margin-top:13px; border:1px solid var(--tm-line); border-radius:18px; background:var(--tm-white); box-shadow:0 2px 8px rgba(25,31,40,.05); overflow:hidden; }
+.home-group + .home-notes { margin-top:0; }
+.home-notes-head { display:flex; gap:13px; align-items:flex-start; padding:16px 18px 12px; cursor:default; }
+/* The same text colour by one rule: a tile is a button and had the button's own colour; the head is a div. */
+.tile, .home-notes-head { color:buttontext; }
+.home-notes-head .tx { flex:1; min-width:0; }
+.home-notes-head .tt { display:block; margin:1px 0 4px; }
+.home-notes-head .ds { font-size:13px; color:var(--tm-faint); }
+.home-notes .panel.cap-board { border:0; border-top:1px solid var(--tm-line); border-radius:0; }
+.tile .tt { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:1px 0 4px; }
 .tile .tt .badge { margin-left:auto; }
 .tile .tt .badge + .badge { margin-left:0; }
 .tile .ds { font-size:13px; color:var(--tm-faint); }
+/* HOME-TILE-SIZE-01 (owner 2026-12-01): the six Home tiles are one size whatever their text or chips say. The title
+   line and the sub-line are one line each; a chip never wraps, a long title or sub-line ends in "…" instead of
+   taking a second line, and every tile has the height of a one-line tile (75px, border-box, also with the
+   1.5px warn border). The two groups are separate grids, so the height is fixed, not left to the grid row. */
+.tile { height:75px; overflow:hidden; }
+.tile .tt { flex-wrap:nowrap; }
+.tile .tt .tn { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.tile .tt .badge { flex:none; white-space:nowrap; }
+.tile .ds { display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .icbox { width:34px; height:34px; border-radius:10px; background:var(--tm-fill); display:flex; align-items:center; justify-content:center; flex:none; }
 .icbox.warn { background:var(--tm-amber-soft); }
 .icbox.warn .ic { stroke:var(--tm-amber); }
@@ -393,49 +511,197 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .sbar { flex:1; height:3px; border-radius:2px; background:var(--tm-line); margin:0 2px 24px; min-width:26px; }
 .sbar.full { background:var(--tm-green); }
 .live-msg { margin-top:14px; font-size:14.5px; font-weight:600; }
+.live-ai { margin:-6px 0 10px; font-size:12.5px; color:var(--tm-sub); }
 .live-msg.ok { color:var(--tm-green-text); }
 .live-msg.bad { color:var(--tm-red-text); }
 
-/* 캡처 관측: 기록 목록 (시안 §②) */
-.cap { border-top:1px solid var(--tm-line); }
-.cap:first-child { border-top:none; }
-.cap-row { display:flex; align-items:center; gap:12px; padding:14px 0; cursor:pointer; width:100%; background:none; border:none; font-family:inherit; font-size:14.5px; text-align:left; color:var(--tm-ink); }
-.dot.bad { background:var(--tm-red-soft); color:var(--tm-red); }
-.dot.try { background:var(--tm-amber-soft); color:var(--tm-amber); }
-.cap-when { color:var(--tm-faint); font-size:13.5px; flex:none; width:88px; font-variant-numeric:tabular-nums; }
-.cap-sum { font-weight:600; color:#333D4B; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+/* 처리한 메시지 게시판 (owner 2026-11-20). 홈의 목록은 메시지 한 건이 한 줄이고, 줄을 누르면 메시지 창이 뜬다. */
+.panel.cap-board { padding:4px 0; overflow:hidden; }
+.cap-board > .row { padding:14px 18px; }
+/* X2 (owner 2026-12-02): 상태 | 메시지 | 발신자 | 수신자 | 첨부. 메시지가 가장 넓고, 발신자·수신자는 한 줄이며 길면 "…". */
+.cap-line { display:grid; grid-template-columns:104px minmax(0,1fr) minmax(0,150px) minmax(0,130px) 40px; column-gap:10px; align-items:center;
+  width:100%; padding:11px 18px; border:0; border-top:1px solid var(--tm-line); background:none;
+  font-family:inherit; font-size:13px; line-height:1.4; color:var(--tm-ink2); text-align:left; }
+.cap-line:first-child { border-top:0; }
+button.cap-line { cursor:pointer; }
+.cap-filler { visibility:hidden; }
+button.cap-line:hover { background:var(--tm-fill); }
+button.cap-line:focus-visible { outline:2px solid var(--tm-blue); outline-offset:-2px; }
+/* NOTE-MERGE-01 (owner 2026-12-02 쪽지 통합): a tick box leads each row; the rest of the row is one button on the
+   row's own columns (subgrid). A picked row is light blue. [통합] sits at the right end of the card's head row. */
+.cap-line.mg-line { grid-template-columns:20px 104px minmax(0,1fr) minmax(0,150px) minmax(0,130px) 40px; }
+div.cap-line.mg-line[data-action] { cursor:pointer; }
+div.cap-line.mg-line[data-action]:hover { background:var(--tm-fill); }
+.cap-line.mg-line.picked, div.cap-line.mg-line.picked[data-action]:hover { background:var(--tm-blue-line); }
+.mg-ck { display:flex; align-items:center; justify-content:center; align-self:stretch; margin:-11px 0 -11px -18px; padding-left:18px; cursor:pointer; }
+.mg-ck input { width:17px; height:17px; margin:0; accent-color:var(--tm-blue); cursor:pointer; }
+.mg-ck input:disabled { cursor:default; }
+.cap-rowbtn { grid-column:2 / -1; display:grid; grid-template-columns:subgrid; align-items:center; min-width:0; margin:0; padding:0; border:0; background:none;
+  font:inherit; color:inherit; text-align:left; cursor:pointer; }
+.cap-rowbtn:focus-visible { outline:2px solid var(--tm-blue); outline-offset:4px; border-radius:var(--tm-radius-xs); }
+.mg-acts { margin-left:auto; align-self:center; display:flex; align-items:center; gap:8px; }
+.mg-acts .btn { min-width:64px; }
+/* 통합 쪽지 창: 제목 아래 번호 붙인 원래 쪽지 줄, 첨부 표의 「①에서 온 파일」 줄. */
+.mg-origins { list-style:none; margin:-4px 0 14px; padding:0; }
+.mg-origins li { display:flex; gap:7px; align-items:baseline; font-size:13.5px; line-height:1.75; color:var(--tm-ink2); }
+.mg-origins .no { flex:none; font-weight:700; color:var(--tm-ink); }
+.mg-origins .tx { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cap-files tr.mg-from td { padding-top:12px; padding-bottom:5px; font-size:13px; font-weight:700; color:var(--tm-ink2); border-bottom:0; }
+.cap-files tr.mg-from:first-child td { padding-top:4px; }
+.mg-no { font-family:"Malgun Gothic",sans-serif; font-size:1.12em; font-weight:700; line-height:1; }
+.mg-origins .no .mg-no { font-size:15px; }
+/* 통합 확인 창 */
+.mg-overlay { position:fixed; inset:0; background:var(--tm-overlay); display:flex; align-items:center; justify-content:center; z-index:50; padding:16px; }
+.mg-dialog { width:min(520px,100%); max-height:calc(100vh - 32px); overflow:auto; background:var(--tm-white); border-radius:var(--tm-radius-xl); box-shadow:var(--tm-shadow-dialog); padding:24px 24px 20px; }
+.mg-dialog h2 { margin:0 0 14px; font-size:17px; font-weight:700; color:var(--tm-ink); }
+.mg-picks { list-style:none; margin:0 0 14px; padding:0; border:1px solid var(--tm-line); border-radius:var(--tm-radius-lg); }
+.mg-pick { display:flex; gap:10px; align-items:flex-start; padding:10px 14px; }
+.mg-pick + .mg-pick { border-top:1px solid var(--tm-line); }
+.mg-pick-n { flex:none; width:20px; height:20px; border-radius:50%; background:var(--tm-fill); color:var(--tm-sub); font-size:12px; font-weight:700; display:flex; align-items:center; justify-content:center; margin-top:1px; }
+.mg-pick-t { min-width:0; display:flex; flex-direction:column; gap:2px; }
+.mg-pick-t b { font-size:14px; font-weight:600; color:var(--tm-ink); overflow-wrap:anywhere; }
+.mg-pick-t small { font-size:12.5px; color:var(--tm-sub); }
+.mg-say { margin:0 0 8px; font-size:13.5px; line-height:1.55; color:var(--tm-ink2); word-break:keep-all; }
+.mg-btns { display:flex; justify-content:flex-end; gap:8px; margin-top:18px; }
+.cap-headline { padding-top:9px; padding-bottom:9px; font-size:12px; font-weight:600; color:var(--tm-sub); }
+.cap-c { min-width:0; word-break:keep-all; overflow-wrap:anywhere; }
+.cap-cut { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cap-msg { display:flex; align-items:center; gap:8px; }
+.cap-preview { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; font-weight:600; color:var(--tm-ink); }
 .badge.b { background:var(--tm-fill); color:var(--tm-ink2); }
-.chev { color:var(--tm-faint); flex:none; font-size:12px; transition:transform .2s; }
-.cap.open .chev { transform:rotate(90deg); }
-.cap-items { display:none; padding:0 0 14px 36px; }
-.cap.open .cap-items { display:block; }
-.item { display:flex; align-items:baseline; gap:8px; font-size:13.8px; padding:5px 0; }
-.item .t { color:var(--tm-faint); flex:none; width:96px; font-size:12.5px; }
-.item .title { color:#333D4B; }
-.item .none { color:var(--tm-faint); }
-.item .res { margin-left:auto; flex:none; font-size:12.5px; font-weight:700; }
-.item .res.ok { color:var(--tm-green-text); }
-.item .res.dup { color:var(--tm-faint); }
-.item .res.bad { color:var(--tm-red-text); }
-.item-detail { margin:-1px 0 6px 104px; color:var(--tm-red-text); font-size:12.5px; line-height:1.45; }
-.result-group + .result-group { border-top:1px solid var(--tm-line); }
-.result-group-head { padding:12px 0 5px; color:#333D4B; font-size:13px; font-weight:700; }
-.res.review { color:var(--tm-amber-text); font-weight:700; }
 .sheet-guide { margin:8px 0 13px; padding:10px 12px; border-radius:10px; background:var(--tm-amber-soft); color:#8A5A10; font-size:12.5px; line-height:1.5; }
-.attachment-result-lead { margin:8px 0 4px; color:var(--tm-faint); font-size:13px; }
-.capture-context { margin:7px 0; color:#4B5563; font-size:13px; line-height:1.5; }
-.capture-context b { color:#333D4B; }
-.capture-retry { margin:10px 0 2px; padding:9px 11px; border-radius:9px; background:var(--tm-blue-soft); color:var(--tm-blue); font-size:12.8px; line-height:1.45; }
-.capture-retry-action { margin:12px 0 2px; }
-.cap-reason { display:none; padding:0 0 14px 36px; font-size:13.5px; color:var(--tm-red-text); }
-.cap.open .cap-reason { display:block; }
 .cap-pages { display:flex; align-items:center; justify-content:center; gap:6px; margin:12px 0 2px; }
-.cap-pages button { min-width:34px; min-height:34px; border:1px solid var(--tm-line); border-radius:9px; background:var(--tm-surface); color:#4B5563; font-family:inherit; font-size:13.5px; cursor:pointer; }
-.cap-pages button:hover:not(:disabled) { border-color:var(--tm-blue); color:var(--tm-blue); }
-.cap-pages button.current { border-color:var(--tm-blue); background:var(--tm-blue); color:white; font-weight:700; }
-.cap-pages button:disabled { opacity:.4; cursor:default; }
+.cap-pages button { min-width:34px; min-height:34px; border:1px solid var(--tm-line); border-radius:var(--tm-radius-md); background:var(--tm-white); color:var(--tm-ink2); font-family:inherit; font-size:13px; cursor:pointer; }
+.cap-pages button:hover:not(:disabled) { border-color:var(--tm-blue); color:var(--tm-blue-deep); }
+.cap-pages button.current { border-color:var(--tm-blue); background:var(--tm-blue); color:var(--tm-white); font-weight:700; }
+.cap-pages button:disabled { background:var(--tm-fill); color:var(--tm-faint); cursor:default; }
 .cap-page-move { padding:0 10px; }
 .cap-page-gap { min-width:20px; text-align:center; color:var(--tm-faint); }
+/* 메시지 창: 제목 줄의 인쇄 버튼, 탭 위의 요약 줄, 탭마다 흰 카드. 인쇄 버튼은 늘 그 자리에 있고 쓸 수 없을 때만 회색이다. */
+.win-acts { display:flex; align-items:center; gap:6px; flex:none; min-height:30px; }
+.win-act { height:30px; padding:0 12px; border:1px solid var(--tm-line); border-radius:var(--tm-radius-md); background:var(--tm-white);
+  color:var(--tm-ink2); font-family:inherit; font-size:13px; font-weight:600; white-space:nowrap; cursor:pointer; }
+.win-act:hover:not(:disabled) { background:var(--tm-fill); }
+.win-act:focus-visible { outline:2px solid var(--tm-blue); outline-offset:2px; }
+.win-act:disabled { background:var(--tm-fill); color:var(--tm-faint); cursor:default; }
+.cap-meta { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:0 0 14px; font-size:13px; color:var(--tm-ink2); }
+/* The tab strip keeps one gap under the note head on every tab: without this the gap was 2px larger on a tab
+   whose body is a centred line, because margins do not collapse in that flex column. */
+.cap-titlerow + .connect-tabs, .cap-meta + .connect-tabs, .cap-lead + .connect-tabs { margin-top:0; }
+.cap-meta-facts { min-width:0; overflow-wrap:anywhere; }
+/* REREG-01: [다시 등록하기] at the right end of the status line; why it is off (or how far it is) left of it. */
+/* MSG-TITLE-01 (owner 2026-11-27): the status sentence sits left, beside the chip; the two note buttons end the
+   title line on every tab and every note with one fixed width, so nothing moves when a label or a tab changes. */
+.cap-rereg-why { min-width:0; font-size:13px; color:var(--tm-ink2); word-break:keep-all; overflow-wrap:anywhere; }
+.cap-titlerow { display:flex; align-items:flex-start; gap:var(--tm-space-4); margin:0 0 14px; }
+.cap-titlerow > .cap-meta-preview { flex:1; min-width:0; margin:0; }
+.cap-title-acts { flex:none; display:flex; align-items:center; gap:var(--tm-space-3); }
+.cap-title-acts > .btn-tonal { flex:none; width:116px; padding:0; text-align:center; }
+.cap-title-acts > .btn-tonal:disabled { background:var(--tm-fill); color:var(--tm-faint); opacity:1; }
+/* MSG-TAB-BUTTONS-01: the slot of a button that belongs to another tab keeps its box and shows nothing. */
+.cap-title-acts > .cap-title-slot { visibility:hidden; }
+/* TITLE-SIZE-01 (owner 2026-11-26): the note title is the largest text of the window: the largest fixed text
+   below it (the 내용정리 box names, 17px) + 2pt. Long titles wrap. */
+.cap-meta-preview { margin:0 0 14px; font-size:calc(17px + 2pt); font-weight:700; line-height:1.4; color:var(--tm-ink); overflow-wrap:anywhere; }
+.cap-lead { margin:0 0 14px; }
+.cap-lead > span { white-space:pre-line; }
+.cap-ask { align-items:center; }
+.cap-ask > .cap-acts { margin-left:auto; flex:none; }
+.cap-card { background:var(--tm-white); border:1px solid var(--tm-line); border-radius:var(--tm-radius-lg); padding:14px 16px; margin:0 0 12px; }
+.cap-card-head { display:flex; align-items:center; gap:8px; min-height:30px; margin:0 0 10px; }
+.cap-card-head h2 { min-width:0; margin:0; font-size:15px; font-weight:700; line-height:1.4; color:var(--tm-ink); overflow-wrap:anywhere; }
+.cap-card-side { margin-left:auto; font-size:12px; color:var(--tm-sub); text-align:right; }
+.cap-card-acts { margin-left:auto; display:flex; align-items:center; gap:8px; flex:none; }
+.cap-text { margin:0; font-size:14px; line-height:1.65; color:var(--tm-ink); white-space:pre-wrap; overflow-wrap:anywhere; }
+/* BRITY-FORMAT-01: the message body as it looked in Brity. Its text colours, sizes and highlight come from the message itself (inline, checked values), on the white the original was written for. This is the only place that does not use the --tm-* colour tokens. */
+.cap-rich-head { margin:0 0 12px; padding:0 0 12px; border-bottom:1px solid var(--tm-line); }
+/* ORIG-HEAD-01: the note's head as labelled rows (발신자, 발송 날짜 및 시간, 수신인, 첨부파일). */
+/* MSG-HEAD-01 (owner 2026-11-27): the same grey bordered box as the outline card's header (.ol-meta), and no
+   line between it and the body. */
+.cap-head { margin:0 0 10px; padding:10px 14px; font-size:14px; line-height:1.6; color:var(--tm-ink2);
+  background:var(--tm-surface); border:1px solid var(--tm-line); border-radius:var(--tm-radius-md); }
+.cap-head-title { margin:0 0 6px; font-weight:700; color:var(--tm-ink); overflow-wrap:anywhere; }
+.cap-head dl { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:2px 14px; margin:0; }
+.cap-head dt { color:var(--tm-sub); white-space:nowrap; }
+.cap-head dd { margin:0; min-width:0; color:var(--tm-ink); overflow-wrap:anywhere; }
+/* REG-ITEMS-01: the 일정 column of 등록한 항목: a day or a time never breaks inside, only between them. */
+.cap-items td.cap-date { min-width:7.5em; color:var(--tm-ink); font-weight:600; }
+.cap-items .cap-nw { white-space:nowrap; }
+/* ATT-TABLE-01: the one problem of a file, under its name. */
+.cap-file-problem { display:block; margin-top:3px; font-size:12px; line-height:1.45; color:var(--tm-amber-text); font-weight:600; }
+.cap-rich { background:#fff; color:#000; font-size:10pt; line-height:1.6; }
+.cap-rich p { margin:0 0 3px; white-space:pre-wrap; overflow-wrap:anywhere; }
+/* BRITY-TABLE-01 — a table of the note, drawn as a table. Only the table box scrolls sideways when it cannot fit. */
+.cap-tbl-box { margin:6px 0 10px; max-width:100%; overflow-x:auto; }
+.cap-tbl { border-collapse:collapse; width:auto; max-width:100%; }
+.cap-tbl th, .cap-tbl td { padding:4px 8px; border:1px solid var(--tm-faint); background:var(--tm-white); font-weight:400;
+  text-align:left; vertical-align:middle; word-break:keep-all; overflow-wrap:break-word; }
+.cap-tbl th { text-align:center; }
+.cap-tbl p { margin:0; line-height:1.5; }
+.cap-tbl .cap-nw p { white-space:nowrap; }
+.cap-tbl .cap-ctr { text-align:center; }
+.cap-link { display:inline; margin:0; padding:0; border:0; background:none; font:inherit; color:inherit; text-align:inherit;
+  text-decoration:underline; white-space:inherit; cursor:pointer; }
+.cap-link:hover { color:var(--tm-blue-deep); }
+.cap-link:focus-visible { outline:2px solid var(--tm-blue); outline-offset:1px; border-radius:var(--tm-radius-xs); }
+/* 종합 정리 links use the link blue like the 원문 tab's Brity links (owner 2026-11-26); on paper they stay text. */
+.ol .cap-link { color:var(--tm-blue); }
+.ol .cap-link:hover { color:var(--tm-blue-deep); }
+/* ATT-OPEN-01: an attachment name opens the file on this PC; link blue like the links above. */
+.cap-file-link { color:var(--tm-blue); }
+/* SUMMARY-OUTLINE-01: the outline summary card on the 요약 tab. The outline's own rules (.ol-*) are in app.js (OUTLINE_CSS), shared with print. */
+.cap-outline-bar { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; margin:0 0 4px; font-size:13px; line-height:1.5; color:var(--tm-sub); }
+.cap-outline-bar > span { flex:1; min-width:0; word-break:keep-all; overflow-wrap:anywhere; }
+.cap-outline-bar > .btn-tonal { flex:none; min-width:136px; text-align:center; }
+.cap-outline-note { margin:8px 0 0; font-size:13px; line-height:1.5; color:var(--tm-sub); word-break:keep-all; overflow-wrap:anywhere; }
+.cap-outline-note.warn { color:var(--tm-amber-text); }
+/* OUTLINE-NOTE-02 (owner 2026-12-04, replaces OUTLINE-NOTE-01's heading-line place): the card's notices are
+   full-width lines of their own under the heading row, wrapped and never cut. */
+.cap-outline .cap-card-head h2 { flex:none; }
+.cap-head-notes { display:flex; flex-direction:column; gap:4px; margin:0 0 10px; }
+.cap-head-note { margin:0; font-size:13px; line-height:1.5; color:var(--tm-sub); white-space:normal; word-break:keep-all; overflow-wrap:anywhere; }
+.cap-head-note.warn { color:var(--tm-amber-text); }
+.cap-outline-body { margin:0; padding:0 0 4px; }
+.cap-outline-empty { margin:6px 2px 0; }
+.cap-file { margin:14px 0 6px; font-size:13px; font-weight:600; color:var(--tm-ink2); overflow-wrap:anywhere; }
+.cap-card-head + .cap-file { margin-top:0; }
+.cap-facts { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:4px 14px; margin:0 0 10px; font-size:13px; }
+.cap-facts:empty { display:none; }
+.cap-facts dt { font-weight:600; color:var(--tm-sub); }
+.cap-facts dd { margin:0; color:var(--tm-ink); overflow-wrap:anywhere; }
+.cap-say { margin:0 0 10px; font-size:14px; color:var(--tm-ink); }
+.cap-foot { margin:8px 0 0; font-size:12px; line-height:1.5; color:var(--tm-sub); overflow-wrap:anywhere; }
+.cap-table { width:100%; border-collapse:collapse; font-size:13px; }
+.cap-table th { padding:7px 8px; border-bottom:1px solid var(--tm-line); font-size:12px; font-weight:600; color:var(--tm-sub); text-align:left; white-space:nowrap; }
+.cap-table td { padding:9px 8px; border-bottom:1px solid var(--tm-line); color:var(--tm-ink); vertical-align:top; overflow-wrap:anywhere; }
+.cap-table tbody tr:last-child td { border-bottom:0; }
+.cap-table th:first-child, .cap-table td:first-child { padding-left:0; }
+.cap-table th:last-child, .cap-table td:last-child { padding-right:0; }
+.cap-why { display:block; margin-top:3px; font-size:12px; line-height:1.45; color:var(--tm-sub); }
+/* MSG-ITEMS-01 (owner 2026-11-27): one block per registered thing: its title and text once, then a line per place. */
+.cap-block { margin:0 0 10px; padding:10px 14px 4px; border:1px solid var(--tm-line); border-radius:var(--tm-radius-md); }
+.cap-block-title { margin:0 0 var(--tm-space-1); font-size:14px; font-weight:700; line-height:1.5; color:var(--tm-ink); overflow-wrap:anywhere; }
+.cap-block .cap-table td:first-child { width:42%; }
+.cap-item-note { display:block; margin:var(--tm-space-2) 0 2px; padding:var(--tm-space-2) 10px; font-size:13px; line-height:1.6;
+  color:var(--tm-ink2); background:var(--tm-surface); border-radius:var(--tm-radius-md); white-space:pre-wrap; overflow-wrap:anywhere; }
+.cap-acts { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:6px; }
+.cap-acts-cell, .cap-state-cell, .cap-nowrap { width:1%; white-space:nowrap; }
+.cap-state-cell, .cap-table th.cap-state-cell { text-align:right; }
+.cap-nowrap { font-variant-numeric:tabular-nums; }
+.btn-tonal[data-action="cap-retry"]:disabled, .btn-tonal[data-action="cap-drive-open"]:disabled { background:var(--tm-fill); color:var(--tm-faint); opacity:1; }
+/* HWP-DOWNLOAD-01: [Google Drive에서 열기]와 한글 파일의 [Google Drive에서 내려받기]는 같은 너비다(긴 쪽 글자에 맞춤). */
+.btn-tonal[data-action="cap-drive-open"] { min-width:13.75em; }
+/* 첨부파일 표: 줄마다 [Google Drive에서 열기]가 늘 있어 글자를 버튼 가운데 높이에 맞춘다 (DRIVE-ATT-01). */
+.cap-files td { vertical-align:middle; }
+/* 상태 세 칸(내용 읽기·일정 연결·Google Drive)의 짧은 글은 한 줄로 두고, 줄어드는 것은 파일 이름 칸이다.
+   긴 안내 글은 900px 창에서도 옆으로 넘치지 않게 낱말 사이에서만 줄을 바꾼다 (owner 2026-11-26). */
+.cap-files td.cap-one-line { white-space:nowrap; }
+.cap-files td.cap-state-text { word-break:keep-all; overflow-wrap:normal; }
+.cap-files td:first-child { min-width:9em; }
+/* 메시지 창은 탭마다 내용 길이가 다르다. 스크롤 막대 자리를 늘 두어 탭을 바꿔도 카드가 좌우로 밀리지 않는다 (owner 2026-11-20). */
+.win-modal:has(.win-acts) .win-body { scrollbar-gutter:stable; }
+/* 탭이 없는 화면(불러오는 중·기록을 찾지 못함)은 밀릴 것이 없다. 그 글은 창 가운데에 그대로 둔다. */
+.win-modal:has(.win-acts) .win-body:has(> .page > .fill-center):not(:has(.connect-tabs)) { scrollbar-gutter:auto; }
 
 /* 연결 두 탭 (시안: 밑줄형 두 칸 탭) */
 /* 탭 세 개 — 폭은 글자 길이대로, 무조건 한 줄 (셋째 탭이 아랫줄로 떨어지면 안 된다) */
@@ -503,7 +769,7 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .class-space-section > .first-setup-head > .chat-space-reload-status { flex:0 1 auto; min-width:0; justify-content:flex-end; }
 .class-space-section > .first-setup-head > b { flex:none; white-space:nowrap; }
 .class-space-section .btn-tonal[data-action="class-space-group-create"] { white-space:normal; flex-shrink:1; min-width:0;
-  height:auto; max-height:none; min-height:30px; padding:6px 15px; text-align:center; }
+  height:auto; max-height:none; min-height:var(--tm-btn-h); padding:6px var(--tm-btn-px); text-align:center; }
 .class-space-section .class-space-actions { justify-content:flex-end; flex-wrap:wrap; }
 .class-space-section select { max-width:100%; }
 .chat-new-space-guide { grid-column:1 / -1; margin-top:0; margin-left:auto; }
@@ -526,7 +792,7 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .svc-status.muted { color:var(--tm-ink2); background:var(--tm-fill); }
 /* 기능 단추 묶음 — 상태 셀의 왼쪽 모서리에 붙어 오른쪽 정렬 */
 .svc-acts { display:flex; gap:6px; flex:none; align-items:center; margin-left:auto; justify-content:flex-end; }
-.svc-acts .btn-tonal:disabled { opacity:.42; cursor:default; }
+.svc-acts .btn-tonal:disabled { cursor:default; }
 .attendance-chat-action-hint { margin:0; padding:0 17px 12px 52px; }
 /* 2026-11-17 (owner): a note inside a sub-row starts at the sub-row title's left edge, on its own line. */
 .svc-subrow > .attendance-chat-action-hint { flex-basis:100%; padding:0; }
@@ -572,7 +838,7 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .class-chat-start-dialog p.attendance-update-dialog-note { margin:10px 0 20px; }
 @media (max-width:640px) { .class-chat-start-panes { grid-template-columns:1fr; } }
 .class-chat-start-dialog .btn.class-chat-start-send { white-space:normal; flex-shrink:1; min-width:0; max-width:100%; text-align:center;
-  height:auto; max-height:none; min-height:30px; padding:6px 16px; }
+  height:auto; max-height:none; min-height:var(--tm-btn-h); padding:6px var(--tm-btn-px); }
 .class-chat-start-result { margin:6px 0; font-size:13.5px; line-height:1.6; }
 .class-chat-start-result.ok { color:var(--tm-green-text); font-weight:600; }
 .class-chat-start-result.warn { color:var(--tm-amber-text); font-weight:600; }
@@ -631,30 +897,50 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .guide-note { margin:12px 0 0; color:var(--tm-sub); font-size:13.5px; line-height:1.6; word-break:keep-all; }
 
 /* AI 모델 선택과 도움말 (AI-KEY-03) */
+/* AI 연결 (AI-PROVIDER-01): text at the left, its one button at the right; tokens only. */
+.ai-line { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:10px; font-size:13px; line-height:1.5; color:var(--tm-sub); }
+.ai-line > span { flex:1; min-width:0; word-break:keep-all; }
+.ai-line .btn-tonal { flex:none; }
+.ai-line.ai-warn, .field .hint.ai-warn { color:var(--tm-amber-text); }
+/* AI-ROWS-01 (owner 2026-11-27): the subscription and account choices are two rows of a .form-table, like
+   the Calendar and Tasks rows. The .seg control fills its cell and its segments share the width. */
+.ai-pick-seg { container-type:inline-size; }
+.ai-pick-seg .seg { display:flex; max-width:100%; }
+.ai-pick-seg .seg label { flex:1 1 0; justify-content:center; padding:8px 6px; white-space:nowrap; }
+/* AI-CHOICE-01 (owner 2026-12-03): 없음(Google 무료 API 사용) is much longer than Claude, so the four segments share
+   the width by their own length (a quarter each would cut it); the spare room is still shared evenly. */
+.ai-pick-seg4 .seg label { flex:1 1 auto; }
+/* Too narrow for four across: two rows of two in the same segment style, never a smaller font. */
+@container (max-width:400px) {
+  .ai-pick-seg4 .seg { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); }
+}
+@container (max-width:330px) {
+  .ai-pick-seg .seg { flex-wrap:wrap; }
+  .ai-pick-seg .seg label { flex:1 1 auto; }
+}
+.ai-pick .form-table { margin-bottom:0; }
+/* AI-ONE-CARD-01 (owner 2026-12-01): every row of the one AI table has the height of a select row (46px select +
+   11px padding above and below + the 1px line), so 구독 결제한 AI 선택, 로그인 and 자동 업데이트 match AI 모델. */
+#ai-section .ai-pick .form-table tr:not(.ai-notes-row) { height:69px; }
+/* P6b/P6e: the lines that depend on the choice sit in the card's last, full-width row. */
+#ai-section .ai-notes-row td { padding:2px 14px 12px; }
+#ai-section .ai-notes-row .sheet-guide { margin:10px 0 0; }
+.ai-view { display:inline-flex; align-items:center; gap:4px; flex:none; font-size:13px; color:var(--tm-ink2); white-space:nowrap; }
+.ai-key-acts { display:flex; justify-content:flex-end; align-items:center; flex-wrap:wrap; gap:8px; margin-top:8px; }
+/* The row names of the AI tables (AI 모델, 설치 · 로그인, 자동 업데이트) stay on one line. */
+#ai-section .form-table th { white-space:nowrap; }
+/* A long model name (Antigravity) must not widen the table past the window: the select takes the
+   cell's width and cuts its words instead; the list that opens still shows the whole name. */
+#ai-section .form-table .field select { width:100%; min-width:0; max-width:100%; text-overflow:ellipsis; }
+/* AI-ONE-CARD-01 (owner 2026-12-01): one line. The status chips sit at the left next to the row name and take the
+   free width, so 로그인하러 가기 · 취소 stay at the same place at the right whatever the chips say. */
+.ai-cli-status { margin-top:0; flex-wrap:nowrap; justify-content:flex-start; }
+.ai-cli-state { flex:1 1 auto; min-width:0; text-align:left; }
+.ai-cli-status .btn-tonal { flex:none; }
+.ai-key-note { display:block; margin-top:8px; font-size:12.5px; line-height:1.5; color:var(--tm-faint); word-break:keep-all; }
 .model-field { position:relative; }
 .model-line { display:flex; align-items:center; gap:8px; }
 .model-line select { flex:1; min-width:0; }
-.model-help-btn { flex:none; width:32px; height:32px; padding:0; border-radius:50%; font-weight:700; }
-.model-help-pop { position:absolute; right:0; top:100%; z-index:60; width:min(720px,92vw); background:#fff; border:1px solid var(--tm-line); border-radius:12px; padding:14px 16px; box-shadow:0 16px 40px rgba(15,23,42,.22); }
-.model-help-pop[hidden] { display:none; }
-/* The open help must not be clipped by the table's overflow:hidden; round the corner cells instead while it is open. */
-.form-table:has(.model-help-pop:not([hidden])) { overflow:visible; }
-.form-table:has(.model-help-pop:not([hidden])) tr:first-child > :first-child { border-top-left-radius:13px; }
-.form-table:has(.model-help-pop:not([hidden])) tr:first-child > :last-child { border-top-right-radius:13px; }
-.form-table:has(.model-help-pop:not([hidden])) tr:last-child > :first-child { border-bottom-left-radius:13px; }
-.form-table:has(.model-help-pop:not([hidden])) tr:last-child > :last-child { border-bottom-right-radius:13px; }
-.model-help-title { display:block; font-size:14px; margin-bottom:10px; }
-.model-help-table { width:100%; border-collapse:collapse; font-size:12.5px; table-layout:fixed; }
-.model-help-table th, .model-help-table td { border:1px solid var(--tm-line); padding:6px 8px; text-align:left; vertical-align:top; word-break:keep-all; }
-/* The help sits inside .form-table, whose "th { width:44% }" made every header claim 44%; fix each column instead. */
-.model-help-table th:nth-child(1) { width:24%; }
-.model-help-table th:nth-child(2) { width:22%; }
-.model-help-table th:nth-child(3) { width:22%; }
-.model-help-table th:nth-child(4) { width:32%; }
-/* .form-table drops the bottom border of its last row; keep it on the help table's last row. */
-.model-help-table tr:last-child td { border-bottom:1px solid var(--tm-line); }
-.model-help-table th { background:var(--tm-surface); font-weight:600; }
-.model-help-notes { margin:10px 0 0; padding-left:18px; color:var(--tm-sub); font-size:12.5px; line-height:1.6; word-break:keep-all; }
 
 /* AI 비서 탭 */
 .tab-optional { font-size:12px; color:var(--tm-faint); font-weight:600; }
@@ -711,13 +997,18 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .update-manual-link:disabled { opacity:.55; cursor:default; text-decoration:none; }
 body.win-open { overflow:hidden; }
 
+/* WIZARD-WIDTH-01 (owner 2026-12-02): the setup wizard's page is at least as wide as a Home card window's
+   body (about 830px) so the same drawing (명단 표, AI 연결 네 칸, 단축키 묶음) keeps the same shape. The step
+   list is a row above the page at every width (WIZARD-STEPS-ROW-01), so the page has the whole window width;
+   below 1140px (a window on half of a 1920 screen is about 958px) the side padding is 24px. */
+@media (max-width:1139px) {
+  .body { padding:24px 24px 20px; }
+}
+
 @media (max-width:900px) {
   html, body, #app { height:auto; min-height:100%; }
   .shell { display:block; height:auto; min-height:100vh; }
-  .rail { width:100%; padding:10px 12px; flex-direction:row; gap:6px; overflow-x:auto;
-    border-right:0; border-bottom:1px solid var(--tm-line); }
-  .rail .step { flex:0 0 auto; width:auto; padding:6px 8px; white-space:nowrap; }
-  .rail-tail { display:none; }
+  .rail { padding:10px 12px; }
   .body { padding:24px 18px 20px; overflow:visible; }
   .body > .foot { margin-top:22px; }
   .prep-row { grid-template-columns:38px minmax(0,1fr); gap:10px; }
@@ -742,16 +1033,17 @@ body.win-open { overflow:hidden; }
 
 /* Roster entry uses the existing timetable window. */
 .roster-scroll { overflow:auto; max-height:440px; border:1px solid var(--tm-line); border-radius:10px; }
-.roster-table { width:100%; min-width:1040px; table-layout:fixed; }
+.roster-table { width:100%; min-width:760px; table-layout:fixed; }
 .roster-table th { position:sticky; top:0; z-index:1; background:var(--tm-surface,#f7f8fa); text-align:left; padding:10px 12px; }
 .roster-table td { padding:0; border-top:1px solid var(--tm-line); }
 .roster-table th+th,.roster-table td+td { border-left:1px solid var(--tm-line); }
 .roster-table th:first-child,.roster-table td:first-child { width:65px; }
 .roster-table th:nth-child(2) { width:130px; }
 .roster-table th:nth-child(4) { width:110px; }
-/* Guardian and phones (owner 2026-11-16): phones and the relation are narrow, the two emails share the rest. */
-.roster-table th:nth-child(5),.roster-table th:nth-child(8) { width:140px; }
-.roster-table th:nth-child(6) { width:84px; }
+/* 번호 / 이름 / 이메일 / 학적 / 학부모 / 학부모 Google 이메일 (PHONE-GONE-01, owner 2026-12-01: no phone columns).
+   The relation is narrow and the two emails share the rest. No dark line before the parent columns: every
+   column has the same 1px line (owner 2026-12-01, 「그냥, 가운데 굵은 줄 없애라」, replaces the line of 4eb67753). */
+.roster-table th:nth-child(5) { width:84px; }
 .roster-table td select { display:block; width:100%; min-width:0; box-sizing:border-box; border:0; border-radius:0; padding:8px 8px; background:transparent; }
 .roster-table td input { display:block; width:100%; min-width:0; box-sizing:border-box; border:0; border-radius:0; padding:9px 12px; text-align:left; background:transparent; }
 .roster-table td:first-child input,.roster-table th:first-child { text-align:center; }
@@ -804,11 +1096,14 @@ body:has(.shell) { background:var(--tm-window); }
 .connect-tab:hover:not(.active) { border:0; background:none; }
 .connect-tab:hover:not(.active) .tab-title { color:var(--tm-ink); }
 .connect-tab.active { border:0; background:none; }
-.connect-tab.active .tab-title { color:#000; font-weight:700; }
-.connect-tab.active::after { background:#000; }
+/* TAB-BLUE-01 (owner 2026-12-02 「파란색 밑줄 그리고 글씨 파란색이 제일 예쁜 것 같다」): the selected tab is blue bold
+   text with a 3px blue underline (it was black). Still no line across the tab row. */
+.connect-tab.active .tab-title { color:var(--tm-blue-deep); font-weight:700; }
+.connect-tab.active::after { background:var(--tm-blue); }
 .sub:has(+ .sub) { margin-bottom:2px; }
 /* 영역 전체를 채우는 읽는 중·빈 안내는 그 영역 가운데에 둔다 (owner 2026-11-16). 행 안의 상태 글·버튼은 그대로. */
 .fill-center { flex:1 1 auto; display:flex; align-items:center; justify-content:center; text-align:center; }
 .fill-center .st { margin-left:0; }
 .body-inner:has(> .page > .fill-center), .win-body:has(> .page > .fill-center), .att-body:has(> .fill-center) { display:flex; flex-direction:column; }
 .body-inner > .page:has(> .fill-center), .win-body > .page:has(> .fill-center) { flex:1 1 auto; display:flex; flex-direction:column; }
+.nowrap { white-space:nowrap; }

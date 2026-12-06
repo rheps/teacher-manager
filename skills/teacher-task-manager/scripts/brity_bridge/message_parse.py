@@ -37,6 +37,22 @@ class MessageRecord:
     local_attachment_names: tuple[str, ...] = ()
     screen_attempt_count: int = 0
     attachment_attempt_count: int = 0
+    # Local files whose content this PC could not open (ATT-OFFICE-01): left out of the analysis only.
+    unread_attachment_names: tuple[str, ...] = ()
+    # One (method, milliseconds) per local file: what read its content. Record and log only (ATT-OFFICE-01).
+    attachment_reads: tuple[tuple[str, int], ...] = ()
+    # One step code per local file (XLS-DIRECT-01): "" when read, else its size and what each reader found.
+    # For the outline request's facts on files left out and the record only; never hashed.
+    attachment_read_steps: tuple[str, ...] = ()
+    # The screen body's formatting for the 원문 tab and print only; never hashed or analysed (BRITY-FORMAT-01).
+    formatted_body: dict | None = None
+    # DUP-LAYOUT-01: who sent the note, when, its title and its body pieces in document order, as the screen
+    # told them whatever the window looks like (screen_read.note_identity). In memory, for telling a note
+    # that is already on this PC; never hashed into source_hash and never analysed.
+    note: dict | None = None
+    # The two parts source_hash is made of: the screen text in the order of this window, and the files.
+    screen_body: str = ""
+    attachment_fingerprints: tuple[str, ...] = ()
 
 
 def compute_source_hash(sender: str, sent_at: str, plain_text: str) -> str:

@@ -7,10 +7,17 @@ Nothing here logs, and no sentence, Gemini reply or key is written to disk.
 Entry point::
 
     run_attendance_ai_input(data_call, get_gemini_key, sentence, month=None, *, year=None,
-                            resume=None, transport=None, sleep=time.sleep) -> dict
+                            resume=None, transport=None, sleep=time.sleep, other_ai=None) -> dict
 
-``month`` is accepted and ignored. The month comes from the sentence, and a sentence with no month
-means this month (D27). Run inputs one at a time, from a queue: each call is independent, and an
+AI-ATT-01 (owner 2026-11-25): ``other_ai`` is None when the teacher's chosen AI is Gemini, and
+then everything below is as it was (this PC's Gemini key, the server's request sent unchanged).
+For another choice it is ``chosen_ai_sender(settings)``: the server's instruction and schema go
+once to that AI, and its JSON answer is handed to the server in the shape the server already
+reads. The server still checks every student, date and category and still does every write.
+
+``month`` is the month shown in the table (``yyyy-mm``). Since AI-ATT-EDIT-02 (owner 2026-12-03) the
+server sends a correction to the AI with the live rows of that month, unless the sentence names its
+own months; a new entry still takes its dates from the sentence, and no month means this month (D27). Run inputs one at a time, from a queue: each call is independent, and an
 ``unknown`` result holds only its own sentence.
 
 ``data_call(route, body)`` returns ``{"status": int, "body": dict or None, "unknown": bool}``, as
@@ -39,9 +46,9 @@ The returned dict::
     unknown           True when the write may have happened and could not be confirmed
     code              the server's code, or ""
     fix               the one fix for "blocked" and "signin_required", or "":
-                      gemini-key   연결 → Brity 메신저 열기
+                      gemini-key   연결 → AI 연결 열기
                       class-settings   학급 설정 열기
-                      roster       학생-학부모 명단 고치기
+                      roster       학생·학부모 명단 고치기
                       holidays     휴일 추가
                       sign-in      다시 로그인
     record_id         the existing row a duplicate was refused against, or ""
@@ -49,7 +56,9 @@ The returned dict::
     resume            only with unknown: keep it in memory, never on disk, and pass it back as
                       resume= on ↻, never by itself
     year              the school year of this input, when known
-    confirm           with state confirm: {studentLabel, from, to, reportStatus?, attachmentStatus?}; None otherwise
+    confirm           with state confirm: {studentLabel, from, to, reportStatus?, attachmentStatus?} for the
+                      older 신고서/첨부 answer, or {kind: "edits", span} for a correction (AI-ATT-EDIT-02),
+                      whose rows also carry edit {field: value} and changes [{field, from, to}]; None otherwise
 
 The states, and what each means for the sentence box:
 
@@ -61,9 +70,9 @@ The states, and what each means for the sentence box:
     unknown           amber 결과 확인 못 함 with the G4 text. Lock the box until ↻ or an edit.
     unavailable       server not reached before anything was sent to Gemini. The box stays.
     signin_required   the session ended before the server read the request. The box stays.
-    confirm           a 신고서/첨부 change over a range (owner 2026-11-16). Nothing was written; rows are the
-                      rows to change (recordId, version, date, kind, reportStatus, attachmentStatus) and
-                      the screen writes them only when the teacher confirms (C7).
+    confirm           a correction of existing rows (AI-ATT-EDIT-02) or the older 신고서/첨부 change over a
+                      range (owner 2026-11-16). Nothing was written; rows are the rows to change and the
+                      screen writes them only when the teacher confirms (C7).
 
 There is no 다른 입력 처리 중 state: the server has no shared lock that an input waits for.
 """
@@ -72,12 +81,13 @@ from __future__ import annotations
 import json
 import time
 import uuid
+from dataclasses import replace
 
 PREPARE_ROUTE = "/v1/data/ai/prepare"
 APPLY_ROUTE = "/v1/data/ai/apply"
 
-# The attendance sender accepts this endpoint and this model only (AI-KEY-02). The messenger
-# analysis list in brity_bridge.settings also allows gemini-3.6-flash, so it is not used here.
+# The attendance sender accepts this endpoint and this model only (AI-KEY-02). Since AI-KEY-04 the
+# messenger analysis also uses Flash-Lite only (brity_bridge.settings.ALLOWED_GEMINI_MODELS).
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
 GEMINI_MODEL = "gemini-3.5-flash-lite"
 GEMINI_TIMEOUT_SECONDS = 60.0
@@ -103,12 +113,14 @@ _ANSWER_STATES = frozenset({"applied", "rejected", "needs-new-entry", "needs-con
 
 
 def run_attendance_ai_input(data_call, get_gemini_key, sentence="", month=None, *, year=None, resume=None,
-                            transport=None, sleep=time.sleep) -> dict:
-    """Runs one press of [AI로 입력], or with ``resume`` replays a lost apply once (§7.3)."""
-    run = _Run(data_call, get_gemini_key, transport or _default_transport, sleep)
+                            transport=None, sleep=time.sleep, other_ai=None, on_ai=None) -> dict:
+    """Runs one press of [AI로 입력], or with ``resume`` replays a lost apply once (§7.3).
+    ``on_ai(label)``: told the AI and model the sentence is sent with, just before it is sent."""
+    run = _Run(data_call, get_gemini_key, transport or _default_transport, sleep, other_ai)
+    run.on_ai = on_ai
     if resume is not None:
         return run.resume(resume)
-    return run.start(sentence, year)
+    return run.start(sentence, year, month)
 
 
 def _default_transport(url, headers, body, timeout):
@@ -180,8 +192,90 @@ def _send_to_gemini(request, key, sends_left, transport, sleep):
     return status, None, used
 
 
+# ---------- AI-ATT-01: the teacher's chosen AI when it is not Gemini ----------
+
+OTHER_AI_PROMPT = ("아래 JSON의 instruction대로 처리하세요. 답은 설명이나 코드 블록 없이, "
+                   "정해진 형식의 JSON 객체 하나만 적으세요.\n\n")
+OTHER_AI_AGAIN = "[AI로 입력]을 다시 눌러 주세요."
+OTHER_AI_KEPT = " 입력 문장을 남겨 두었습니다."
+# Reasons whose words in ai_provider.failure_message say nothing about registering a note.
+_API_REASONS = frozenset({"key-missing", "key-invalid", "billing", "rate-limited", "model-unavailable",
+                          "service-unavailable", "network"})
+
+
+def _other_failure_text(provider, failure) -> str:
+    """Plain words for why the chosen AI gave no answer (C11). Its own text is never passed on."""
+    from brity_bridge import ai_cli, ai_provider
+    if ai_cli.is_cli(provider):
+        text = ai_cli.failure_message(failure.reason, provider, failure.detail, capture=False, again=OTHER_AI_AGAIN)
+        name = ai_cli.LABELS.get(provider, "AI")
+    else:
+        text = ai_provider.failure_message(failure.reason, provider) if failure.reason in _API_REASONS else None
+        name = ai_provider.LABELS.get(provider, "AI")
+    return (text or f"{name}에서 답을 받지 못했어요. 잠시 뒤 {OTHER_AI_AGAIN}") + OTHER_AI_KEPT
+
+
+def chosen_ai_sender(bridge_settings, known_models=(), cli_runner=None, transport=None):
+    """None for Gemini. Else ``send(request) -> (json text or None, failure words)``: one call to
+    the teacher's chosen AI with its saved analysis model, never repeated here (AI-CLI-01)."""
+    from brity_bridge import ai_cli, ai_provider
+    from brity_bridge.gemini_analyze import ai_selection
+    provider, api_key, model, effort = ai_selection(bridge_settings)
+    if provider == "gemini":
+        return None
+
+    def send(request):
+        schema = (request.get("response_format") or {}).get("schema")
+        ask = ai_provider.AiRequest(OTHER_AI_PROMPT + str(request.get("input") or ""),
+                                    schema if isinstance(schema, dict) else None, "attendance_records", effort=effort or "")
+        try:
+            if ai_cli.is_cli(provider):
+                result, _info = ai_cli.generate(provider, model, ask, runner=cli_runner)
+            else:
+                if not api_key:
+                    raise ai_provider.AiFailure("key-missing", "")
+                if not ai_provider.model_sendable(provider, model, known_models):
+                    raise ai_provider.AiFailure("model-unavailable", "")
+                try:
+                    result = ai_provider.generate(provider, api_key, model, ask, transport)
+                except ai_provider.AiFailure as failure:
+                    # A refused effort is answered before anything is generated: once more without it.
+                    if failure.reason != "effort-unsupported" or not ask.effort:
+                        raise
+                    result = ai_provider.generate(provider, api_key, model, replace(ask, effort=""), transport)
+        except ai_provider.AiFailure as failure:
+            return None, _other_failure_text(provider, failure)
+        return result.text, ""
+
+    # AI-SHOWN-01: the AI and the model value this sender puts in its request.
+    send.ai_label = ai_provider.ai_label(provider, ai_cli.model_flag(provider, model) if ai_cli.is_cli(provider) else model)
+    return send
+
+
+def _send_to_other(request, sends_left, other_ai):
+    """Returns (http status, reply for the server, sends used, failure words). One call, no repeat."""
+    if sends_left < 1:
+        return 0, None, 0, ""
+    try:
+        text, failure = other_ai(request)
+    except Exception:  # noqa: BLE001 - no answer; nothing was written.
+        return 0, None, 1, ""
+    try:
+        answer = json.loads(text) if isinstance(text, str) else None
+    except ValueError:
+        answer = None
+    if not isinstance(answer, dict):
+        return 0, None, 1, failure if isinstance(failure, str) else ""
+    # The shape the server's parser reads. The server checks every value in it before any write.
+    reply = {"status": "completed", "steps": [{"type": "model_output", "content": [
+        {"type": "text", "text": json.dumps(answer, ensure_ascii=False)}]}]}
+    return 200, reply, 1, ""
+
+
 class _Run:
-    def __init__(self, data_call, get_gemini_key, transport, sleep):
+    def __init__(self, data_call, get_gemini_key, transport, sleep, other_ai=None):
+        self.other_ai = other_ai
+        self.on_ai = None
         self.data_call = data_call
         self.get_gemini_key = get_gemini_key
         self.transport = transport
@@ -197,10 +291,12 @@ class _Run:
                 self.key = ""
         return self.key
 
-    def start(self, sentence, year) -> dict:
-        if not self._read_key():
+    def start(self, sentence, year, month=None) -> dict:
+        if self.other_ai is None and not self._read_key():
             return _outcome("blocked", NO_KEY_MESSAGE, fix="gemini-key", year=year)
         body = {"requestId": uuid.uuid4().hex, "sentence": sentence}
+        if isinstance(month, str) and len(month) == 7 and month[4] == "-" and (month[:4] + month[5:]).isdigit():
+            body["month"] = month
         if year is not None:
             body["year"] = year
         reply = _call(self.data_call, PREPARE_ROUTE, body)
@@ -220,13 +316,29 @@ class _Run:
         if not _request_allowed(request) or not isinstance(input_id, str):
             return _outcome("check_required", FAILED_MESSAGE, year=year)
         sends_left = answer.get("sendsLeft")
-        status, reply, used = _send_to_gemini(request, self.key, sends_left if isinstance(sends_left, int) else 0,
-                                              self.transport, self.sleep)
+        sends_left = sends_left if isinstance(sends_left, int) else 0
+        failure = ""
+        on_ai = self.on_ai
+        if on_ai is not None:
+            try:
+                from brity_bridge import ai_provider
+                on_ai(getattr(self.other_ai, "ai_label", "") if self.other_ai is not None
+                      else ai_provider.ai_label("gemini", request.get("model")))
+            except Exception:  # noqa: BLE001 - a progress mark never stops the press
+                pass
+        if self.other_ai is not None:
+            status, reply, used, failure = _send_to_other(request, sends_left, self.other_ai)
+        else:
+            status, reply, used = _send_to_gemini(request, self.key, sends_left, self.transport, self.sleep)
         body = {"requestId": uuid.uuid4().hex, "inputId": input_id, "sentence": sentence, "httpStatus": status,
                 "body": reply, "sendsUsed": used}
         if year is not None:
             body["year"] = year
-        return self._after_apply(_call(self.data_call, APPLY_ROUTE, body), body)
+        outcome = self._after_apply(_call(self.data_call, APPLY_ROUTE, body), body)
+        if failure and outcome["state"] == "check_required" and not outcome["rows"]:
+            # Nothing was written; say why the chosen AI gave no answer instead of the Gemini words.
+            outcome = {**outcome, "message": failure}
+        return outcome
 
     def _after_apply(self, reply, body, resumed=False) -> dict:
         year = body.get("year")
@@ -252,7 +364,7 @@ class _Run:
         if self.fallback_taken:
             return _outcome("check_required", FAILED_MESSAGE, year=year)
         self.fallback_taken = True
-        if not self._read_key():
+        if self.other_ai is None and not self._read_key():
             return _outcome("blocked", NO_KEY_MESSAGE, fix="gemini-key", year=year)
         return self._round({"year": year, **answer}, body["sentence"])
 
@@ -271,6 +383,13 @@ class _Run:
         if not rows:
             # A replayed answer keeps no rows; nothing was written, so the sentence can go in again.
             return _outcome("check_required", FAILED_MESSAGE, year=year)
+        if answer.get("confirmKind") == "edits":
+            rows = [row for row in rows if isinstance(row.get("edit"), dict) and row["edit"]
+                    and isinstance(row.get("version"), int) and isinstance(row.get("changes"), list)]
+            if not rows:
+                return _outcome("check_required", FAILED_MESSAGE, year=year)
+            span = answer.get("span")
+            return _outcome("confirm", "", rows=rows, year=year, confirm={"kind": "edits", "span": span if isinstance(span, str) else ""})
         confirm = {key: answer[key] for key in ("studentLabel", "from", "to", "reportStatus", "attachmentStatus")
                    if isinstance(answer.get(key), str)}
         return _outcome("confirm", "", rows=rows, year=year, confirm=confirm)
