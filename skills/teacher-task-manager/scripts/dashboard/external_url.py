@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import re
 import subprocess
 import sys
 import webbrowser
@@ -56,9 +57,14 @@ def with_google_account(url: str, account: str) -> str:
     """Route through account selection, including accounts absent from the browser."""
     parsed = urlsplit(_validated_https_url(url))
     # aistudio.google.com: the Gemini key limit page of the signed-in account (P6f, owner 2026-12-01).
-    if parsed.hostname not in {"docs.google.com", "drive.google.com", "chat.google.com", "script.google.com", "aistudio.google.com"}:
+    # calendar/tasks: the Calendar settings and Tasks pages of the signed-in account (LINK-ACCOUNT-01).
+    if parsed.hostname not in {"docs.google.com", "drive.google.com", "chat.google.com", "script.google.com",
+                               "aistudio.google.com", "calendar.google.com", "tasks.google.com"}:
         raise ValueError("Google 자료의 주소를 확인해 주세요.")
     checked = google_account.require_goedu_email(account)
+    if parsed.hostname in {"calendar.google.com", "tasks.google.com"}:
+        # A fixed /u/0/ would land on the browser's first account even after the chooser.
+        parsed = parsed._replace(path=re.sub(r"/u/\d+(?=/|$)", "", parsed.path, count=1) or "/")
     query = [(key, value) for key, value in parse_qsl(parsed.query, keep_blank_values=True)
              if key.casefold() != "authuser"]
     destination = urlunsplit(parsed._replace(query=urlencode(query)))

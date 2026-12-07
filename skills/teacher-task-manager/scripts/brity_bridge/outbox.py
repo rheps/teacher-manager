@@ -1,6 +1,7 @@
 """Account-bound, write-ahead Brity registration delivery (SIGNIN-03, C7)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import uuid
@@ -11,11 +12,15 @@ from brity_bridge import account_sessions, component_lock, paths
 from dataclasses import dataclass
 
 from brity_bridge.message_operation import MessageOperationBusy, message_operation_lock
-from brity_bridge.proposal_check import CheckedAction
+from brity_bridge.proposal_check import CheckedAction, distinct_event_keys, split_same_key_events
 
 # The outbox is the only route to Google (P6): these types moved here from the removed gws module.
 PERMISSION_FAILURE_DETAIL = "이 항목을 등록할 Google 권한을 확인해 주세요."
 GENERAL_FAILURE_DETAIL = "Google에서 이 항목을 처리하지 못했습니다. 잠시 뒤 다시 시도해 주세요."
+# REG-DUPKEY-01: a refusal is the server's own answer, not Google's. Only the cause that is known is said (C11).
+INTENT_CONFLICT_CODE = "REGISTRATION_INTENT_CONFLICT"
+INTENT_CONFLICT_DETAIL = "같은 날 같은 제목의 일정이 또 있어서 이 일정은 등록하지 못했어요."
+REFUSED_DETAIL = "등록하지 못했어요. 원인은 확인하지 못했어요."
 RESULT_RECORD_FAILURE_DETAIL = (
     "Google에 이미 만들었을 수 있으니 같은 메시지를 다시 누르지 말고 기록에서 확인해 주세요."
 )
@@ -95,6 +100,44 @@ def attachment_fields(action, result) -> dict:
     return {"attachment_state": state, "attachment_count": count} if state else {}
 
 
+def server_claim_key(subject_key, source_hash, action) -> str:
+    """The server's claim id of one calendar or task action (registrations.js `one`: sha256 of the JSON list
+    of subject, kind, target id, the note for a task, and the action key). Used only to ask the server about
+    a registration whose answer did not arrive (REG-DUPKEY-01); the server never takes it as a write."""
+    parts = [subject_key, action["kind"], action["googleTargetId"],
+             *([source_hash] if action["kind"] == "task" else []), action["actionKey"]]
+    return hashlib.sha256(json.dumps(parts, ensure_ascii=False, separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+def with_distinct_keys(entry):
+    """REG-DUPKEY-01, for an entry saved before events of one note got keys of their own: the entry as it is
+    read, with the later same-key events of another time under their own keys (proposal_check). Nothing is
+    written here. Where the one saved answer of such a key is the conflict refusal, the server refused the
+    later events and the answer for the first one was lost: the later ones take the refusal, and the first is
+    not known (the teacher looks in Google; the claim the refusal names is the first one's)."""
+    actions = entry.get("actions") if isinstance(entry, dict) else None
+    if not isinstance(actions, list) or not all(isinstance(a, dict) and isinstance(a.get("actionKey"), str) for a in actions):
+        return entry
+    keys = distinct_event_keys((a.get("kind"), a["actionKey"], a.get("payload")) for a in actions)
+    if keys == [a["actionKey"] for a in actions]:
+        return entry
+    results = [r for r in entry.get("results") or [] if isinstance(r, dict)]
+    later: dict = {}
+    for action, key in zip(actions, keys):
+        if key != action["actionKey"]:
+            later.setdefault(action["actionKey"], []).append(key)
+    for old, news in later.items():
+        index = next((i for i, r in enumerate(results) if r.get("actionKey") == old
+                      and r.get("status") == "refused" and r.get("code") == INTENT_CONFLICT_CODE), None)
+        if index is None:
+            continue  # no answer yet, or another one: the later events simply have none of their own
+        row = results[index]
+        have = {r.get("actionKey") for r in results}
+        results.extend({**row, "actionKey": new} for new in dict.fromkeys(news) if new not in have)
+        results[index] = {k: v for k, v in row.items() if k != "code"} | {"status": "unknown"}
+    return {**entry, "actions": [{**a, "actionKey": key} for a, key in zip(actions, keys)], "results": results}
+
+
 def make_entry(account, subject_key, source_hash, actions, captured_at=None):
     stamp = captured_at or datetime.now(KST)
     if stamp.tzinfo is None:
@@ -122,7 +165,7 @@ class Outbox:
             value = json.loads(path.read_text(encoding="utf-8"))
             if path.stem != value.get("capture", {}).get("sourceHash"):
                 raise ValueError("Outbox identity invalid")
-            rows.append(value)
+            rows.append(with_distinct_keys(value))
         return rows
 
     def entry(self, source_hash):
@@ -137,7 +180,7 @@ class Outbox:
             return None
         if value.get("capture", {}).get("sourceHash") != source:
             raise ValueError("Outbox identity invalid")
-        return value
+        return with_distinct_keys(value)
 
     def save(self, entry):
         source = str(entry["capture"]["sourceHash"])
@@ -183,10 +226,21 @@ class Outbox:
             # Lost replies remain pending. Registration claims allow recovery reads, never a second insert.
             if reply.status == 200 and isinstance(reply.body, dict) and isinstance(reply.body.get("results"), list):
                 by_key = {r["actionKey"]: r for r in entry.get("results", [])}
-                allowed = {a["actionKey"] for a in pending}
+                allowed = {a["actionKey"]: a for a in pending}
+                answered: dict = {}
                 for result in reply.body["results"]:
-                    if result.get("actionKey") in allowed and isinstance(result.get("status"), str):
-                        by_key[result["actionKey"]] = result
+                    if isinstance(result, dict) and result.get("actionKey") in allowed and isinstance(result.get("status"), str):
+                        answered.setdefault(result["actionKey"], []).append(result)
+                for key, rows in answered.items():
+                    # REG-DUPKEY-01: answers of one key that do not agree are not laid over each other. Which
+                    # of them is this item's is not known: the key waits for the teacher (unknown, C7).
+                    if all((row["status"], row.get("googleId", "")) == (rows[0]["status"], rows[0].get("googleId", "")) for row in rows):
+                        by_key[key] = rows[0]
+                    else:
+                        named = next((row.get("claimKey") for row in rows if row.get("claimKey")), "")
+                        by_key[key] = {"actionKey": key, "status": "unknown",
+                                       "claimKey": named or server_claim_key(entry["subjectKey"], entry["capture"]["sourceHash"], allowed[key]),
+                                       **{name: rows[-1][name] for name in ("at", "updatedBy") if name in rows[-1]}}
                 entry["results"] = list(by_key.values())
                 self.save(entry)
             answers.append(entry)
@@ -206,6 +260,7 @@ def helper_for_folder(folder):
 
 def execute(folder, actions, history, source_hash, captured_at=None, client=None):
     state = account_sessions.read_state(folder)
+    actions = split_same_key_events(list(actions))  # REG-DUPKEY-01: rows saved before the keys were split
     history.require_usable(source_hash, (a.action_key for a in actions))
     known = history.completed_keys(source_hash)
     account = state.get("account") or state.get("settings_owner") or ""
@@ -255,7 +310,7 @@ def execute(folder, actions, history, source_hash, captured_at=None, client=None
             results.append(ActionResult(action, status, result.get("googleId", ""), attachment_state=files, attachment_count=count,
                                         attachment_links=handed_links(handed.get(action.action_key))))
         else:
-            detail = UNKNOWN if status in {"unknown", "needs-decision"} else PERMISSION_FAILURE_DETAIL if result.get("code") == "GOOGLE_PERMISSION_REQUIRED" else GENERAL_FAILURE_DETAIL if status in {"rejected", "refused"} else WAITING
+            detail = UNKNOWN if status in {"unknown", "needs-decision"} else PERMISSION_FAILURE_DETAIL if result.get("code") == "GOOGLE_PERMISSION_REQUIRED" else GENERAL_FAILURE_DETAIL if status == "rejected" else INTENT_CONFLICT_DETAIL if status == "refused" and result.get("code") == INTENT_CONFLICT_CODE else REFUSED_DETAIL if status == "refused" else WAITING
             results.append(ActionResult(action, "failed", result.get("googleId", ""), detail, retry_allowed=False))
     return ExecutionReport(results)
 

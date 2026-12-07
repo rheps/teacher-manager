@@ -1604,6 +1604,17 @@ class TrayApp:
                 name="tm-note-restore", daemon=True).start()
         except Exception:  # noqa: BLE001
             pass
+        try:
+            # REG-REASON-AI-01 (owner 2026-12-07): the reason of a line that was not registered is asked of the
+            # teacher's AI once per note, while no press is being handled. Same stop as above.
+            from brity_bridge import reg_reason
+
+            threading.Thread(
+                target=reg_reason.loop,
+                args=(lambda: account_sessions.active_config_dir(self._account_root), self._outbox_stop, self._press_idle),
+                name="tm-reg-reason", daemon=True).start()
+        except Exception:  # noqa: BLE001
+            pass
 
         # 도우미 창이 이미 있으므로, 여기서 뜨는 대시보드가 도우미를 또 띄우지 않는다.
         if self.on_ready is not None:

@@ -52,6 +52,7 @@ from brity_bridge.proposal_check import (
     check_proposal,
     drop_unstated_period_suffix,
     drop_unused_events,
+    split_same_key_events,
     filter_proposal,
     has_switched_off_items,
 )
@@ -549,6 +550,7 @@ def _with_cloud_note(message: str, rows) -> str:
     return message + ("\n" + note if note else "")
 
 
+NOT_SENT_METHODS = frozenset({"image", "pdf-media"})   # attach_read methods that make a picture part, no text
 _READ_METHOD_RE = re.compile(r"[a-z0-9][a-z0-9:-]{0,39}")
 _READ_STEPS_RE = re.compile(r"[a-z0-9][a-z0-9:;._-]{0,199}")
 
@@ -619,6 +621,10 @@ def _attachment_file_rows(
             skipped_left.remove(name)
             # A supported format this PC could not open is not an unsupported format (ATT-OFFICE-01).
             analysis = "excluded-unread-here" if name in unread_names else "excluded-unsupported"
+            # IMG-NOT-SENT-01: a picture or scanned PDF was read here (its read method says so); it is among the
+            # skipped names only because the chosen AI was not handed it (remember_ai_meta, AI-CLI-01).
+            if analysis == "excluded-unsupported" and index < len(read_methods) and str(read_methods[index]) in NOT_SENT_METHODS:
+                analysis = "excluded-not-sent"
         else:
             analysis = "not-read"
         entry = {"name": name, "analysis": analysis, "calendar_link": link_result}
@@ -1978,6 +1984,8 @@ def run_capture_flow(
             if outputs["work_tasks"]:
                 actions = add_work_task_copies(actions, profile, list_required=not outputs["work_calendar"])
             actions = drop_unused_events(actions, outputs)
+            # REG-DUPKEY-01: same day, same title, another time: a key of its own, before anything is saved.
+            actions = split_same_key_events(actions)
             if getattr(record, "source", "") == note_merge.MERGE_SOURCE:
                 # NOTE-MERGE-01: before anything is saved or handed over, so the saved rows carry these keys.
                 actions = note_merge.own_keys(actions, record.source_hash)

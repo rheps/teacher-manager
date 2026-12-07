@@ -437,7 +437,7 @@ def cached_key_check(provider: str, api_key: str) -> tuple[str, str]:
 # PRICE_PAGES again and update this table and PRICE_TABLE_DATE in the same change. Never from
 # memory. The screen always shows the date, and after PRICE_STALE_DAYS it shows no amount.
 
-PRICE_TABLE_DATE = "2026-12-06"
+PRICE_TABLE_DATE = "2026-12-07"
 PRICE_STALE_DAYS = 60
 PRICE_KRW_PER_USD = 1400  # assumed rate for the rough range, not a quote
 PRICE_PAGES = {
@@ -471,7 +471,7 @@ PRICES = (
     ("gemini-3.8-flash", "Gemini 3.8 Flash", 0.75, 3.75, True, 20),
     ("gemini-3.6-flash", "Gemini 3.6 Flash", 0.75, 3.75, True, 20),
     ("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", 0.30, 2.50, True, 500),
-    ("gemini-3.1-flash-lite", "Gemini 3.1 Flash-Lite", None, None, True, 500),
+    ("gemini-3.1-flash-lite", "Gemini 3.1 Flash-Lite", 0.25, 1.50, True, 500),
     ("gemini-3.1-pro", "Gemini 3.1 Pro Preview", 2.0, 12.0, False, None),
     ("gpt-6-luna", "", 0.10, 0.50, None, None),
     ("gpt-6.1-terra", "", 1.0, 5.0, None, None),
@@ -545,7 +545,7 @@ def estimate_won(model: str, today: date | None = None) -> list[int] | None:
 # table and EFFORT_TABLE_DATE in the same change. Never from memory. Level names are the exact
 # strings each company's API takes; a level means different things at different companies.
 
-EFFORT_TABLE_DATE = "2026-12-06"
+EFFORT_TABLE_DATE = "2026-12-07"
 EFFORT_PAGES = {
     "gemini": "https://ai.google.dev/gemini-api/docs/thinking",
     "openai": "https://developers.openai.com/api/docs/guides/reasoning",

@@ -116,7 +116,9 @@
 # v5.07: student DM intake dropped (Q-L12), 학생 출결신고 and 미제출 서류 독려 tabs.
 # v5.08: note merge, per-note Google Drive folder, [다시 분석], office-program-first attachment reading,
 # AI CLI choice, voice-typing microphone, grouped send log; signed-out sign-in sends no account hint.
-APP_VERSION = "5.08"
+# v5.09: registered text opens in a window, hotkey follows the account, Google links open in the signed-in
+# account, same-day same-title events get their own keys, AI-written refusal reasons, signed-out card.
+APP_VERSION = "5.09"
 
 BRANDING = {
     "name": "Teacher Manager",

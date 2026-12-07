@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 
 TITLE_MAX = 1000
@@ -42,6 +42,45 @@ class CheckedAction:
 def build_action_key(kind: str, target: str, date_text: str, title: str) -> str:
     digest = hashlib.sha256(title.encode("utf-8")).hexdigest()[:8]
     return f"{kind}:{target}:{date_text}:{digest}"
+
+
+# REG-DUPKEY-01 (owner 2026-12-07): a key carries the day and the title, not the time. Two events of one note
+# with the same day and title and different times had one key: the server registered the first and refused the
+# second (REGISTRATION_INTENT_CONFLICT), and the one answer kept per key hid the first's. The first event of
+# a key keeps the key as it is (old notes and duplicate protection are unchanged); a later event at another
+# time gets "|at:<start>-<end>" (the digits of month, day, hour and minute), placed before a merge tail.
+# Events with the same key and the same time stay one item. Tasks are not touched: one task per key.
+_MERGE_TAIL_MARK = "|merge:"
+
+
+def _event_span(payload) -> str:
+    def part(side: str) -> str:
+        value = payload.get(side) if isinstance(payload, dict) else None
+        text = str(value.get("dateTime") or value.get("date") or "") if isinstance(value, dict) else ""
+        return re.sub(r"\D", "", text[5:16])
+    return f"{part('start')}-{part('end')}"
+
+
+def distinct_event_keys(items) -> list:
+    """The keys of (kind, key, payload) rows, in order, with the tail above where it is needed. Running it
+    again on its own result changes nothing."""
+    first: dict = {}
+    keys = []
+    for kind, key, payload in items:
+        key = str(key or "")
+        span = _event_span(payload)
+        if kind != "calendar" or not key or span == "-" or first.setdefault(key, span) == span:
+            keys.append(key)
+            continue
+        base, mark, rest = key.partition(_MERGE_TAIL_MARK)
+        keys.append(f"{base}|at:{span}{mark}{rest}")
+    return keys
+
+
+def split_same_key_events(actions: list) -> list:
+    keys = distinct_event_keys((action.kind, action.action_key, action.payload) for action in actions)
+    return [action if key == action.action_key else replace(action, action_key=key)
+            for action, key in zip(actions, keys)]
 
 
 def task_title_without_period_suffix(title: str) -> str:

@@ -1118,6 +1118,26 @@ class Api:
         return self._server_session_client().restore(account)
 
 
+    _ACCOUNT_LINK_HOSTS = frozenset({"docs.google.com", "drive.google.com", "calendar.google.com", "tasks.google.com"})
+
+    def _with_signed_in_account(self, url):
+        """LINK-ACCOUNT-01 (LOGIN-23): a Google file, Calendar or Tasks link opens in the account signed in to
+        Teacher Manager, through the account chooser. A link that already names its account (authuser: the
+        한글 download, which the chooser breaks with 403) and any other address pass through unchanged, and
+        so does every link when the account is unknown or the wrap is refused."""
+        try:
+            from urllib.parse import parse_qsl, urlsplit
+            parsed = urlsplit(str(url))
+            if (parsed.hostname or "").casefold() not in self._ACCOUNT_LINK_HOSTS:
+                return url
+            if any(key.casefold() == "authuser" for key, _ in parse_qsl(parsed.query, keep_blank_values=True)):
+                return url
+            state = account_sessions.read_state(self._account_root)
+            account = str(state.get("account") or "") if state.get("phase") == "active" else ""
+            return external_url.with_google_account(url, account) if account else url
+        except Exception:  # noqa: BLE001 - the plain link still opens
+            return url
+
     def _open_external_url(self, url) -> dict:
         return external_url.open_external_url(
             url,
@@ -2811,6 +2831,10 @@ class Api:
                     api._after_settings_restore(config_dir)
 
                 @staticmethod
+                def hotkey_changed():
+                    api._after_hotkey_adopted()
+
+                @staticmethod
                 def log(text):
                     account_settings_sync.log_line(config_dir, text)
 
@@ -2841,6 +2865,21 @@ class Api:
             pass
         if deps.stop_helper():
             deps.start_helper()
+
+    def _after_hotkey_adopted(self) -> None:
+        """HOTKEY-SYNC-01: the account's hotkey replaced this PC's. A running helper is restarted once with
+        the verified restart, so it registers the new one; a helper that is not running reads it when it
+        starts. The helper itself waits for a press it is handling before it closes, and says so in its
+        own notice when the new hotkey cannot be registered on this PC. Nothing is sent to the server."""
+        exists = self._deps.helper_window_exists or engine.helper_window_exists
+        if not exists():
+            return
+        engine.restart_helper_verified(
+            stop=self._deps.helper_stop,
+            start=self._deps.helper_restart,
+            exists=self._deps.helper_window_exists,
+            app_version=version.APP_VERSION,
+        )
 
     def _other_finished_folder(self, config_dir) -> bool:
         folders = [self._account_root]
@@ -3526,7 +3565,7 @@ class Api:
     @guarded
     def open_url(self, url):
         try:
-            return self._open_external_url(url)
+            return self._open_external_url(self._with_signed_in_account(url))
         except ValueError as error:
             # "https 주소만 열 수 있어요" 같은 검증 문장은 화면용으로 준비된 것이다.
             raise ScreenSafeError(str(error)) from error

@@ -52,8 +52,11 @@ NOT_LISTED = "목록에서 찾지 못한 쪽지가 있어요. 목록을 다시 �
 BUSY = "지금 처리 중인 쪽지가 있어요. 끝난 뒤 다시 눌러 주세요."
 UNSAVED = "원문이 저장되지 않은 쪽지는 통합할 수 없어요. 그 쪽지를 빼고 다시 골라 주세요."
 UNREAD = "등록 기록을 읽지 못한 쪽지가 있어 통합하지 않았어요. 원인은 아직 확인하지 못했어요."
-DECIDE_FIRST = ("등록 결과를 확인해야 하는 쪽지가 있어요(상태 「확인 필요」). "
-                "그 쪽지를 열어 먼저 확인한 뒤 통합해 주세요.")
+# Owner 2026-12-07: only the fact. The registration list has no way to settle such a line (REG-DUPKEY-01).
+DECIDE_FIRST = "등록 결과를 확인하지 못한 항목이 있는 쪽지(상태 「확인 필요」)는 통합할 수 없어요."
+# Older than 7 days: the note's registration list asks [보내기] / [보내지 않기] at its top.
+OLD_FIRST = ("7일 넘게 등록하지 못한 쪽지가 있어요(상태 「확인 필요」). 그 쪽지를 열어 "
+             "[Google Calendar & Tasks 등록내역] 탭에서 지금 보낼지 고른 뒤 통합해 주세요.")
 WAITING = "아직 등록을 기다리는 쪽지가 있어요(상태 「등록 대기」). 등록이 끝난 뒤 통합해 주세요."
 UNFINISHED = ("통합을 끝내지 못한 쪽지가 있어요. 그 쪽지를 열어 [Google Calendar & Tasks 등록내역] 탭의 "
               "[AI로 처음부터 다시 등록]으로 마친 뒤 통합해 주세요.")
@@ -284,8 +287,9 @@ def plan(config_dir, hashes, client=None) -> dict:
             return _refused(UNREAD)
         if delivery is not None and not delivery.get("skipped"):
             statuses = [_text(action.get("status")) for action in delivery.get("actions") or () if isinstance(action, dict)]
-            if delivery.get("old") or any(status in {"unknown", "needs-decision"} for status in statuses):
-                return _refused(DECIDE_FIRST)
+            unknown = any(status in {"unknown", "needs-decision"} for status in statuses)
+            if delivery.get("old") or unknown:
+                return _refused(DECIDE_FIRST if unknown else OLD_FIRST)
             if any(status not in outbox.TERMINAL for status in statuses):
                 return _refused(WAITING)
         if merge_of(document):

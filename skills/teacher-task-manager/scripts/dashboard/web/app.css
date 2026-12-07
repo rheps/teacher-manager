@@ -571,6 +571,9 @@ div.cap-line.mg-line[data-action]:hover { background:var(--tm-fill); }
 .mg-pick-t small { font-size:12.5px; color:var(--tm-sub); }
 .mg-say { margin:0 0 8px; font-size:13.5px; line-height:1.55; color:var(--tm-ink2); word-break:keep-all; }
 .mg-btns { display:flex; justify-content:flex-end; gap:8px; margin-top:18px; }
+/* SIGNOUT-CARD-01 (owner 2026-12-07 「카드 글 가운데 정렬로 고쳐」): this card only; other dialogs stay left-aligned. */
+.signout-card .mg-dialog { text-align:center; }
+.signout-card .mg-btns { justify-content:center; }
 .cap-headline { padding-top:9px; padding-bottom:9px; font-size:12px; font-weight:600; color:var(--tm-sub); }
 .cap-c { min-width:0; word-break:keep-all; overflow-wrap:anywhere; }
 .cap-cut { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -633,8 +636,13 @@ div.cap-line.mg-line[data-action]:hover { background:var(--tm-fill); }
 .cap-head dt { color:var(--tm-sub); white-space:nowrap; }
 .cap-head dd { margin:0; min-width:0; color:var(--tm-ink); overflow-wrap:anywhere; }
 /* REG-ITEMS-01: the 일정 column of 등록한 항목: a day or a time never breaks inside, only between them. */
-.cap-items td.cap-date { min-width:7.5em; color:var(--tm-ink); font-weight:600; }
+/* REG-COL-WIDE-01 (owner 2026-12-07 「등록한곳 공간이너무짧고작다. 일정위치를 오른쪽으로 밀어」): 일정 is as wide as its longest
+   one-line value (12월 10일(목) 10:10~11:00); 등록한 곳 takes all the rest of the line. */
+.cap-items td.cap-date { width:14em; min-width:7.5em; color:var(--tm-ink); font-weight:600; }
 .cap-items .cap-nw { white-space:nowrap; }
+/* The 상태 column is as wide as the common five-letter chips (등록 못 함) in every block, so 일정 starts at the same
+   place whichever chip a block has. A longer chip still widens its own block. */
+.cap-items .cap-state-cell { width:7em; }
 /* ATT-TABLE-01: the one problem of a file, under its name. */
 .cap-file-problem { display:block; margin-top:3px; font-size:12px; line-height:1.45; color:var(--tm-amber-text); font-weight:600; }
 .cap-rich { background:#fff; color:#000; font-size:10pt; line-height:1.6; }
@@ -693,9 +701,18 @@ div.cap-line.mg-line[data-action]:hover { background:var(--tm-fill); }
 /* MSG-ITEMS-01 (owner 2026-11-27): one block per registered thing: its title and text once, then a line per place. */
 .cap-block { margin:0 0 10px; padding:10px 14px 4px; border:1px solid var(--tm-line); border-radius:var(--tm-radius-md); }
 .cap-block-title { margin:0 0 var(--tm-space-1); font-size:14px; font-weight:700; line-height:1.5; color:var(--tm-ink); overflow-wrap:anywhere; }
-.cap-block .cap-table td:first-child { width:42%; }
-.cap-item-note { display:block; margin:var(--tm-space-2) 0 2px; padding:var(--tm-space-2) 10px; font-size:13px; line-height:1.6;
-  color:var(--tm-ink2); background:var(--tm-surface); border-radius:var(--tm-radius-md); white-space:pre-wrap; overflow-wrap:anywhere; }
+/* REG-DETAIL-POPUP-01 (owner 2026-12-07): the list draws no text; a block with text is pressable as a whole and opens the text window. */
+.cap-block-open { cursor:pointer; }
+.cap-block-open:hover { background:var(--tm-surface); }
+.cap-block-open:focus-visible { outline:2px solid var(--tm-blue); outline-offset:2px; }
+.cap-block-open button { cursor:pointer; }
+.mg-dialog.cap-view { width:min(720px,100%); display:flex; flex-direction:column; overflow:hidden; }
+.mg-dialog.cap-view h2 { margin-bottom:var(--tm-space-1); overflow-wrap:anywhere; }
+.cap-view-where { margin:0; font-size:13px; line-height:1.5; color:var(--tm-sub); }
+.cap-view-body { margin-top:var(--tm-space-2); min-height:0; max-height:min(56vh,520px); overflow:auto; padding:var(--tm-space-2) 12px; border:1px solid var(--tm-line); border-radius:var(--tm-radius-md); }
+.cap-view-from { margin:var(--tm-space-2) 0 var(--tm-space-1); font-size:12.5px; font-weight:700; color:var(--tm-sub); }
+.cap-view-from:first-child { margin-top:0; }
+.cap-view-text { margin:0; font-size:13.5px; line-height:1.65; color:var(--tm-ink2); white-space:pre-wrap; overflow-wrap:anywhere; }
 .cap-acts { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:6px; }
 .cap-acts-cell, .cap-state-cell, .cap-nowrap { width:1%; white-space:nowrap; }
 .cap-state-cell, .cap-table th.cap-state-cell { text-align:right; }

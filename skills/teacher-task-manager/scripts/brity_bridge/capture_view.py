@@ -16,7 +16,7 @@ from pathlib import Path
 
 from brity_bridge import (
     account_sessions, analysis_retry, capture_store, drive_attachments, message_archive, note_drive, note_merge, note_restore, outbox,
-    paths, pipeline, reregister, structure_summary,
+    paths, pipeline, reg_reason, reregister, structure_summary,
 )
 from brity_bridge.message_operation import MessageOperationBusy, message_operation_lock
 from brity_bridge.screen_read import format_href, stored_tables
@@ -71,7 +71,9 @@ _WAIT_REASONS = {
     "TEACHER_RATE_LIMIT": "요청이 잠시 많아 미뤘어요. 자동으로 다시 시도해요.",
 }
 _WAIT_DEFAULT = "아직 등록하지 못했어요. 로그인되어 있으면 자동으로 다시 시도해요."
-_DECIDE_REASON = "Google에 이미 만들었을 수 있어요. Google에서 직접 확인한 뒤 골라 주세요."
+# REG-DUPKEY-01 (owner 2026-12-07 「그냥 버튼을 싹 없애. 등록하지 못한 이유를 말해달라는거잖아」): a line of the
+# 등록내역 list tells its status and its reason and has no button of its own; no sentence names one.
+_DECIDE_REASON = "등록 결과를 확인하지 못했어요. Google에 이미 만들어졌을 수 있어요."
 # What became of the Drive files of a registered calendar item, as the server answered (DRIVE-ATT-01).
 # The item is a normal registered item: this is told next to it and never asked.
 _ATTACHMENT_STATE_TEXTS = {
@@ -91,6 +93,8 @@ _ANALYSIS_LABELS = {
     "excluded-unsupported": "읽을 수 없는 형식이라 분석에서 뺐어요",
     # ATT-OFFICE-01: an old Office file this PC could not open. Its content is in nothing that was registered.
     "excluded-unread-here": "이 컴퓨터에서 내용을 읽지 못해 분석에서 뺐어요",
+    # IMG-NOT-SENT-01: read here, not handed to the AI. _not_sent_text() says more when the record tells which AI.
+    "excluded-not-sent": "그림 내용은 AI에 보내지 못해 분석에서 뺐어요",
     "not-read": "내용을 읽지 않았어요",
 }
 _LINK_LABELS = {
@@ -306,7 +310,7 @@ def _delivery(config_dir: Path, source_hash: str, account: str | None):
         if entry is None:
             # A note this PC took from its Drive record (note_restore): the registration entry another PC settled
             # is read for display. It is not this PC's outbox: nothing is sent or decided from it.
-            shown = note_restore.display_entry(_sync_info(config_dir, source_hash), source_hash)
+            shown = outbox.with_distinct_keys(note_restore.display_entry(_sync_info(config_dir, source_hash), source_hash))
             return (shown, outbox.entry_state(shown), False) if shown is not None else (None, None, False)
         if account is not None and _text(entry.get("email")) != account.casefold():
             return None, None, True
@@ -839,9 +843,8 @@ def _action_state(kind: str, status: str, code: str = "", detail: str = "", *,
                   skipped: bool = False, old: bool = False) -> dict:
     notice = kind == "notice"
 
-    def state(tone, label, reason="", choices=(), permission=False):
-        return {"status": {"tone": tone, "label": label}, "reason": reason, "permission": permission,
-                "choices": [{"choice": choice, "label": text} for choice, text in choices]}
+    def state(tone, label, reason=""):
+        return {"status": {"tone": tone, "label": label}, "reason": reason}
 
     if status == "created":
         return state("g", "보낼 목록에 넣음" if notice else "등록함")
@@ -850,23 +853,26 @@ def _action_state(kind: str, status: str, code: str = "", detail: str = "", *,
     if skipped:
         return state("n", "보내지 않음", "보내지 않기로 한 항목이에요.")
     if status in _DECIDE:
-        return state("y", "확인 필요", _DECIDE_REASON,
-                     (("confirmed", "Google에서 확인했어요"), ("not-registered", "등록되지 않았어요")))
+        return state("y", "확인 필요", _DECIDE_REASON)
     if status == "rejected" and code == _PERMISSION_CODE:
-        return state("y", "권한 필요", "Google 권한을 다시 승인해 주세요.", (("retry", "다시 등록"),), True)
+        # Owner 2026-12-07: the line has no [권한 다시 승인]; it tells only what is known (C11). No place is
+        # named: the app's [권한 다시 승인] buttons show only while the server reports a missing grant.
+        return state("y", "권한 필요", "Google 권한이 없어 등록하지 못했어요.")
     if status == "rejected":
         reason = ("Google이 이 항목을 받지 않아 등록되지 않았어요."
-                  if code == "GOOGLE_REGISTRATION_REJECTED" else "등록되지 않았어요.")
-        return state("r", "등록 못 함", reason, (("retry", "다시 등록"),))
+                  if code == "GOOGLE_REGISTRATION_REJECTED" else outbox.REFUSED_DETAIL)
+        return state("r", "등록 못 함", reason)
     if status == "refused":
-        return state("r", "등록 못 함", "등록되지 않았어요.")
+        # REG-DUPKEY-01: the reason the server gave; a cause that is not known is said to be not known (C11).
+        return state("r", "등록 못 함", outbox.INTENT_CONFLICT_DETAIL
+                     if code == outbox.INTENT_CONFLICT_CODE else outbox.REFUSED_DETAIL)
     if status == "not-registered":
-        return state("r", "등록 안 됨", "등록되지 않았다고 확인한 항목이에요.", (("retry", "다시 등록"),))
+        return state("r", "등록 안 됨", "등록되지 않았다고 확인한 항목이에요.")
     if status == "failed":  # saved with the message; no outbox file to ask now
         if detail == outbox.WAITING:
             return state("n", "등록 대기", detail)
         if detail == outbox.UNKNOWN:
-            return state("y", "확인 필요", "Google에 이미 만들었을 수 있어요. Google에서 직접 확인해 주세요.")
+            return state("y", "확인 필요", _DECIDE_REASON)
         return state("r", "등록 못 함", detail or "등록하지 못했어요. 원인은 확인하지 못했어요.")
     if status in {"deferred", "in-progress"}:
         if old:  # older than 7 days: it is sent only after the teacher chooses
@@ -908,7 +914,7 @@ def _saved_places(attempts: list[dict]) -> dict:
 
 
 def _items(document, entry, latest, delivery, places: dict, profile, now: datetime, *,
-           files_in_drive: bool = False) -> list[dict]:
+           files_in_drive: bool = False, reasons=None) -> list[dict]:
     # files_in_drive: at least one file of the message is in Drive now. With an outbox entry the rows below
     # carry the payloads that were handed over, so an item without Drive files there never got any.
     late = bool(files_in_drive and isinstance(entry, dict) and entry.get("actions"))
@@ -932,7 +938,6 @@ def _items(document, entry, latest, delivery, places: dict, profile, now: dateti
                 "date_text": (_start_text(item.get("when")) if kind == "calendar" and item.get("when") else ""),
                 "priority": priority_of(item.get("title")), "body": "", "activity": "", "files": "",
                 **_action_state(kind, _text(item.get("result")), detail=_shown_text(item.get("detail"))),
-                "choices": [],
             })
         return sorted(items, key=lambda item: _KIND_ORDER[item["kind"]])
     stored = _stored_results(document)
@@ -949,13 +954,18 @@ def _items(document, entry, latest, delivery, places: dict, profile, now: dateti
         if action is not None:
             state = _action_state(kind, _text(action.get("status")), _text(action.get("code")),
                                   skipped=skipped, old=old)
+            # REG-REASON-AI-01: the sentence the AI wrote for this line in the state it has now, kept on this PC
+            # (reg_reason). Without one the fixed sentence above stays. Nothing is asked here (BOARD-01).
+            written = "" if skipped or not reasons else reg_reason.shown(
+                reasons, key, _text(action.get("status")), _text(action.get("code")))
+            if written:
+                state = {**state, "reason": written, "reason_ai": True}
             at = _iso_when(action.get("at"), now)
             activity = f"{_REGISTERED_AT_LABELS[kind]} {at}" if at and _text(action.get("status")) in _DONE else ""
             # The live answer first; an item that was only found again keeps what was saved about its files.
             files = _files_text(kind, _text(action.get("status")), action) or _files_text(kind, _text(action.get("status")), saved)
         else:
             state = _action_state(kind, _text(saved.get("status")), detail=_shown_text(saved.get("detail")))
-            state["choices"] = []  # a decision needs the live outbox entry
             at = _short_when(saved.get("_when"), now) if saved.get("_when") else ""
             activity = f"{_REGISTERED_AT_LABELS[kind]} {at}" if at and _text(saved.get("status")) in _DONE else ""
             files = _files_text(kind, _text(saved.get("status")), saved)
@@ -1004,9 +1014,9 @@ def _lead(latest, delivery, unread: bool, retryable: bool, ai_wait: str = "") ->
         if delivery.get("old"):
             return {"tone": "warn", "text": f"7일 넘게 등록하지 못한 메시지예요. [{reregister.RECORD_TAB}]에서 지금 보낼지 골라 주세요."}
         if any(status in _DECIDE for status in statuses):
-            return {"tone": "warn", "text": f"Google에 만들어졌는지 확인하지 못한 항목이 있어요. [{reregister.RECORD_TAB}]에서 확인해 주세요."}
+            return {"tone": "warn", "text": f"등록 결과를 확인하지 못한 항목이 있어요. Google에 이미 만들어졌을 수 있어요. [{reregister.RECORD_TAB}]에서 어느 항목인지 볼 수 있어요."}
         if any(action.get("status") == "rejected" and action.get("code") == _PERMISSION_CODE for action in actions):
-            return {"tone": "warn", "text": f"Google 권한이 없어 등록하지 못한 항목이 있어요. [{reregister.RECORD_TAB}]에서 권한을 다시 승인해 주세요."}
+            return {"tone": "warn", "text": f"Google 권한이 없어 등록하지 못한 항목이 있어요. [{reregister.RECORD_TAB}]에서 어느 항목인지 볼 수 있어요."}
         if any(status in _REFUSED for status in statuses):
             return {"tone": "bad", "text": f"등록하지 못한 항목이 있어요. [{reregister.RECORD_TAB}]에서 이유를 확인해 주세요."}
         if any(status not in _DONE for status in statuses):
@@ -1238,7 +1248,46 @@ def _cloud_record(attempts: list[dict]) -> tuple[dict, str]:
     return by_name, _shown_text(source.get("attachment_cloud_detail"))
 
 
-def _attachments(attempts: list[dict], document, account: str | None = None) -> dict:
+def _not_sent_text(document, name: str, method: str) -> str:
+    """IMG-NOT-SENT-01 (C11): why a picture or scanned PDF that was read is not in the analysis, from what the
+    record confirms. The AI is named only when a saved run of this note lists the file among the ones it was
+    not handed (runs[].analysis_ai); Codex takes pictures, so there it was the count or the size of one request."""
+    from brity_bridge import ai_cli
+
+    scanned = method == "pdf-media"
+    provider = ""
+    runs = document.get("runs") if isinstance(document, dict) else None
+    for run in reversed(runs if isinstance(runs, list) else []):
+        meta = run.get("analysis_ai") if isinstance(run, dict) else None
+        if isinstance(meta, dict) and name in (meta.get("attachments_not_read") or ()):
+            provider = _text(meta.get("provider"))
+            break
+    label = ai_cli.LABELS.get(provider, "")
+    if not label:
+        return "스캔한 PDF의 내용은 AI에 보내지 못해 분석에서 뺐어요" if scanned else _ANALYSIS_LABELS["excluded-not-sent"]
+    if scanned:
+        return f"고른 AI({label})에는 스캔한 PDF를 보낼 수 없어 이 파일 내용은 분석에서 뺐어요"
+    if provider == "codex_cli":
+        return (f"한 번에 보낼 수 있는 그림 수({ai_cli.MAX_IMAGES}장)나 용량({ai_cli.IMAGE_LIMIT_BYTES // (1024 * 1024)}MB)을 넘어 "
+                "이 그림 내용은 분석에서 뺐어요")
+    return f"고른 AI({label})에는 그림을 보낼 수 없어 그림 내용은 분석에서 뺐어요"
+
+
+def _later_drive_links(config_dir, source_hash) -> dict:
+    """ATTACH-SHOWN-01: file name -> Drive link of a file that a later note_drive.sync (the helper filling the
+    note's folder, or [다시 분석]) put in Drive after the press that could not (e.g. signed out then). One read of
+    this PC's note-drive record; nothing is written or sent. No record, an unreadable one, or one name with two
+    different files gives no link for that file, so the table keeps what the press recorded (C6, C7)."""
+    record = note_drive.read_record(config_dir, source_hash) if config_dir is not None else None
+    rows = drive_attachments.clean_rows(record.get("rows")) if isinstance(record, dict) else None
+    links: dict = {}
+    for row in rows or ():
+        if row.get("state") in drive_attachments.LINKED_STATES and row.get("file_url"):
+            links.setdefault(row["name"], set()).add(row["file_url"])
+    return {name: next(iter(found)) for name, found in links.items() if len(found) == 1}
+
+
+def _attachments(attempts: list[dict], document, account: str | None = None, later: dict | None = None) -> dict:
     # The file rows and their sentences come from one attempt (2026-11-26): the newest one that made the
     # registration, not a later repeat press, whose own reading said "read" of a file the registering
     # run had left out. A record with no such attempt keeps the newest one with files, as before.
@@ -1252,6 +1301,7 @@ def _attachments(attempts: list[dict], document, account: str | None = None) -> 
                     "read": _ANALYSIS_LABELS.get(_text(entry.get("analysis")), ""),
                     "link": _LINK_LABELS.get(_text(entry.get("calendar_link")), ""),
                     "analysis": _text(entry.get("analysis")), "calendar_link": _text(entry.get("calendar_link")),
+                    "read_method": _text(entry.get("read_method")),
                 })
     else:
         names = next((row["attachment_names"] for row in reversed(attempts)
@@ -1264,6 +1314,11 @@ def _attachments(attempts: list[dict], document, account: str | None = None) -> 
     steps_of = _unread_steps(document, source, bool(again))
     for file in files:
         state, link = cloud.get(file["name"], ("", ""))
+        if state not in drive_attachments.LINKED_STATES and later:
+            # ATTACH-SHOWN-01: the file went to Drive after this press; the press's "not uploaded" is not shown.
+            found = later.get(file["name"]) or next((url for known, url in later.items() if _same_name(file["name"], known)), "")
+            if found:
+                state, link = "uploaded", found
         file["cloud"] = _CLOUD_LABELS.get(state, "")
         # The button is always drawn; it opens something only for a file that is in Drive.
         file["cloud_url"] = (_drive_open_url(link, account, file["name"])
@@ -1273,6 +1328,11 @@ def _attachments(attempts: list[dict], document, account: str | None = None) -> 
         # ATT-TABLE-01 (owner 2026-11-26 「3개 다 필요 없는 정보야 … 그냥 파일 이름이 잘 보이게 해」): only a
         # problem of this file is told, in one short line under its name; a file that is fine has none.
         analysis = file.pop("analysis")
+        method = file.pop("read_method", "")
+        # IMG-NOT-SENT-01: an older record wrote "unsupported format" for a picture or scanned PDF that was read
+        # and only not handed to the AI. It is judged here when read; the saved row is not rewritten.
+        if analysis == "excluded-unsupported" and method in pipeline.NOT_SENT_METHODS:
+            analysis = "excluded-not-sent"
         # REANALYZE-01 (owner 2026-12-03): a newer [다시 분석] read tells how the file was read now; the label of
         # the press or merge before it (e.g. an .odt an older version could not read) is not shown any more.
         reread = again.get(file["name"], "")
@@ -1282,6 +1342,9 @@ def _attachments(attempts: list[dict], document, account: str | None = None) -> 
             analysis = reread
             file["read"] = _ANALYSIS_LABELS.get(reread, "")
         file["problem"] = _file_problem(analysis, file.pop("calendar_link"), state)
+        if analysis == "excluded-not-sent":
+            file["problem"] = _not_sent_text(document, file["name"], method)
+            file["read"] = file["problem"]
         if reread == "missing":
             file["problem"] = "이 컴퓨터에서 찾지 못했어요"
         if analysis == "excluded-unread-here" and ai_notes.get(file["name"]):
@@ -1505,11 +1568,13 @@ def detail(config_dir, source_hash, when="") -> dict:
     items = _items(document, entry, latest, delivery, _saved_places(attempts),
                    pipeline._load_profile(config_dir), now,
                    files_in_drive=any(state in drive_attachments.LINKED_STATES
-                                      for state, _link in _cloud_record(attempts)[0].values()))
+                                      for state, _link in _cloud_record(attempts)[0].values()),
+                   # Only for a registration this PC made: another PC's record is shown as it was recorded.
+                   reasons=None if _elsewhere(info) else reg_reason.read(config_dir, source_hash))
     if _elsewhere(info):
         for item in items:
             # Recorded by the PC that registered it; this PC has not checked it and cannot decide it (C6, C8).
-            item["choices"], item["permission"], item["elsewhere"] = [], False, True
+            item["elsewhere"] = True
     long_summary = _long_summary(document)
     counts = {kind: sum(item["kind"] == kind for item in items) for kind in _KIND_ORDER}
     ai_wait = _ai_wait_state(config_dir, latest)
@@ -1555,7 +1620,8 @@ def detail(config_dir, source_hash, when="") -> dict:
     split_text = _split_text(counts, len(items), sum(item["status"]["tone"] == "g" for item in items))
     if merged_view and split_text.startswith("이 메시지에서 "):
         split_text = f"쪽지 {merged_view['count']}개를 통합한 내용으로 " + split_text[len("이 메시지에서 "):]
-    attachments = _attachments(attempts, document, account)
+    attachments = _attachments(attempts, document, account,
+                               _later_drive_links(config_dir, source_hash) if original_state == "saved" else None)
     attempt_rows = [
         {"when_text": _full_when(row.get("when")), "summary": _shown_text(row.get("summary")),
          "reason": _shown_text(row.get("reason")) if row.get("ok") is False else "",

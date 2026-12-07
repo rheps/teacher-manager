@@ -37,7 +37,7 @@ from brity_bridge.settings import CLI_DEFAULT_MODEL, CLI_PROVIDERS
 # Model names offered on the screen. A fixed list with its date: neither program has a command
 # that lists the models a signed-in plan may use. Read the two pages again with the price pages
 # (AI-PROVIDER-01 periodic check) and update MODEL_TABLE_DATE in the same change.
-MODEL_TABLE_DATE = "2026-12-06"
+MODEL_TABLE_DATE = "2026-12-07"
 MODEL_TABLE_STALE_DAYS = 60
 MODEL_PAGES = {
     "claude_cli": "https://code.claude.com/docs/en/model-config",

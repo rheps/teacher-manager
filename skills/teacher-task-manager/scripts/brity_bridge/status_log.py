@@ -24,6 +24,7 @@ STAGES = (
     "done",
     "outline",  # the outline summary of one saved note (SUMMARY-OUTLINE-01)
     "cli-setup",  # install, sign-in wait and daily update of an AI program (AI-CLI-02)
+    "reg-reason",  # the AI's reason sentences for a note's lines that were not registered (REG-REASON-AI-01)
 )
 
 _HASH_PREFIX_LEN = 12

@@ -521,6 +521,34 @@ function handleCaughtError(error, request) {
   if (!request || ownsIssueRequest(request)) setBanner("error", error?.message || "작업을 마치지 못했어요.");
   return false;
 }
+/* ---------- SIGNOUT-CARD-01 (owner 2026-12-07): a confirmed logout shows in the middle of Home ----------
+   "Confirmed" is two answers that agree: the status read says logged out (the saved state is
+   signed out, or the server ended this PC's session) and get_app_info kept Home for a signed-out
+   PC. A check that failed, did not answer or is not read yet is never a logout (LOGIN-32, C6, C8),
+   so before the first check of a start nothing here is drawn. The card has one button and no way
+   to close it (owner 2026-12-07 「나중에 버튼 빼」): no [나중에], no Esc, no backdrop click. It stays
+   until a sign-in ends, so it must never be drawn on anything less than a confirmed logout. It is
+   drawn on Home only: an open card window first closes through its own door
+   (reloadAccountProfile), so no typed input is lost under it. */
+let signinFromSignoutCard = false;
+function signedOutConfirmed(g = S.google) {
+  return Boolean(g && !g.logged_in && g.login_state === "logged_out" && !googleAuthCheckFailed(g) && !g.local_settings_error);
+}
+function signoutCardVisible() {
+  return S.mode === "home" && S.info?.signed_out === true && signedOutConfirmed()
+    && !S.login && !bootIdentityPending && !googleLoginVerificationPending;
+}
+function signoutCardHtml() {
+  if (!signoutCardVisible()) return "";
+  return `<div class="mg-overlay signout-card"><section class="mg-dialog" role="dialog" aria-modal="true" aria-labelledby="signout-title">
+    <h2 id="signout-title">로그아웃되었어요</h2>
+    <p class="mg-say">Google로 로그인하면 다시 쓸 수 있어요.</p>
+    <div class="mg-btns"><button type="button" class="btn" data-action="signout-login" data-busy-text="진행 중…">Google로 로그인</button></div></section></div>`;
+}
+// A status answer that changes whether the card belongs on Home repaints Home (card and tiles).
+function paintSignoutCard() {
+  if (S.mode === "home" && signoutCardVisible() !== Boolean(document.querySelector("#app .signout-card"))) render();
+}
 function bannerHtml() {
   const localSettings = S.google?.local_settings_error
     ? `<div class="banner error"><span><b>이 컴퓨터의 설정을 확인해 주세요.</b> ${esc(S.google.local_settings_error)}</span>${inSettingsWindow() ? "" : settingsRecheckButtonHtml()}</div>`
@@ -939,6 +967,7 @@ function adoptGoogleStatus(status) {
     scheduleGoogleRecovery();
   }
   if (accountProfileNeedsReload) reloadAccountProfile().catch(reportBackgroundFailure);
+  else paintSignoutCard();
 }
 function googleStatusKey(status) {
   if (!status) return "";
@@ -1489,7 +1518,17 @@ function pollLogin(delay = 1000) {
   }, delay);
 }
 bindActions({
-  "gws-login": () => startSignin("gws_login_start"),
+  "gws-login": () => { signinFromSignoutCard = false; return startSignin("gws_login_start"); },
+  // SIGNOUT-CARD-01: Home's card starts the same sign-in as 설정's button. A sign-in lives on the
+  // settings window (its wait panel and [취소]; render() cancels one elsewhere), so that opens first.
+  // [취소] of a sign-in started here closes that window again, so the teacher is back at the card.
+  "signout-login": async () => {
+    if (!inSettingsWindow()) await openCard("settings");
+    if (!inSettingsWindow() || S.login) return;
+    const started = actions["gws-login"]();
+    signinFromSignoutCard = true;
+    await started;
+  },
   // 권한 다시 승인: the same browser steps from the session; this PC's family continues (SIGN-IN).
   "reauthorize-google": async () => {
     if (!(S.mode === "edit" && S.edit === "settings") && !(S.mode === "wizard" && S.step === 2)) {
@@ -1563,6 +1602,7 @@ bindActions({
       if (result.cancelled) {
         S.login = null;
         setBanner("warn", "로그인을 취소했어요. 다시 시도할 수 있어요.", "google-login");
+        if (signinFromSignoutCard && inSettingsWindow()) { signinFromSignoutCard = false; await closeWindow(); }
       } else {
         // Completion may beat Cancel. Display the actual account result rather
         // than claiming that a completed login was cancelled.
@@ -6623,6 +6663,55 @@ function captureItemNoteText(body) {
 function captureDecisionButton(d, key, choice, label) {
   return `<button type="button" class="btn-tonal" data-action="outbox-decision" data-source-hash="${esc(d.source_hash || "")}" data-action-key="${esc(key)}" data-choice="${esc(choice)}">${esc(label)}</button>`;
 }
+// The blocks of the 등록내역 list (MSG-ITEMS-01): items whose trimmed titles are equal are one block.
+function captureItemBlocks(d) {
+  const blocks = [];
+  const byTitle = new Map();
+  (Array.isArray(d.items) ? d.items : []).forEach((item) => {
+    const title = String(item.title || "").trim();
+    let block = title ? byTitle.get(title) : null;
+    if (!block) {
+      block = { title, lines: [] };
+      blocks.push(block);
+      if (title) byTitle.set(title, block);
+    }
+    block.lines.push({ item, note: captureItemNoteText(item.body) });
+  });
+  return blocks;
+}
+/* REG-DETAIL-POPUP-01: the text window of one block, over the note window. Same shape as the merge
+   dialog (.mg-overlay > .mg-dialog), wider; only the text scrolls. Lines whose texts are equal are shown
+   once with their places; lines with different texts follow one another, so no registered text is left
+   out. Closed by [닫기] and Esc, not by a press outside. Every text goes through esc(). */
+function captureItemViewHtml() {
+  const detail = S.mode === "message" ? S.capDetail : null;
+  const view = detail && detail.phase === "ready" && detail.data && detail.tab === "record" ? detail.itemView : null;
+  if (!view) return "";
+  const block = captureItemBlocks(detail.data)[view.index];
+  if (!block || block.title !== view.title) return "";
+  const dateOf = (item) => String(item.date_text || "").trim();
+  const groups = [];
+  block.lines.filter((line) => line.note).forEach((line) => {
+    let group = groups.find((one) => one.note === line.note);
+    if (!group) { group = { note: line.note, lines: [] }; groups.push(group); }
+    group.lines.push(line);
+  });
+  const where = (lines) => lines.map(({ item }) => [String(item.place || "").trim(), dateOf(item)].filter(Boolean).join(" ")).filter(Boolean).join(" · ");
+  const body = groups.length === 1
+    ? `<p class="cap-view-where">${esc(where(block.lines))}</p><div class="cap-view-body" tabindex="0"><p class="cap-view-text">${esc(groups[0].note)}</p></div>`
+    : `<div class="cap-view-body" tabindex="0">${groups.map((group) => `<p class="cap-view-from">등록한 곳: ${esc(where(group.lines))}</p><p class="cap-view-text">${esc(group.note)}</p>`).join("")}</div>`;
+  return `<div class="mg-overlay"><section class="mg-dialog cap-view" role="dialog" aria-modal="true" aria-labelledby="cap-view-title">
+    <h2 id="cap-view-title">${esc(block.title || "제목 없음")}</h2>${body}
+    <div class="mg-btns"><button type="button" class="btn" data-action="cap-item-view-close" data-preserve-issue="true">닫기</button></div></section></div>`;
+}
+function closeCaptureItemView() {
+  const view = S.capDetail && S.capDetail.itemView;
+  if (!view) return;
+  S.capDetail.itemView = null;
+  render();
+  const back = document.querySelector(`.cap-block-open[data-block="${Number(view.index)}"]`);
+  if (back) back.focus();
+}
 function captureRecordTabHtml(d) {
   const items = Array.isArray(d.items) ? d.items : [];
   const old = d.decision_old
@@ -6634,39 +6723,31 @@ function captureRecordTabHtml(d) {
      same after trimming are one block: the title once, the text once, then one line per place it was
      registered (calendar, tasks, a Chat notice) with its date, registered time, buttons and status chip.
      Nothing is matched by likeness: a title that equals no other is a block of its own with one line.
-     A line whose own text differs from the block's text shows that text under the line, so nothing that
-     was registered is left out. The status is always the line's, never the block's. */
-  const blocks = [];
-  const byTitle = new Map();
-  items.forEach((item) => {
-    const title = String(item.title || "").trim();
-    let block = title ? byTitle.get(title) : null;
-    if (!block) {
-      block = { title, lines: [] };
-      blocks.push(block);
-      if (title) byTitle.set(title, block);
-    }
-    block.lines.push({ item, note: captureItemNoteText(item.body) });
-  });
-  const blockHtml = (block) => {
-    const lead = block.lines.find((line) => line.item.kind === "calendar" && line.note) || block.lines.find((line) => line.note);
-    const text = lead ? lead.note : "";
-    const rows = block.lines.map(({ item, note }) => {
-      const acts = (item.permission ? '<button type="button" class="btn-tonal" data-action="reauthorize-google">권한 다시 승인</button>' : "")
-        + (Array.isArray(item.choices) ? item.choices : []).map((row) => captureDecisionButton(d, item.key || "", row.choice, row.label)).join("");
+     The status is always the line's, never the block's.
+     REG-DETAIL-POPUP-01 (owner 2026-12-07 「내용보기 버튼 말고 그냥 줄 전체 누르게 해」, replaces the text drawn in
+     the list): the list draws no text. A press anywhere on a block that has text opens the text window
+     (captureItemViewHtml); a press on a button inside the block does only that button's work. */
+  const blocks = captureItemBlocks(d);
+  const blockHtml = (block, index) => {
+    const rows = block.lines.map(({ item }) => {
+      // REG-DUPKEY-01 (owner 2026-12-07 「그냥 버튼을 싹 없애」): a line has no button at all (no [다시 등록], no
+      // decision buttons, no [권한 다시 승인]); it tells its status and its reason.
       // item.files: what became of a registered calendar item's Drive files (DRIVE-ATT-01). It is told here, never asked.
-      const why = [item.reason, item.files, item.activity].filter(Boolean).map((line) => `<span class="cap-why">${esc(line)}</span>`).join("");
+      // REG-REASON-AI-01: a reason the AI wrote (kept on this PC, checked there) carries the outline's small AI mark.
+      const ai = item.reason_ai ? '<small class="ol-ai" title="AI가 쓴 설명이에요">AI</small>' : "";
+      const why = [item.reason, item.files, item.activity].filter(Boolean).map((line, at) => `<span class="cap-why">${esc(line)}${at === 0 && item.reason ? ai : ""}</span>`).join("");
       // REG-ITEMS-01: the event's day and time as registered (a task's due day), in pieces that do not break inside.
       const date = String(item.date_text || "").split(/(?<=\)) /).map((part) => `<span class="cap-nw">${esc(part)}</span>`).join(" ");
-      const own = note && note !== text ? `<span class="cap-item-note">${esc(note)}</span>` : "";
-      return `<tr><td>${esc(item.place || "")}${why}${own}</td><td class="cap-date">${date}</td>
-        <td class="cap-acts-cell"><span class="cap-acts">${acts}</span></td><td class="cap-state-cell">${
+      return `<tr><td>${esc(item.place || "")}${why}</td><td class="cap-date">${date}</td>
+        <td class="cap-state-cell">${
           // NOTE-SYNC-01 (C6, C8): what the other PC recorded is grey here; this PC has not checked it.
           captureChip(item.elsewhere ? { tone: "n", label: item.status?.label || "" } : item.status)}</td></tr>`;
     }).join("");
-    return `<div class="cap-block"><p class="cap-block-title">${esc(block.title || "제목 없음")}</p>
-      ${text ? `<p class="cap-item-note">${esc(text)}</p>` : ""}
-      <table class="cap-table cap-items"><thead><tr><th>등록한 곳</th><th>일정</th><th></th><th class="cap-state-cell">상태</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+    // A block with no text at all is not pressable and has no hover mark.
+    const open = block.lines.some((line) => line.note)
+      ? ` cap-block-open" data-action="cap-item-view" data-block="${index}" data-preserve-issue="true" tabindex="0" role="button" aria-haspopup="dialog` : "";
+    return `<div class="cap-block${open}"><p class="cap-block-title">${esc(block.title || "제목 없음")}</p>
+      <table class="cap-table cap-items"><thead><tr><th>등록한 곳</th><th>일정</th><th class="cap-state-cell">상태</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   };
   const registered = `<section class="cap-card"><div class="cap-card-head"><h2>${esc(CAP_NAMES.itemsCard)}</h2><span class="badge n">${items.length}건</span><span class="cap-card-acts">${captureReregisterHtml(d)}${retry}</span></div>
       ${noteRegisterNotesHtml(d, items)}${items.length
@@ -6709,7 +6790,14 @@ function captureWindowBodyHtml() {
   return captureMetaHtml(d, tab) + captureTabsHtml(d, tab) + body;
 }
 function renderCaptureWindow() {
-  root().innerHTML = homeHtml(true) + windowHtml(CAP_NAMES.list, captureWindowBodyHtml(), true) + toastHtml();
+  // REG-DETAIL-POPUP-01: a background repaint keeps the open text window and where its text was scrolled to.
+  const prevView = document.querySelector(".cap-view-body");
+  const prevViewScroll = prevView ? prevView.scrollTop : 0;
+  const hadFocus = Boolean(document.activeElement && document.activeElement.closest && document.activeElement.closest(".cap-view"));
+  root().innerHTML = homeHtml(true) + windowHtml(CAP_NAMES.list, captureWindowBodyHtml(), true) + captureItemViewHtml() + toastHtml();
+  const nextView = document.querySelector(".cap-view-body");
+  if (nextView && prevViewScroll) nextView.scrollTop = prevViewScroll;
+  if (nextView && hadFocus) { const close = document.querySelector(".cap-view [data-action='cap-item-view-close']"); if (close) close.focus(); }
 }
 
 /* 인쇄 — 글자만 넣은 문서를 숨은 iframe에 쓰고 그 문서를 인쇄한다 (출결 창의 나이스 인쇄와 같은 방식).
@@ -6828,10 +6916,26 @@ bindActions({
     setBanner("warn", (result && result.message) || "통합을 시작하지 못했어요. 원인은 아직 확인하지 못했어요.");
     if (result && result.code) loadCapturePage(S.capsPage || 1, { quiet: true });
   },
+  // REG-DETAIL-POPUP-01: a press on a block of the 등록내역 list. A press on a button inside the block never
+  // comes here (the click listener takes the nearest [data-action], which is that button).
+  "cap-item-view": (el) => {
+    const detail = S.capDetail;
+    if (!detail || detail.phase !== "ready" || !detail.data || detail.tab !== "record") return false;
+    const index = Number(el.dataset.block);
+    const block = captureItemBlocks(detail.data)[index];
+    if (!block || !block.lines.some((line) => line.note)) return false;
+    detail.itemView = { index, title: block.title };
+    render();
+    const close = document.querySelector(".cap-view [data-action='cap-item-view-close']");
+    if (close) close.focus();
+    return false;
+  },
+  "cap-item-view-close": () => { closeCaptureItemView(); return false; },
   "cap-tab": (el) => {
     const tab = String(el.dataset.tab || "original");
     if (!S.capDetail || S.capDetail.tab === tab) return;
     S.capDetail.tab = tab;
+    S.capDetail.itemView = null;
     render();
     const body = document.querySelector(".win-body");
     if (body) body.scrollTop = 0;
@@ -7259,7 +7363,7 @@ function homeHtml(behind) {
   </div></div></div>`;
 }
 function renderHome() {
-  root().innerHTML = homeHtml(false) + mergeDialogHtml() + toastHtml();
+  root().innerHTML = homeHtml(false) + mergeDialogHtml() + signoutCardHtml() + toastHtml();
   markSyncNoticeSeen();
   if (shouldAutoRefreshChecks()) refreshChecks();
   if (!S.profileCache) call("read_profile").then((p) => {
@@ -7876,7 +7980,9 @@ function attendanceTileHtml(tile = ATTENDANCE_TILES[0]) {
   if (!attendanceTileVisible()) return "";
   const year = currentClassYear();
   const reading = googleAuthCheckFailed(S.google) ? false : !isGoogleReady(S.google) || !year || year.phase === "pending";
-  const summary = reading ? { tone: "muted", text: "확인 중…", detail: "" }
+  // SIGNOUT-CARD-01: a confirmed logout is amber 로그인 필요; anything not confirmed stays grey 확인 중….
+  const summary = signedOutConfirmed() ? { tone: "warn", text: "로그인 필요", detail: "" }
+    : reading ? { tone: "muted", text: "확인 중…", detail: "" }
     : attendanceTileSummary(year?.phase === "ready" && !year.stale ? year.answer : null, tile.which);
   const kind = summary.tone === "ok" ? "g" : summary.tone === "warn" ? "y" : "n";
   return `<button class="tile" id="${tile.id}" data-action="open-attendance" data-window="${tile.which}">
@@ -8101,6 +8207,15 @@ document.addEventListener("click", (event) => {
   if (S.mode === "message" && Date.now() - capDetailOpenedAt < 500) return;
   if (event.target.classList && event.target.classList.contains("win-overlay")) closeWindow();
 });
+// REG-DETAIL-POPUP-01: Enter or Space on a focused block of the 등록내역 list opens its text window
+// (only when the block itself has the focus, not a button inside it).
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" && event.key !== " ") return;
+  const block = event.target;
+  if (!block || !block.classList || !block.classList.contains("cap-block-open")) return;
+  event.preventDefault();
+  busyWrap(block, actions["cap-item-view"]);
+});
 /* Esc로 닫기 — 단축키를 새로 누르는 중이면 위쪽의 잡기 전용 리스너가 녹음 취소만 하고
    preventDefault를 걸어 두므로(defaultPrevented), 그때는 창을 닫지 않는다. */
 document.addEventListener("keydown", (event) => {
@@ -8109,6 +8224,7 @@ document.addEventListener("keydown", (event) => {
   if (attendanceCardMount?.hasDialog()) return;
   if (S.workspaceGuideOpen) { S.workspaceGuideOpen = false; render(); return; }
   if (S.mergeAsk && S.mode === "home") { S.mergeAsk = null; render(); return; }   // NOTE-MERGE-01: Esc is [취소]
+  if (S.mode === "message" && S.capDetail && S.capDetail.itemView) { closeCaptureItemView(); return; }   // REG-DETAIL-POPUP-01: Esc is [닫기]
   // The attendance window decides for itself: an open dialog or the selection first (SCREENS).
   if (S.mode !== "edit" && S.mode !== "about" && S.mode !== "message") return;
   closeWindow();
@@ -8309,7 +8425,7 @@ function render() {
 // IDs of the design's section 5.4. New sentences go through that catalogue, not into this file.
 const SYNC_TEXT = {
   SYNC_RESTORED_NOTICE: "이 Google 계정에 저장된 설정을 이 컴퓨터에 적용했어요. 홈에서 주황색으로 표시된 항목을 확인해 주세요. 이 항목은 컴퓨터마다 따로 설정해요.",
-  SYNC_ADOPTED_NOTICE: "이 컴퓨터의 설정을 이 Google 계정에 저장된 설정으로 바꿨어요. 이 컴퓨터의 단축키, API 키, 첨부파일 다운로드 폴더는 그대로 두었어요.",
+  SYNC_ADOPTED_NOTICE: "이 컴퓨터의 설정을 이 Google 계정에 저장된 설정으로 바꿨어요. 이 컴퓨터의 API 키, 첨부파일 다운로드 폴더는 그대로 두었어요.",
   SYNC_READING_LINE: "이 Google 계정에 저장된 설정이 있는지 확인 중…",
   SYNC_READ_UNKNOWN: "이 계정에 저장된 설정이 있는지 확인하지 못했어요. 여기에 입력해도 되고, 다시 확인해도 돼요.",
   SYNC_READ_AGAIN: "다시 확인",

@@ -14,7 +14,10 @@ Rules (owner decisions 2026-12-06):
 - D3: a finished folder that meets a server version it has not applied adopts the server's sections.
   A section saved on this PC and not uploaded yet (pending) is not overwritten: it is sent on top with
   the new version, so for that one section this PC's save wins.
-- D2: the hotkey text of the server is written only by a restore; an adopt never changes this PC's hotkey.
+- HOTKEY-SYNC-01 (owner decision 2026-12-07, replaces D2): the hotkey follows the account like every other
+  `bridge` choice. A restore and an adopt both write the server's hotkey text; after an adopt changed it
+  the running helper is restarted once (env.hotkey_changed) so it registers the new one. A hotkey this PC
+  cannot register stays the account's value: the helper's own notice says so, nothing is sent back.
 - API keys, `brity_download_dir`, autostart and every other key outside BRIDGE_TEXT/BRIDGE_FLAGS are never
   read into a section and never written from one. `bridge` is built from the allow-list, not from the file.
 - C7: a write whose answer is unknown stays in the state file as it was sent and is sent again with the
@@ -242,22 +245,22 @@ def _apply_grid(config_dir, section) -> None:
     engine.read_timetable_grid(config_dir, strict=True)
 
 
-def _apply_bridge(config_dir, section, *, with_hotkey) -> None:
+def _apply_bridge(config_dir, section) -> None:
     values = {key: value for key, value in section.items() if key in BRIDGE_TEXT or key in BRIDGE_FLAGS}
     hotkey = values.pop("hotkey", None)
-    if with_hotkey and hotkey is not None:  # D2: only a restore takes the hotkey; an adopt keeps this PC's
+    if hotkey is not None:  # HOTKEY-SYNC-01: a restore and an adopt both take the account's hotkey
         try:
             values["hotkey"] = parse_hotkey(hotkey).text
         except ValueError:
             pass  # an unreadable hotkey text is not written; this PC keeps its own
     # A choice the section does not hold follows the program's default there, so it does here too.
-    # The hotkey is never taken out: it is this PC's own.
+    # The hotkey is never taken out of the file: a section without one leaves this PC's as it is.
     absent = [key for key in (*BRIDGE_TEXT, *BRIDGE_FLAGS) if key not in section and key != "hotkey"]
     engine.write_synced_settings(config_dir, values, absent)
     engine.read_messenger_settings(config_dir)
 
 
-def apply_sections(config_dir, document, names, *, with_hotkey) -> list:
+def apply_sections(config_dir, document, names) -> list:
     """Write the named sections of the server's document with the existing writers. Returns the names
     whose local content changed. Raises when one cannot be written; what was written stays."""
     changed = []
@@ -273,19 +276,19 @@ def apply_sections(config_dir, document, names, *, with_hotkey) -> list:
         elif name == "grid":
             _apply_grid(config_dir, section)
         else:
-            _apply_bridge(config_dir, section, with_hotkey=with_hotkey)
+            _apply_bridge(config_dir, section)
         if before is None or _shown(config_dir, name, section) != before:
             changed.append(name)
     return changed
 
 
 def _shown(config_dir, name, section):
-    """What the program reads for this section now (for bridge: every synced choice but the hotkey).
+    """What the program reads for this section now (for bridge: every synced choice, the hotkey too).
     None when the local file cannot be read, which counts as changed by the write."""
     try:
         if name == "bridge":
             loaded = load_settings(paths.settings_path(Path(config_dir)))
-            return {key: getattr(loaded, key) for key in (*BRIDGE_TEXT, *BRIDGE_FLAGS) if key != "hotkey"}
+            return {key: getattr(loaded, key) for key in (*BRIDGE_TEXT, *BRIDGE_FLAGS)}
         return _READERS[name](config_dir)
     except Exception:  # noqa: BLE001
         return None
@@ -325,6 +328,7 @@ class Pass:
     local_write()                 context manager: the account's write lock, fenced by its token
     finish_restore()              mark this folder's setup finished (inside local_write)
     after_restore()               start the helper with the restored values (outside the lock)
+    hotkey_changed()              an adopt changed this PC's hotkey: restart the running helper (outside the lock)
     log(text)
     """
 
@@ -477,7 +481,7 @@ class Pass:
         version = document["version"]
         try:
             with self.env.local_write():
-                apply_sections(self.config_dir, document, SECTIONS, with_hotkey=True)
+                apply_sections(self.config_dir, document, SECTIONS)
                 parsed, _detail = parse_after_apply(self.config_dir)
                 if not parsed:
                     raise ValueError("parser")
@@ -521,9 +525,12 @@ class Pass:
         first = state["appliedVersion"] is None
         keep = set(state["dirty"]) | set(state["blocked"])
         names = [name for name in SECTIONS if name in self.server_has and name not in keep]
+        hotkey_before = hotkey_after = None
         try:
             with self.env.local_write():
-                changed = apply_sections(self.config_dir, document, names, with_hotkey=False)
+                hotkey_before = self._local_hotkey()
+                changed = apply_sections(self.config_dir, document, names)
+                hotkey_after = self._local_hotkey()
                 if changed:
                     parse_after_apply(self.config_dir)  # as a card save: Home's checks show a parser problem
                 hashes = {name: self._local_digest(name) for name in names}
@@ -543,7 +550,24 @@ class Pass:
             return False
         self._log(f"adopt status=ok version={version} changed={','.join(changed)} kept={','.join(sorted(keep & set(SECTIONS)))}")
         self.state_name = "adopted" if changed else "synced"
+        if hotkey_after is not None and hotkey_after != hotkey_before:
+            # HOTKEY-SYNC-01: outside the write lock, like after_restore. The helper waits for a press it
+            # is handling before it closes. A failure changes nothing saved: Home's helper row shows it.
+            try:
+                self.env.hotkey_changed()
+                self._log("adopt hotkey=changed helper=restarted")
+            except Dropped:
+                raise
+            except Exception as error:  # noqa: BLE001
+                self._log(f"adopt hotkey=changed helper=failed error={type(error).__name__}")
         return True
+
+    def _local_hotkey(self):
+        """This folder's saved hotkey text, or None when the settings file cannot be read."""
+        try:
+            return load_settings(paths.settings_path(self.config_dir)).hotkey
+        except Exception:  # noqa: BLE001
+            return None
 
     def _upload(self, *, retry_stale) -> None:
         state = self._state()
