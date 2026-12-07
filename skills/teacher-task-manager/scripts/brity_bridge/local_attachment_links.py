@@ -18,7 +18,9 @@ _SOURCE_HASH_RE = re.compile(r"^[0-9a-f]{64}$")
 _SHORT_LINK_RE = re.compile(r"^https?://127\.0\.0\.1:49271/a/[0-9a-f]{16}$")
 _LEGACY_LINK_PREFIX = f"http://{LOCAL_ATTACHMENT_HOST}:{LOCAL_ATTACHMENT_PORT}/open?name="
 _ADMINISTRATIVE_PREFIX_RE = re.compile(
-    r"^\([^()\r\n]+-\d+\s+\((?:첨부|본문)\)\s+[^()\r\n]+\)\s+(?P<title>\S.*)$"
+    # REG-DESC-SHAPE-01: the department after "(첨부)" may be missing, "(기관-번호 (첨부)) 제목". Left on, the AI
+    # (which drops the prefix) and the program named one file two ways and the 📎 block came out twice.
+    r"^\([^()\r\n]+-\d+\s+\((?:첨부|본문)\)(?:\s+[^()\r\n]+)?\)\s+(?P<title>\S.*)$"
 )
 WINDOWS_PACKAGE_SUFFIXES = {
     ".appinstaller", ".appx", ".appxbundle", ".appxupload",
@@ -75,7 +77,7 @@ def _without_existing_attachment_lines(description: object, names: tuple[str, ..
             continue
         if stripped in exact_names:
             continue
-        if stripped.startswith("- ") and stripped[2:].strip() in exact_names:
+        if stripped.startswith(("- ", "• ")) and stripped[2:].strip() in exact_names:
             continue
         # DRIVE-LINK-01: a file line of the block with its Drive link or its "this PC only" note.
         if stripped.startswith("- ") and any(

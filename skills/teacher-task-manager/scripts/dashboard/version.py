@@ -118,7 +118,9 @@
 # AI CLI choice, voice-typing microphone, grouped send log; signed-out sign-in sends no account hint.
 # v5.09: registered text opens in a window, hotkey follows the account, Google links open in the signed-in
 # account, same-day same-title events get their own keys, AI-written refusal reasons, signed-out card.
-APP_VERSION = "5.09"
+# v5.10: the AI writes the summary card and a second request checks it (OUTLINE-WRITE-01), bullet levels,
+# structured Calendar descriptions and Tasks notes (8,192 cap), no "processed on another computer" line.
+APP_VERSION = "5.10"
 
 BRANDING = {
     "name": "Teacher Manager",

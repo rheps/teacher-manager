@@ -6174,8 +6174,11 @@ const OUTLINE_CSS = ".ol{container-type:inline-size;font-size:16px;line-height:1
   + ".ol-box{min-width:0}"
   + ".ol-sub{display:grid;grid-template-columns:88px minmax(0,1fr);gap:0 10px;margin:0 0 4px}"
   + ".ol-sub>span{color:var(--ol-c,var(--tm-sub));font-size:13px;font-weight:600;line-height:2.1}"
-  + ".ol-li{position:relative;margin:0 0 4px;padding-left:12px}"
-  + ".ol-li:before{content:\"\";position:absolute;left:0;top:.8em;width:4px;height:4px;border-radius:50%;background:var(--tm-ghost)}"
+  // OUTLINE-BULLET-01: one set of marks by depth, here and in every copy of this card (print, Drive doc, notice picture).
+  // 1. number -> a filled 6px dot (--tm-ink2; a step in order keeps its circled number) -> an 8x2px dash (--tm-faint).
+  // A box line is a second-level line: the same dot. A mark stands where the line above starts its text; never the letter "·".
+  + ".ol-li{position:relative;margin:0 0 4px;padding-left:20px}"
+  + ".ol-li:before{content:\"\";position:absolute;left:7px;top:.69em;top:calc(.5lh - 3px);width:6px;height:6px;border-radius:50%;background:var(--tm-ink2)}"
   + ".ol-grey .ol-li,.ol-rest .ol-li,.ol-li.ol-g{color:var(--tm-sub);font-size:14.5px}"
   + ".ol-ext{color:var(--tm-ink2)}"
   + ".ol-hd{color:var(--tm-sub);font-size:13.5px;font-weight:400;margin-right:8px;padding-right:8px;border-right:1px solid var(--tm-frame)}"
@@ -6194,12 +6197,24 @@ const OUTLINE_CSS = ".ol{container-type:inline-size;font-size:16px;line-height:1
   + ".ol-sum{display:inline-block;margin-left:6px;padding:0 5px;font-size:12px;font-weight:400;line-height:1.5;color:var(--tm-sub);background:var(--tm-fill);border:1px solid var(--tm-line);border-radius:4px;vertical-align:2px}"
   + ".ol-ai{display:inline-block;margin-left:6px;padding:0 4px;font-size:12px;font-weight:400;line-height:1.4;color:var(--tm-sub);border:1px solid var(--tm-line);border-radius:4px;vertical-align:2px}"
   + ".ol-src{margin:-4px 0 6px;padding-left:26px;font-size:13px;line-height:1.5;color:var(--tm-sub)}"
+  // OUTLINE-WRITE-01: the task's lead sentence, a part heading of a written box, the note's own sentence under a line
+  // that was not cleared (a quiet block with a left rule), a line that may not be in the note, and the 확인 범위 lines.
+  + ".ol-lead{margin:0 0 6px;padding-left:26px;font-size:16px;line-height:1.7;color:var(--tm-ink)}.ol-pl .ol-lead{padding-left:0;font-size:15px;color:var(--tm-ink2)}"
+  + ".ol-ldn{margin:0 0 6px!important;padding-left:26px!important}"
+  + ".ol-subw{margin:0 0 8px}.ol-subh{margin:0 0 2px;padding:0;border:0;font-size:14px;font-weight:700;line-height:1.9;color:var(--ol-c,var(--tm-sub))}"
+  + ".ol-li.ol-q,.ol-nt>li.ol-q{margin:2px 0 6px;padding:4px 10px;font-size:14.5px;line-height:1.65;color:var(--tm-ink2);background:var(--tm-surface);border-left:3px solid var(--tm-frame);border-radius:0 6px 6px 0}"
+  + ".ol-li.ol-q:before,.ol-nt>li.ol-q:before{display:none}"
+  + ".ol-inv>.ol-hd{color:var(--tm-ol-warn);border-right-color:var(--tm-ol-warn);font-weight:700}"
+  + ".ol-morep{margin:2px 0 0;font-size:13px;color:var(--tm-sub)}"
+  + ".ol-scope{margin:14px 0 0;padding:10px 14px;background:var(--tm-surface);border:1px solid var(--tm-line);border-radius:8px;font-size:13px;line-height:1.7;color:var(--tm-sub)}"
+  + ".ol-scope h5{margin:0 0 2px;padding:0;border:0;font-size:13px;font-weight:700;color:var(--tm-sub)}.ol-scope p{margin:0}.ol-scope p.ol-scw{color:var(--tm-ol-warn)}"
   + ".ol-st{padding-left:26px!important}"
   + ".ol-st>li{position:relative;margin:0 0 6px;padding-left:26px}.ol-st.ol-one>li{padding-left:0}"
-  + ".ol-n{position:absolute;left:0;top:0;font-weight:700;color:var(--tm-ink2)}.ol-dot>li>.ol-n{left:6px;color:var(--tm-faint)}"
+  + ".ol-n{position:absolute;left:0;top:0;font-weight:700;color:var(--tm-ink2)}"
+  + ".ol-dot>li:before{content:\"\";position:absolute;left:7px;top:.69em;top:calc(.5lh - 3px);width:6px;height:6px;border-radius:50%;background:var(--tm-ink2)}"
   // Lines that are not steps (a form's name, a place, a warning for that step): unnumbered, under their step.
-  + ".ol-nt{margin:2px 0!important}.ol-nt>li{position:relative;margin:0 0 2px;padding-left:12px;font-size:15px;color:var(--tm-ink2)}"
-  + ".ol-nt>li:before{content:\"\";position:absolute;left:0;top:.8em;width:4px;height:4px;border-radius:50%;background:var(--tm-ghost)}"
+  + ".ol-nt{margin:2px 0!important}.ol-nt>li{position:relative;margin:0 0 2px;padding-left:20px;font-size:15px;color:var(--tm-ink2)}"
+  + ".ol-nt>li:before{content:\"\";position:absolute;left:3px;top:.8em;top:calc(.5lh - 1px);width:8px;height:2px;background:var(--tm-faint)}"
   + ".ol-nt>li.ol-w{padding-left:44px}.ol-nt>li.ol-w:before{display:none}"
   + ".ol-w>em{position:absolute;left:0;top:.3em;padding:0 5px;font-style:normal;font-size:12px;font-weight:700;line-height:1.5;color:var(--tm-ol-warn);background:var(--tm-ol-warn-soft);border:1px solid var(--tm-ol-warn);border-radius:4px}"
   // A change: the old value struck through, an arrow, the new value; the sentence itself grey under it.
@@ -6244,7 +6259,7 @@ const OUTLINE_CSS = ".ol{container-type:inline-size;font-size:16px;line-height:1
   + ".ol-nt>li.ol-mr{padding-left:0}.ol-nt>li.ol-mr:before{display:none}"
   // A narrow card: the box name moves above its lines, so nothing is pushed out sideways.
   + "@container (max-width:520px){.ol-row{grid-template-columns:minmax(0,1fr)}.ol-lab{margin-bottom:4px}"
-  + ".ol-sub{grid-template-columns:minmax(0,1fr)}.ol-sub>span{line-height:1.6}.ol-st{padding-left:4px!important}.ol-tk h4{padding-left:22px}.ol-src{padding-left:22px}}";
+  + ".ol-sub{grid-template-columns:minmax(0,1fr)}.ol-sub>span{line-height:1.6}.ol-st{padding-left:22px!important}.ol-tk h4{padding-left:22px}.ol-src{padding-left:22px}.ol-lead{padding-left:22px}.ol-ldn{padding-left:22px!important}}";
 // Print: a task may go on over a page break (a long task kept whole left the first page half
 // empty, owner 2026-11-24); its title stays with its first line, and one line (a step's own text
 // rows, a detail line, a box line) is not cut. In black and white the structure still reads from the bold titles, the numbers, the indent,
@@ -6267,7 +6282,9 @@ const OUTLINE_PRINT_CSS = ".ol{font-size:11pt;line-height:1.6;margin:0 0 5mm;pri
   + ".ol-hl{padding:2mm 3mm;margin:0 0 2.5mm;break-inside:avoid}.ol-hlt{font-size:12pt}.ol-hls{font-size:10.5pt}"
   + ".ol-ai,.ol-sum,.ol-att,.ol-w>em{font-size:8.5pt}.ol-hd{font-size:9pt}"
   + ".ol-rest{margin-top:4mm;padding:3mm 3.5mm}.ol-rest h5{font-size:9pt;break-after:avoid}.ol-rest h5 small{font-size:8.5pt}"
-  + ".ol-foldp{font-size:9pt;margin-top:4mm}";
+  + ".ol-foldp{font-size:9pt;margin-top:4mm}"
+  + ".ol-lead{font-size:11pt;break-after:avoid}.ol-subh{font-size:9.5pt;break-after:avoid}.ol-li.ol-q,.ol-nt>li.ol-q{font-size:9.5pt;padding:1mm 2.5mm}"
+  + ".ol-morep{font-size:9pt}.ol-scope{margin-top:4mm;padding:2.5mm 3.5mm;font-size:9pt;break-inside:avoid}.ol-scope h5{font-size:9pt}";
 // How much of list-like content the card shows before it is closed (owner 2026-11-24: one note
 // with two tables made a card 6,756px tall). Paper always shows everything.
 const OUTLINE_TABLE_SHOWN = 8;   // lines of a table whose rows and columns are not known
@@ -6304,7 +6321,10 @@ function outlineHtml(layout, forPrint, meta) {
   // "" when there is nothing this can draw (an outline of an older layout too): the card then
   // shows the plain button, as for a note that has no outline.
   try {
-    if (!layout || layout.kind !== "todo" || layout.v !== 3) return "";
+    // v3: the note's own sentences sorted into boxes (made until 2026-12-07). v4: OUTLINE-WRITE-01, the text the AI wrote
+    // (task.who, task.lead, a 「쪽지 원문」 line under a line the review did not clear, the 학생·학부모 안내 box in parts
+    // with the AI's small headings, layout.scope). Both are drawn here; a v3 outline looks as it always did.
+    if (!layout || layout.kind !== "todo" || (layout.v !== 3 && layout.v !== 4)) return "";
     let budget = 1500;
     const list = (value) => (Array.isArray(value) ? value : []);
     const word = (value) => (typeof value === "string" ? esc(value.trim()) : "");
@@ -6432,9 +6452,12 @@ function outlineHtml(layout, forPrint, meta) {
       return (word(item.head) ? `<span class="ol-hd">${word(item.head)}</span>` : "") + text
         + (word(item.file) ? `<span class="ol-att">첨부 · ${word(item.file)}</span>` : "");
     };
+    // OUTLINE-WRITE-01: a line that is the note's own sentence, shown because the text above it was not cleared (item.q),
+    // and a line the review marked as possibly not in the note (item.inv).
+    const lineCls = (item) => (item && item.q === true ? " ol-q" : item && item.inv === true ? " ol-inv" : "");
     const items = (value, cls) => list(value).map((item) => {
       const text = line(item);
-      return text ? `<li class="ol-li${cls || ""}">${text}</li>` : "";
+      return text ? `<li class="ol-li${cls || ""}${lineCls(item)}">${text}</li>` : "";
     }).join("");
     // Step marks: ①②③ … ⑳, then (21); restarted in every task.
     const circled = (index) => (index < 20 ? String.fromCharCode(0x2460 + index) : `(${index + 1})`);
@@ -6445,21 +6468,27 @@ function outlineHtml(layout, forPrint, meta) {
         if (!text) return null;
         const notes = foldRuns(list(step.notes).map((note) => {
           const made = line(note);
-          return { short: short(note), html: !made ? "" : note.tag === "주의" ? `<li class="ol-w"><em>주의</em>${made}</li>` : `<li>${made}</li>` };
+          return { short: short(note) && !lineCls(note), html: !made ? "" : note.tag === "주의" ? `<li class="ol-w"><em>주의</em>${made}</li>` : `<li${lineCls(note) ? ` class="${lineCls(note).trim()}"` : ""}>${made}</li>` };
         }).filter((row) => row.html), (html, count) => `<li class="ol-mr"><details class="ol-more">${more(count)}<ul class="ol-nt">${html}</ul></details></li>`);
         return text + (notes ? `<ul class="ol-nt">${notes}</ul>` : "");
       }).filter(Boolean);
       if (!steps.length) return "";
       // Circled numbers only for a real sequence (task.ordered); other lists get a dot, one line no mark.
       const kind = steps.length === 1 ? "ol-one" : task.ordered === true ? "ol-seq" : "ol-dot";
-      const body = steps.map((html, index) => `<li>${kind === "ol-one" ? "" : `<span class="ol-n">${kind === "ol-seq" ? circled(index) : "·"}</span>`}${html}</li>`).join("");
-      const title = word(task.title);
+      const body = steps.map((html, index) => `<li>${kind === "ol-seq" ? `<span class="ol-n">${circled(index)}</span>` : ""}${html}</li>`).join("");
+      // OUTLINE-WRITE-01: whom the note asks (task.who) stands before the title, "선택과목 선생님 · 제목".
+      const title = `${word(task.who) ? `${word(task.who)} · ` : ""}${word(task.title)}`;
       const ai = title && task.ai === true ? `<small class="ol-ai" title="AI가 붙인 제목이에요">AI</small>` : "";
       // task.due_plain: the task's only date, with no deadline word on it: drawn plainly.
       // DUE-MARK-01 (owner 2026-11-26 「날짜가 똑같은 게 2번이나 나와 … 제목 옆에 붙어 있는 날짜는 빼」): the
       // date is not drawn beside the title when the task's own lines (steps and their notes) already say it.
       const due = !word(task.due) || outlineSaysDate(task.steps, task.due) ? "" : task.due_plain === true ? `<span class="ol-when">${word(task.due)}</span>` : `<b class="ol-d ol-due">${word(task.due)}</b>`;
-      const source = word(task.heading) ? `<p class="ol-src">${word(task.heading)}</p>` : "";
+      // OUTLINE-WRITE-01: the one or two sentences the AI wrote of who does what by when (task.lead), with the note's own
+      // sentence under them when the review did not clear them (task.lead_notes).
+      const leadText = task.lead && typeof task.lead === "object" ? line(task.lead) : "";
+      const leadNotes = leadText ? list(task.lead_notes).map((note) => { const made = line(note); return made ? `<li class="ol-q">${made}</li>` : ""; }).join("") : "";
+      const source = leadText ? `<p class="ol-lead${lineCls(task.lead)}">${leadText}</p>${leadNotes ? `<ul class="ol-nt ol-ldn">${leadNotes}</ul>` : ""}`
+        : word(task.heading) ? `<p class="ol-src">${word(task.heading)}</p>` : "";
       // task.plain: the program's own group at the end (sentences it moved back from 나와 관계없는 일): no number.
       const plain = task.plain === true;
       return `<div class="ol-tk${plain ? " ol-pl" : ""}"><h4>${plain ? "" : `<span class="ol-no">${number + 1}.</span>`}${title}${ai}${due}</h4>${source}<ol class="ol-st ${kind}">${body}</ol></div>`;
@@ -6487,15 +6516,19 @@ function outlineHtml(layout, forPrint, meta) {
             // A change with both values: old → new on its own row, the sentence grey under it.
             return word(item.before) && word(item.after)
               ? { short: false, html: `<div class="ol-arrow"><s>${word(item.before)}</s><span>→</span><b>${word(item.after)}</b></div><ul><li class="ol-li ol-g">${text}</li></ul>` }
-              : { short: short(item), html: `<ul><li class="ol-li${item.paired === true ? " ol-g" : ""}">${text}</li></ul>` };
+              : { short: short(item) && !lineCls(item), html: `<ul><li class="ol-li${item.paired === true ? " ol-g" : ""}${lineCls(item)}">${text}</li></ul>` };
           }).filter((row) => row.html), (html, count) => `<details class="ol-more">${more(count)}${html}</details>`);
         }
         if (!body) return "";
+        // OUTLINE-WRITE-01: the parts of a box the AI wrote (section.written: 학생·학부모 안내) carry the small heading
+        // it gave each part ("준비물·필기구"): drawn as a heading above the part's lines, not in the narrow side column.
+        if (section.written === true || section.check === true) return word(part.sub) ? `<div class="ol-subw"><h5 class="ol-subh">${word(part.sub)}</h5>${body}</div>` : body;
         return word(part.sub) ? `<div class="ol-sub"><span>${word(part.sub)}</span><div>${body}</div></div>` : body;
       }).join("");
+      const moreLines = parts && Number.isInteger(section.more) && section.more > 0 ? `<p class="ol-morep">… 이 밖에 ${section.more}줄이 더 있어요. 첨부파일에서 확인해 주세요.</p>` : "";
       const box = Object.prototype.hasOwnProperty.call(OUTLINE_BOX_CLASS, section.name.trim()) ? ` ol-c-${OUTLINE_BOX_CLASS[section.name.trim()]}` : "";
       const lead = parts && headline && !headlinePlaced && section.name.trim() === "학생·학부모 안내" ? (headlinePlaced = true, headline) : "";
-      return parts ? `<section class="ol-row${section.grey === true ? " ol-grey" : ""}${box}"><h3 class="ol-lab">${word(section.name)}</h3><div class="ol-box">${lead}${parts}</div></section>` : "";
+      return parts ? `<section class="ol-row${section.grey === true ? " ol-grey" : ""}${box}"><h3 class="ol-lab">${word(section.name)}</h3><div class="ol-box">${lead}${parts}${moreLines}</div></section>` : "";
     }).join("");
     // A sentence no box holds is a text ({runs} when it has a deadline date in it); a table no box holds is {table: [cells]}.
     const restItems = list(layout.rest).filter((item) => (typeof item === "string" && item.trim()) || cellsOf(item).length || (item && runs(item.runs))).slice(0, 200);
@@ -6532,8 +6565,12 @@ function outlineHtml(layout, forPrint, meta) {
     const fold = !folded.length ? ""
       : forPrint ? ""
       : `<details class="ol-fold"><summary>인사말·맺음말 ${folded.length}줄</summary>${folded.map((text) => `<p>${esc(text)}</p>`).join("")}</details>`;
+    // OUTLINE-WRITE-01: what this 요약정리 checked and what it did not, as the run found it (layout.scope, made by the
+    // backend from the run's own counts). On paper and in the Drive doc too. A line the teacher should look at is amber.
+    const scopeRows = list(layout.scope).filter((row) => row && typeof row.t === "string" && row.t.trim()).slice(0, 30);
+    const scope = scopeRows.length ? `<div class="ol-scope"><h5>확인 범위</h5>${scopeRows.map((row) => `<p${row.w === true ? ' class="ol-scw"' : ""}>${esc(row.t.trim())}</p>`).join("")}</div>` : "";
     // OUTLINE-FOOT-01 (owner 2026-11-26): no colour legend line under the card, on screen or paper.
-    return `<div class="ol">${head}${forwarded}${headline && !headlinePlaced ? headline : ""}${todo}${sections}${rest}${fold}</div>`;
+    return `<div class="ol">${head}${forwarded}${headline && !headlinePlaced ? headline : ""}${todo}${sections}${rest}${scope}${fold}</div>`;
   } catch (error) {
     console.error(error);
     return "";
@@ -6582,8 +6619,10 @@ function watchOutline(detail) {
       // OUTLINE-RETRY-01: the run moved on to another send. The card is read again so its grey
       // line says which one (loadCaptureDetail starts a new watch while the run is going).
       const attempt = Number(status.attempt) || 1;
-      if (attempt !== (detail.outlineAttempt || 1)) {
+      const stage = typeof status.stage === "string" ? status.stage : "";   // OUTLINE-WRITE-01: the run moved on to its next step
+      if (attempt !== (detail.outlineAttempt || 1) || stage !== (detail.outlineStage || "")) {
         detail.outlineAttempt = attempt;
+        detail.outlineStage = stage;
         await loadCaptureDetail();
         if (watch !== capOutlineWatch) return;   // a new watch took over
       }
@@ -6609,7 +6648,9 @@ function captureOutlineCardHtml(d) {
   // While a run goes on, one grey line says so (and which send it is waiting for, OUTLINE-RETRY-01).
   // AI-SHOWN-01 (owner 2026-12-02): the AI and model this run sends to, at the head of the same grey line.
   const aiShown = busy && typeof run.ai_label === "string" && run.ai_label ? `${run.ai_label} · ` : "";
-  const progress = busy ? `${aiShown}정리하는 중… ${typeof run.wait_text === "string" && run.wait_text ? run.wait_text : "이 창을 닫아도 계속 정리해요."}` : "";
+  // OUTLINE-WRITE-01: the step the run is really at (요소·쓰기 / 검수 / 고쳐 쓰기), as the job wrote it; "정리하는 중" when not known.
+  const stageShown = busy && typeof run.stage_text === "string" && run.stage_text ? run.stage_text : "정리하는 중";
+  const progress = busy ? `${aiShown}${stageShown}… ${typeof run.wait_text === "string" && run.wait_text ? run.wait_text : "이 창을 닫아도 계속 정리해요."}` : "";
   const blocked = !g.has_source ? "이 기록은 메시지 원문이 저장되지 않아 내용 요약정리를 만들 수 없어요."
     : g.key_missing ? "[연결] → AI 연결 탭에서 API 키를 넣어 주세요."
     : !g.ready ? "[연결] → AI 연결에서 내용 요약정리에 쓸 AI 모델을 골라 주세요." : "";
@@ -8435,8 +8476,8 @@ const SYNC_TEXT = {
    The list and the note window draw such a note like any note (capture_view.board_page / detail).
    What this block adds, all from the bridge's answer:
    - Home list: one grey line while the restore pass is alive (board page `restore`);
-   - note window: a grey line under the title (synced.adopted), once a line after a newer record
-     was taken (synced.updated_at), the fetch of the files for [다시 분석] (synced.files), and the
+   - note window: once a grey line under the title after a newer record was taken (synced.updated_at;
+     an adopted note itself gets no line there: owner decision 2026-12-07), the fetch of the files for [다시 분석] (synced.files), and the
      gate of [AI로 처음부터 다시 등록] (synced.gate): "unchecked" asks the bridge for one read of
      the server when the window opens (capture_note_check). Until that read allowed it the button
      is off; a read that failed is never "allowed" (C6, C8, C11).
@@ -8444,7 +8485,6 @@ const SYNC_TEXT = {
    Korean of docs/superpowers/specs/2026-12-06-account-sync-strings.ko.md, by ID. */
 const NOTE_TEXT = {
   NOTES_RESTORING_LINE: "다른 컴퓨터에서 처리한 쪽지를 Google Drive에서 가져오는 중이에요. 이 목록에 하나씩 추가돼요.",
-  NOTE_SYNCED_LINE: "다른 컴퓨터에서 처리한 쪽지예요. 이 쪽지의 Google Drive 폴더에서 가져와 보여 줘요.",
   NOTE_REGISTER_STATE_UNVERIFIED: "이 쪽지를 처리한 컴퓨터에 기록된 상태예요. 이 컴퓨터에서는 아직 확인하지 않았어요. ↻를 누르면 확인해요.",
   NOTE_CHECKING_LINE: "이 쪽지가 다른 컴퓨터에서 바뀌었는지 확인 중…",
   NOTE_CHECK_FAILED: "이 쪽지가 다른 컴퓨터에서 바뀌었는지 확인하지 못해 아무것도 시작하지 않았어요. 잠시 뒤 다시 눌러 주세요.",
@@ -8497,8 +8537,7 @@ function noteSyncLinesHtml(d) {
   const synced = d.synced || {};
   const line = (text) => `<div class="banner muted cap-lead" role="status"><span>${esc(text)}</span></div>`;
   const key = synced.updated_at ? `${d.source_hash || ""}|${synced.updated_at}` : "";
-  return (synced.adopted && !synced.here ? line(NOTE_TEXT.NOTE_SYNCED_LINE) : "")
-    + (key && S.capDetail?.updatedKey === key ? line(NOTE_TEXT.NOTE_UPDATED_FROM_OTHER) : "");
+  return key && S.capDetail?.updatedKey === key ? line(NOTE_TEXT.NOTE_UPDATED_FROM_OTHER) : "";
 }
 // 요약정리 card, under its heading: grey while the files come down, orange when the fetch stopped
 // (the teacher presses [다시 분석] again). The sentence is the bridge's.

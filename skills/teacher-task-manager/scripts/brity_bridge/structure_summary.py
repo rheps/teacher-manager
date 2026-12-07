@@ -48,7 +48,9 @@ from brity_bridge.message_operation import MessageOperationBusy, message_operati
 from brity_bridge.screen_read import stored_tables
 from brity_bridge.settings import CLI_PROVIDERS, load_settings, require_allowed_gemini_model, summary_selection
 
-LAYOUT_VERSION = 3
+LAYOUT_VERSION = 3      # the outline of the note's own sentences (made until RULES_REV 10): still read and drawn
+WRITTEN_VERSION = 4     # OUTLINE-WRITE-01: the outline the AI writes (outline_write.LAYOUT_VERSION); every new one
+DRAWN_VERSIONS = (LAYOUT_VERSION, WRITTEN_VERSION)
 LAYOUT_KIND = "todo"
 # The revision of the instruction and of the checks below, kept with every outline that is made.
 # Raise it whenever the instruction or a check changes. An outline kept with another number is
@@ -73,8 +75,12 @@ LAYOUT_KIND = "todo"
 # 10: the AI also writes a two-line headline of what the notice is ("notice_kind", "notice_gist";
 #    NOTICE-HEAD-01, owner 2026-12-03), drawn with a 요약 tag at the top of the 학생·학부모 안내 box
 #    (or of the card when the note has no such box). An outline made before this has no headline.
-RULES_REV = 10
-TIMEOUT_SECONDS = 120.0
+# 11: OUTLINE-WRITE-01 (owner 2026-12-07). The AI turns the note into elements and writes the 요약정리 itself; the
+#    program and a second request check afterwards that nothing was left out (brity_bridge/outline_write.py, layout
+#    v4). An outline made before this (layout v3, the note's own sentences sorted into boxes) is drawn as it was.
+RULES_REV = 11
+# One request may take this long (owner 2026-12-07: 300 seconds; it was 120). A 요약정리 is made in the background.
+TIMEOUT_SECONDS = 300.0
 # OUTLINE-RETRY-01 (owner 2026-11-24). The registration analysis sends a refused request up to
 # three times (gemini_analyze.analyze_with_recovery: pauses 0, 2, 5 seconds) and so hardly ever
 # showed a 503, while the outline sent once and failed on 503 more than half the time that day.
@@ -2779,7 +2785,7 @@ def _store(config_dir: Path, source_hash: str, value: dict) -> None:
 
 
 def make(config_dir, source_hash: str, transport=None, still_current=None, now=None, on_wait=None, sleeper=None,
-         on_ai=None) -> dict:
+         on_ai=None, on_stage=None) -> dict:
     """Read the note, send the request (again only by OUTLINE-RETRY-01), check the answer, store
     the checked outline. Raises SummaryFailure. `on_wait({"attempt", "sends", "reason"})` is
     called before each pause and each later send; `sleeper(seconds)` returns True to stop."""
@@ -2806,7 +2812,8 @@ def make(config_dir, source_hash: str, transport=None, still_current=None, now=N
     try:
         value = _make_with(config_dir, source_hash, note, settings_path, saved, provider, model, effort,
                            transport, still_current, now, on_wait, sleeper, began,
-                           on_ai=(lambda: on_ai(ai_provider.ai_label(provider, sent))) if on_ai is not None else None)
+                           on_ai=(lambda: on_ai(ai_provider.ai_label(provider, sent))) if on_ai is not None else None,
+                           on_stage=on_stage, document=document)
     except SummaryFailure as failure:
         failure.provider, failure.model = provider, model
         counts = re.search(r"units=\d+ missing=\d+ filled=\d+ returned=\d+(?: [a-z_]+=\d+)*", failure.detail or "") if failure.reason == "invalid" else None
@@ -2821,7 +2828,7 @@ def make(config_dir, source_hash: str, transport=None, still_current=None, now=N
     _log(config_dir, True, source_hash,
          f"outline-ok attempt={stats.get('sends', 1)}/{OUTLINE_SENDS} provider={ai_provider.safe_code(provider) or '-'} "
          f"model={ai_provider.safe_code(sent) or '-'} served={ai_provider.safe_code(stats.get('served_model')) or '-'}{_cli_log(provider, stats)} secs={time.monotonic() - began:.1f} "
-         f"lines={stats.get('lines_out')} filled={stats.get('filled_lines')} input={len(note['text'])}")
+         f"lines={stats.get('lines_out')} input={stats.get('input_chars')} {stats.get('counts', '')}".rstrip())
     return value
 
 
@@ -2869,7 +2876,13 @@ def _saved_profile(config_dir) -> dict | None:
 
 
 def _make_with(config_dir, source_hash, note, settings_path, saved, provider, model, effort,
-               transport, still_current, now, on_wait=None, sleeper=None, began=None, on_ai=None) -> dict:
+               transport, still_current, now, on_wait=None, sleeper=None, began=None, on_ai=None, on_stage=None,
+               document=None) -> dict:
+    """OUTLINE-WRITE-01: the run of outline_write.compose (요소화+쓰기, the program's checks, the AI's review, one
+    rewrite when something was found) with this module's one-request sender, then the store. `note` is the note as
+    the short-note rule read it; the run itself reads the whole note, every attachment's text uncut."""
+    from brity_bridge import outline_write
+
     api_key = str(getattr(saved, f"{provider}_api_key", "") or "").strip()
     if provider in CLI_PROVIDERS:
         pass  # no key and no fetched list: the program itself is checked when it is run (AI-CLI-01)
@@ -2877,11 +2890,14 @@ def _make_with(config_dir, source_hash, note, settings_path, saved, provider, mo
         raise SummaryFailure("key-missing", "")
     elif not ai_provider.model_sendable(provider, model, ai_provider.cached_model_ids(settings_path, provider)):
         raise SummaryFailure("model-unavailable", "not-listed")
+    source = outline_write.read_source(document) if isinstance(document, dict) else None
+    if source is None:
+        raise SummaryFailure("no-source", "")
     profile = _saved_profile(config_dir)
-    reader = reader_fields(profile)
     facts = unread_facts(config_dir, source_hash)   # UNREAD-AI-01: [] keeps the request as before
     # OUTLINE-RETRY-01: one send for the teacher's own program and for a model with a small free
-    # day quota; else a request the company did not take is sent again after a pause.
+    # day quota; else a request the company did not take is sent again after a pause. The rule is the
+    # same for every request of the run (요소화, 쓰기, 검수, 고쳐 쓰기); an answer that came is never asked for again.
     single = provider in CLI_PROVIDERS or ai_provider.small_daily_quota(provider, model)
     wait = sleeper or _stopping.wait
     if on_ai is not None:
@@ -2889,64 +2905,61 @@ def _make_with(config_dir, source_hash, note, settings_path, saved, provider, mo
             on_ai()  # AI-SHOWN-01: before the first send; every send of this run uses the same model
         except Exception:  # noqa: BLE001 - a progress mark never stops the outline
             pass
-    sends, again = 0, False
-    while True:
-        sends += 1
-        try:
-            spec, meta = request_outline(
-                lambda prompt: send_once(provider, api_key, model, effort, prompt, transport), note["text"],
-                reader_block(profile), unread_block(facts))
-            try:
-                layout, stats = check_outline(spec, note["text"], note["body_lines"], reader, note.get("line_marks"),
-                                              note.get("tables"), note.get("subject", ""))
-            except SummaryFailure as refusal:
-                # OUTLINE-FOLD-SOFT-01 (owner 2026-12-04): an answer refused as not matching the note is
-                # asked for once more in the same run, inside the same OUTLINE_SENDS budget and for
-                # the teacher's own program too. A second refusal is the run's failure.
-                refusal.attempt = sends
-                if refusal.reason != "invalid" or again or sends >= OUTLINE_SENDS:
-                    raise
-                again = True
-                counts = re.search(r"units=\d+(?: [a-z_]+=\d+)*", refusal.detail or "")
-                _log(config_dir, False, source_hash,
-                     f"outline-fail reason={failure_code(refusal.reason, refusal.detail)}{' ' + counts.group(0) if counts else ''} "
-                     f"attempt={sends}/{OUTLINE_SENDS} retry-in=0 model={ai_provider.safe_code(model) or '-'} "
-                     f"secs={time.monotonic() - (began if began is not None else time.monotonic()):.1f}")
-                if still_current is not None and not still_current():
-                    raise SummaryFailure("account-changed", "") from refusal
-                continue
-            break
-        except SummaryFailure as failure:
-            failure.attempt = sends
-            if single or sends >= OUTLINE_SENDS or failure.reason not in OUTLINE_RETRY_REASONS:
-                raise
-            pause = OUTLINE_RETRY_WAITS[sends - 1]
-            _log(config_dir, False, source_hash,
-                 f"outline-fail reason={failure_code(failure.reason, failure.detail)} attempt={sends}/{OUTLINE_SENDS} "
-                 f"retry-in={pause:.0f} model={ai_provider.safe_code(model) or '-'} "
-                 f"secs={time.monotonic() - (began if began is not None else time.monotonic()):.1f}")
-            if on_wait is not None:
-                on_wait({"attempt": sends + 1, "sends": OUTLINE_SENDS, "reason": failure.reason})
-            if wait(pause):
-                raise SummaryFailure("stopped", "") from failure   # the program is ending
+    total = {"sends": 0}
+
+    def send(prompt, stage):
+        tries = 0
+        while True:
+            tries += 1
+            total["sends"] += 1
             if still_current is not None and not still_current():
-                raise SummaryFailure("account-changed", "") from failure
-            if on_wait is not None:   # a fresh mark right before the send: the other window sees a live run
-                on_wait({"attempt": sends + 1, "sends": OUTLINE_SENDS, "reason": failure.reason})
+                raise SummaryFailure("account-changed", "")
+            try:
+                return send_once(provider, api_key, model, effort, prompt, transport)
+            except SummaryFailure as failure:
+                failure.attempt = tries
+                if single or tries >= OUTLINE_SENDS or failure.reason not in OUTLINE_RETRY_REASONS:
+                    raise
+                pause = OUTLINE_RETRY_WAITS[tries - 1]
+                _log(config_dir, False, source_hash,
+                     f"outline-fail stage={ai_provider.safe_code(stage) or '-'} reason={failure_code(failure.reason, failure.detail)} "
+                     f"attempt={tries}/{OUTLINE_SENDS} retry-in={pause:.0f} model={ai_provider.safe_code(model) or '-'} "
+                     f"secs={time.monotonic() - (began if began is not None else time.monotonic()):.1f}")
+                if on_wait is not None:
+                    on_wait({"attempt": tries + 1, "sends": OUTLINE_SENDS, "reason": failure.reason})
+                if wait(pause):
+                    raise SummaryFailure("stopped", "") from failure   # the program is ending
+                if still_current is not None and not still_current():
+                    raise SummaryFailure("account-changed", "") from failure
+                if on_wait is not None:   # a fresh mark right before the send: the other window sees a live run
+                    on_wait({"attempt": tries + 1, "sends": OUTLINE_SENDS, "reason": failure.reason})
+
+    kept = outline_write.read_pieces(config_dir, source_hash)
+    made = outline_write.compose(send, source, reader_block(profile), unread_block(facts), on_stage=on_stage, pieces=kept,
+                                 save_pieces=lambda value: outline_write.write_pieces(config_dir, source_hash, value),
+                                 provider=provider)   # the size of one request differs by the AI (outline_write.REQUEST_SIZES)
     if still_current is not None and not still_current():
         raise SummaryFailure("account-changed", "")
+    meta, checks = made["meta"] or {}, made["checks"]
     value = {
-        "kind": LAYOUT_KIND, "rules_rev": RULES_REV, "layout": layout, "provider": provider, "model": model, "effort": effort,
+        "kind": LAYOUT_KIND, "rules_rev": RULES_REV, "layout": made["layout"], "provider": provider, "model": model, "effort": effort,
         "created_at": (now or datetime.now()).strftime(message_archive.TIME_FORMAT),
-        "stats": {**stats, **{key: meta.get(key) for key in ("served_model", "input_tokens", "output_tokens", "reasoning_tokens")},
+        "stats": {"lines_out": checks["rows"], "input_chars": len(source["text"]), "counts": outline_write.log_counts(checks),
+                  **{key: meta.get(key) for key in ("served_model", "input_tokens", "output_tokens", "reasoning_tokens")},
                   **({"cli": meta["cli"], "cli_version": meta.get("cli_version", "")} if meta.get("cli") else {}),
-                  "input_cut": bool(note["cut"]), "sends": sends},
-        "input_digest": note["digest"],
+                  "input_cut": False, "sends": total["sends"]},
+        "input_digest": source["digest"],
+        # The elements (with the quote of the note each stands on), which elements each line holds (layout: "e"),
+        # the review's verdicts and the checks' counts. Kept in this PC's message file; a note record over its size
+        # limit leaves "elements" out first (note_drive.record_json).
+        "elements": made["elements"], "verdict": made["verdict"], "checks": checks,
     }
-    notes = unread_notes(spec, facts)
+    notes = unread_notes(made["answer"], facts)
     if notes:
         value["unread_notes"] = notes   # UNREAD-AI-01: the message window's line for each file left out
     _store(config_dir, source_hash, value)
+    # Pieces of a long note are kept only while pieces are still missing (the next press goes on from them).
+    outline_write.write_pieces(config_dir, source_hash, kept if made.get("partial") else None)
     try:
         # DRIVE-NOTE-FOLDER-01: the note's 요약정리 Doc in Drive is written again (the same file), on its own thread.
         from brity_bridge import note_drive
@@ -3083,6 +3096,7 @@ def _read_job(config_dir, source_hash: str) -> dict | None:
             "detail": str(job.get("detail") or "")[:200], "provider": str(job.get("provider") or "")[:40],
             "model": str(job.get("model") or "")[:100],
             "ai_label": str(job.get("ai_label") or "")[:60],
+            "stage": ai_provider.safe_code(job.get("stage")) or "",
             # OUTLINE-RETRY-01: which send a running job is at or waiting for (1 = the first).
             "attempt": attempt if isinstance(attempt, int) and not isinstance(attempt, bool) and 1 <= attempt <= OUTLINE_SENDS else 1,
             "sends": OUTLINE_SENDS}
@@ -3102,7 +3116,7 @@ def status(config_dir, source_hash: str) -> dict:
             return {"state": "idle", "reason": "", "detail": "", "provider": "", "model": "", "attempt": 1, "sends": OUTLINE_SENDS}
         return {"state": job["state"], "reason": job.get("reason", ""), "detail": job.get("detail", ""),
                 "provider": job.get("provider", ""), "model": job.get("model", ""), "ai_label": job.get("ai_label", ""),
-                "attempt": job.get("attempt", 1), "sends": OUTLINE_SENDS}
+                "stage": job.get("stage", ""), "attempt": job.get("attempt", 1), "sends": OUTLINE_SENDS}
 
 
 def start(config_dir, source_hash: str, transport=None, still_current=None, runner=None, on_failure=None,
@@ -3129,14 +3143,23 @@ def start(config_dir, source_hash: str, transport=None, still_current=None, runn
         with _jobs_lock:
             job["attempt"] = info["attempt"]
         _write_job(config_dir, source_hash, {"state": "running", "attempt": info["attempt"], "reason": info["reason"],
-                                             "ai_label": job.get("ai_label", "")})
+                                             "ai_label": job.get("ai_label", ""), "stage": job.get("stage", "")})
+
+    def staging(stage: str) -> None:
+        # OUTLINE-WRITE-01: the step this run is at (요소·쓰기 / 검수 / 고쳐 쓰기), for the grey progress line; the mark
+        # gets a fresh time with every step, so a long run is not taken for a dead one.
+        with _jobs_lock:
+            job["stage"], job["attempt"] = stage, 1
+        _write_job(config_dir, source_hash, {"state": "running", "attempt": 1, "reason": "", "ai_label": job.get("ai_label", ""),
+                                             "stage": stage})
 
     def showing(label: str) -> None:
         # AI-SHOWN-01: the AI and model of this run, for the grey progress line of every window.
         with _jobs_lock:
             job["ai_label"] = label
             attempt = job.get("attempt", 1)
-        _write_job(config_dir, source_hash, {"state": "running", "attempt": attempt, "reason": "", "ai_label": label})
+        _write_job(config_dir, source_hash, {"state": "running", "attempt": attempt, "reason": "", "ai_label": label,
+                                             "stage": job.get("stage", "")})
 
     def work():
         try:
@@ -3146,7 +3169,7 @@ def start(config_dir, source_hash: str, transport=None, still_current=None, runn
                 if still_current is not None and not still_current():
                     raise SummaryFailure("account-changed", "")
             make(config_dir, source_hash, transport=transport, still_current=still_current, on_wait=waiting,
-                 on_ai=showing)
+                 on_ai=showing, on_stage=staging)
             outcome = {"state": "done"}
         except SummaryFailure as failure:
             outcome = {"state": "failed", "reason": failure.reason, "detail": failure.detail,
@@ -3174,9 +3197,15 @@ def start(config_dir, source_hash: str, transport=None, still_current=None, runn
 def _drawable(layout) -> bool:
     """An outline of this layout with something to draw. A value saved by an older layout (the
     tag outline, the diagram) is not: it is treated as no outline at all, never as an error."""
-    if not isinstance(layout, dict) or layout.get("kind") != LAYOUT_KIND or layout.get("v") != LAYOUT_VERSION:
+    if not isinstance(layout, dict) or layout.get("kind") != LAYOUT_KIND or layout.get("v") not in DRAWN_VERSIONS:
         return False
     return any(isinstance(layout.get(key), list) and layout[key] for key in ("tasks", "sections", "rest"))
+
+
+def written(layout) -> bool:
+    """True for an outline the AI wrote itself (OUTLINE-WRITE-01, layout v4); False for the older outline of the note's
+    own sentences (v3), which is read and drawn as it always was."""
+    return isinstance(layout, dict) and layout.get("v") == WRITTEN_VERSION
 
 
 def has_outline(document) -> bool:
@@ -3224,7 +3253,10 @@ AGAIN_BUTTON = "[다시 분석]"
 FAILED_HEAD = "내용 요약정리를 만들지 못했어요."
 WHERE = "[연결] → AI 연결"  # CONNECT-AI-TAB-01: every use names the AI choice or key
 # The card's foot note: it explains the small "AI" mark once.
+# OUTLINE-WRITE-01: an outline the AI wrote (layout v4) says so (WRITTEN_NOTE; the same sentence closes the card's
+# 확인 범위 lines). MADE_NOTE is true only of an outline made by the older rules (v3) and is used for those alone.
 MADE_NOTE = "문장은 쪽지 원문 그대로예요 · 번호는 프로그램이, ‘AI’ 표시가 붙은 제목은 AI가 붙였어요"
+WRITTEN_NOTE = "AI가 다시 쓴 글이에요. 쪽지 문장 그대로는 [메시지 원문]에서 볼 수 있어요."
 SHORT_TEXT = "이 쪽지는 정리할 내용이 적어요."
 # Beside an outline made by an older RULES_REV: it stays on the screen, with the [다시 만들기] button.
 STALE_TEXT = "정리 방식이 새로워졌어요. 다시 정리하면 새 방식으로 정리해요."
@@ -3238,6 +3270,13 @@ def waiting_text(attempt, sends=OUTLINE_SENDS) -> str:
     if not isinstance(attempt, int) or isinstance(attempt, bool) or attempt <= 1:
         return ""
     return f"AI 서버가 지금 요청을 받지 못해 잠시 뒤 다시 보내요 ({attempt}/{sends}). 이 창을 닫아도 계속 만들어요."
+
+
+def stage_text(stage) -> str:
+    """The step a running 요약정리 is at (OUTLINE-WRITE-01), as the job wrote it; "" when it is not known."""
+    from brity_bridge import outline_write
+
+    return outline_write.STAGES.get(stage, "") if isinstance(stage, str) else ""
 
 
 def read_text(document, note) -> str:
@@ -3286,7 +3325,7 @@ def failure_text(reason: str, provider: str, model: str, detail: str = "", has_l
                     f"한도는 한국 시간으로 매일 오후 4~5시쯤 다시 채워져요. 그 뒤 {press} 주세요.")
         gemini = {
             "overloaded": f"{ai_provider.OVERLOADED_TEXT} {FAILED_HEAD} 잠시 뒤 {press} 보세요.",
-            "timeout": f"응답이 2분을 넘겨 멈췄어요. 잠시 뒤 {press} 보세요.",
+            "timeout": f"응답이 5분을 넘겨 멈췄어요. 잠시 뒤 {press} 보세요.",
             "model-unavailable": f"이 키로 Gemini 3.5 Flash-Lite를 쓸 수 없어요. {WHERE}에서 [키 확인]을 눌러 주세요.",
             "truncated": f"AI의 답이 끝까지 오지 않았어요. {WHERE}에서 {NAME}의 AI 추론 강도를 낮춘 뒤 {press} 주세요.",
             "invalid": f"AI가 낸 정리가 쪽지 원문과 맞지 않아 쓰지 않았어요. {press} 보세요.",
@@ -3317,7 +3356,7 @@ def failure_text(reason: str, provider: str, model: str, detail: str = "", has_l
         "rate-limited": f"{label} 요청 한도에 걸렸어요. {FAILED_HEAD} 잠시 뒤 {press} 주세요.",
         "overloaded": f"{ai_provider.OVERLOADED_TEXT} {FAILED_HEAD} 잠시 뒤 {press} 보거나 {choose} 주세요.",
         "service-unavailable": f"{label} 서버가 지금 응답하지 못했어요. 잠시 뒤 {press} 주세요.",
-        "timeout": f"응답이 2분을 넘겨 멈췄어요. 잠시 뒤 {press} 보거나 {choose} 주세요.",
+        "timeout": f"응답이 5분을 넘겨 멈췄어요. 잠시 뒤 {press} 보거나 {choose} 주세요.",
         "network": f"AI 서버({ai_provider.HOSTS.get(provider, '')})에 닿지 못했어요. 학교 인터넷이 이 주소를 막을 수 있어요.",
         "model-unavailable": f"이 모델을 쓸 수 없어요. {WHERE}에서 {NAME}에 쓸 AI 모델을 다시 골라 주세요.",
         "effort-unsupported": f"이 모델은 고른 AI 추론 강도를 받지 않아요. {WHERE}에서 {NAME}의 AI 추론 강도를 기본으로 바꿔 주세요.",
@@ -3597,7 +3636,52 @@ def _notice_line(item) -> dict | None:
             made[key] = item[key].strip()[:120]
     if item.get("tag") == CAUTION_TAG:
         made["warn"] = True
+    for key in ("q", "inv"):   # OUTLINE-WRITE-01: the note's own sentence under a line / a line that may not be in the note
+        if item.get(key) is True:
+            made[key] = True
     return made
+
+
+def _written_notice_items(saved: dict, layout: dict) -> list:
+    """OUTLINE-WRITE-01 (owner 2026-12-07 「학생 학부모도 ai가 쓰는 방식이 있어야해」, 「ai가 쓴글로 교체.」, 「학생 안내 안에서도
+    구조화를 할 수가 있잖아. 내용별로 카테고리 만들어서 소제목 달고」): what an outline the AI wrote says to students and
+    parents is its 학생·학부모 안내 box as it stands: each part's small heading ({"k": "sec"}) over that part's lines, and
+    the 「쪽지 원문」 line of a line the review did not clear right under it. Nothing else of the card goes out, no word
+    is added and no request is made.
+
+    Every line carries "src": the note's own words the elements of that line quote. The window's name check reads the
+    line and those words (attendance.js ncMarkNames), so a line about a student the note names goes to that student
+    alone even when the written sentence left the name out, and to nobody when the name means no student of the class."""
+    quotes = {str(el.get("id")): str(el.get("quote") or "") for el in _list(saved.get("elements")) if isinstance(el, dict)}
+    items = []
+    for section in _list(layout.get("sections")):
+        if not isinstance(section, dict) or str(section.get("name") or "").strip() != NOTICE_SECTION:
+            continue
+        for part in _list(section.get("parts")):
+            if not isinstance(part, dict):
+                continue
+            sub = part["sub"].strip()[:20] if isinstance(part.get("sub"), str) else ""
+            made = []
+            for item in _list(part.get("lines")):
+                if not isinstance(item, dict):
+                    continue
+                to = item.get("to") if item.get("to") in ("학생", "학부모") else ""
+                names = _notice_names(item.get("names"))
+                if item.get("table"):
+                    table = _notice_table(item)
+                    if table is not None:
+                        made.append({"k": "table", "to": to, "sub": sub, "names": names, "tables": [table]})
+                    continue
+                line = _notice_line(item)
+                if line is None:
+                    continue
+                src = "\n".join(quotes[e] for e in _list(item.get("e")) if isinstance(e, str) and quotes.get(e))[:4000]
+                made.append({"k": "line", "to": to, "sub": sub, "names": names, **line, **({"src": src} if src else {}), "notes": []})
+            if made:
+                if sub:
+                    items.append({"k": "sec", "to": "", "sub": "", "names": [], "text": sub})
+                items.extend(made)
+    return items
 
 
 def notice_part(document) -> dict | None:
@@ -3617,6 +3701,12 @@ def notice_part(document) -> dict | None:
         return None
     read_note = note_input(document, input_limit(str(saved.get("provider") or "")))
     layout = _fresh_marks(layout, read_note, False)
+    if written(layout):
+        made = {"title": str(header_meta(document, read_note).get("title") or "")[:120], "items": _written_notice_items(saved, layout)}
+        headline = saved_headline(layout)
+        if headline:
+            made["headline"] = headline
+        return made
     names = {name: to for to, name in AUDIENCE_SUBS}
     items = []
     for task in _list(layout.get("tasks")):
@@ -4005,7 +4095,7 @@ def view(config_dir, document, source_hash: str) -> dict:
         layout = _fresh_marks(layout, read_note, hint)
         when = str(saved.get("created_at") or "")[:16]
         name = _model_name(paths.settings_path(Path(config_dir)), str(saved.get("provider") or ""), str(saved.get("model") or ""))
-        made_text = " · ".join(part for part in (when, f"{name}로 만듦" if name else "", MADE_NOTE) if part)
+        made_text = " · ".join(part for part in (when, f"{name}로 만듦" if name else "", WRITTEN_NOTE if written(layout) else MADE_NOTE) if part)
     else:
         # An outline of an older layout (the tag outline, the diagram) is not drawn and not
         # mentioned: the card shows the plain [개조식 정리 만들기] button, as for a note without one.
@@ -4023,6 +4113,7 @@ def view(config_dir, document, source_hash: str) -> dict:
     run = status(config_dir, source_hash)
     if run["state"] == "running":
         run["wait_text"] = waiting_text(run.get("attempt"))
+        run["stage_text"] = stage_text(run.get("stage"))
     if run["state"] == "failed":
         run["text"] = failure_text(run["reason"], run["provider"] or provider, run["model"] or model,
                                    run["detail"], has_layout=layout is not None)
@@ -4034,7 +4125,8 @@ def view(config_dir, document, source_hash: str) -> dict:
         "legacy": False,
         "legacy_text": "",
         "made_text": made_text,
-        "read_text": read_text(document, read_note) if layout is not None else "",
+        # A written outline tells what was read and checked in its own 확인 범위 lines (layout["scope"]).
+        "read_text": read_text(document, read_note) if layout is not None and not written(layout) else "",
         "model_label": _model_name(settings_path, provider, model),
         "free_daily": info.get("free_daily") if provider == "gemini" else None,
         "ready": cli or bool(has_key and model and sendable),

@@ -112,7 +112,9 @@ def folder_name(document, meta: dict | None = None) -> str:
 # (structure_summary._card_meta / _fresh_marks / read_text, capture_view._original). The 원문 Doc is the 메시지 원문 tab.
 # Google Docs' HTML import keeps inline styles and table cells (background, edges, width) and drops classes, flex,
 # grid and rounded corners, so every style is written inline and a box is a table cell.
-DOC_FORMAT_REV = 2   # raised when the HTML of these Docs changes: a note synced with an older number is written again once
+# 4: OUTLINE-WRITE-01 (2026-12-07) — the 요약정리 Doc draws an outline the AI wrote (layout v4): whom a task asks before its
+#    title, its lead sentence, the small headings of the 학생·학부모 안내 box, a 「쪽지 원문」 line, the 확인 범위 lines.
+DOC_FORMAT_REV = 4   # raised when the HTML of these Docs changes: a note synced with an older number is written again once
 
 # The colours of the card: app.css :root --tm-* tokens resolved to hex. This is the one place they are written in Python.
 _C = {
@@ -508,12 +510,12 @@ def _tasks_html(layout: dict, budget: list) -> str:
             for note in _items(step.get("notes")):
                 got = _line(note, budget)
                 if got:
-                    notes.append((got, isinstance(note, dict) and note.get("tag") == "주의"))
+                    notes.append((got, "q" if isinstance(note, dict) and note.get("q") is True else isinstance(note, dict) and note.get("tag") == "주의"))
             steps.append((made, notes))
         if not steps:
             continue
         kind = "one" if len(steps) == 1 else "seq" if task.get("ordered") is True else "dot"
-        title = _word(task.get("title"))
+        title = (f"{_word(task.get('who'))} · " if _word(task.get("who")) else "") + _word(task.get("title"))   # OUTLINE-WRITE-01
         ai = f" {_tag('AI')}" if title and task.get("ai") is True else ""
         due = ""
         if _word(task.get("due")) and not _says_date(task.get("steps"), task.get("due")):
@@ -521,11 +523,20 @@ def _tasks_html(layout: dict, budget: list) -> str:
                                     else _mark(_word(task["due"]), "due", underline=True))
         lead = "" if plain else _mark(f"{number + 1}.", "todo") + " "
         block = [_p(lead + title + ai + due, 10.5 if plain else 11.5, "ink2" if plain else "ink", bold=True, top=8 if out else 0, bottom=3)]
-        if _word(task.get("heading")):
+        lead_made = _line(task.get("lead"), budget) if isinstance(task.get("lead"), dict) else None
+        if lead_made and lead_made[0] == "text":
+            # OUTLINE-WRITE-01: the sentence the AI wrote of who does what by when, and the note's own sentence under
+            # it when the review did not clear it.
+            block.append(_p(lead_made[1], 11, "ink", left=base, bottom=3))
+            for under in _items(task.get("lead_notes")):
+                got = _line(under, budget)
+                if got and got[0] == "text":
+                    block.append(_quote_p(got[1], base + 10))
+        elif _word(task.get("heading")):
             block.append(_p(_word(task["heading"]), 9, "sub", left=base, bottom=3))
         for index, ((shape, html_), notes) in enumerate(steps):
             sign = "" if kind == "one" else (_mark((chr(0x2460 + index) if index < 20 else f"({index + 1})"), "ink2") if kind == "seq"
-                                             else _mark("·", "faint")) + " "
+                                             else _mark("•", "ink2")) + " "   # OUTLINE-BULLET-01: dot, then dash
             hang = 0 if kind == "one" else 15
             if shape == "table":
                 block.append((_p(sign, 11, "ink", left=base, bottom=1) if sign else "") + html_)
@@ -534,12 +545,31 @@ def _tasks_html(layout: dict, budget: list) -> str:
             for (note_shape, note_html), warn in notes:
                 if note_shape == "table":
                     block.append(note_html)
+                elif warn == "q":
+                    block.append(_quote_p(note_html, base + hang + 10))
                 elif warn:
                     block.append(_p(f"{_tag('주의', 'warn', 'warn-soft', bold=True)} {note_html}", 10, "ink2", left=base + hang + 10, bottom=2))
                 else:
-                    block.append(_p(f"{_mark('•', 'ghost', bold=False)} {note_html}", 10, "ink2", left=base + hang + 19, hang=9, bottom=2))
+                    block.append(_p(f"{_mark('–', 'faint')} {note_html}", 10, "ink2", left=base + hang + 19, hang=9, bottom=2))
         out.append("".join(block))
     return "".join(out)
+
+
+def _quote_p(inner: str, left: float) -> str:
+    """OUTLINE-WRITE-01: the note's own sentence under a line the review did not clear (app.js .ol-q): small, quiet,
+    on the surface ground. Never left out and never folded."""
+    return (f"<p style=\"margin:1pt 0 4pt {left}pt;font-size:9.5pt;line-height:1.5;color:{_C['ink2']};background-color:{_C['surface']}\">"
+            f"{inner}</p>")
+
+
+def _scope_html(layout: dict) -> str:
+    """OUTLINE-WRITE-01: the card's 확인 범위 lines (layout["scope"]), as the run found them; an amber one is something
+    the teacher should look at."""
+    rows = [row for row in _items(layout.get("scope")) if isinstance(row, dict) and _word(row.get("t"))][:30]
+    if not rows:
+        return ""
+    return _quiet_box(_p("확인 범위", 9, "sub", bold=True, bottom=1)
+                      + "".join(_p(_word(row["t"]), 9, "warn" if row.get("w") is True else "sub", bottom=0) for row in rows))
 
 
 def _quiet_box(inner: str) -> str:
@@ -584,13 +614,16 @@ def _sections_html(layout: dict, budget: list, headline: str) -> tuple[list[tupl
                     if shape == "table":
                         body.append(html_)
                         continue
+                    if item.get("q") is True:   # OUTLINE-WRITE-01: the note's own sentence
+                        body.append(_quote_p(html_, 9))
+                        continue
                     quiet = grey or item.get("paired") is True
                     if _word(item.get("before")) and _word(item.get("after")):
                         # A change with both values: old → new on its own row, the sentence grey under it.
                         body.append(_p(f"<span style=\"color:{_C['sub']};text-decoration:line-through\">{_word(item['before'])}</span> "
                                        f"{_mark('→', 'faint', bold=False)} {_mark(_word(item['after']), 'ink')}", 11, "ink", bottom=1))
                         quiet = True
-                    body.append(_p(f"{_mark('•', 'ghost', bold=False)} {html_}", 9.5 if quiet else 11, "sub" if quiet else "ink",
+                    body.append(_p(f"{_mark('•', 'ink2')} {html_}", 9.5 if quiet else 11, "sub" if quiet else "ink",
                                    left=9, hang=9, bottom=3))
             if not body:
                 continue
@@ -599,6 +632,8 @@ def _sections_html(layout: dict, budget: list, headline: str) -> tuple[list[tupl
             parts.append("".join(body))
         if not parts:
             continue
+        if isinstance(section.get("more"), int) and not isinstance(section.get("more"), bool) and section["more"] > 0:
+            parts.append(_p(f"… 이 밖에 {section['more']}줄이 더 있어요. 첨부파일에서 확인해 주세요.", 9, "sub", bottom=2))
         lead = ""
         if headline and not placed and name == structure_summary.NOTICE_SECTION:
             lead, placed = headline, True
@@ -708,7 +743,8 @@ def summary_html(document, meta: dict | None = None) -> str:
         message = document.get("message") if isinstance(document.get("message"), dict) else {}
         hint = not str(message.get("html") or "").strip() and not (note or {}).get("tables")
         layout = structure_summary._fresh_marks(layout, note, hint)
-        read_line = _text(structure_summary.read_text(document, note)).strip()
+        # A written outline says what was read and checked in its own 확인 범위 lines.
+        read_line = "" if structure_summary.written(layout) else _text(structure_summary.read_text(document, note)).strip()
     except Exception:  # noqa: BLE001 - the saved outline is drawn as it is
         layout = saved["layout"]
     card = _card_meta(document, note, meta)
@@ -726,6 +762,7 @@ def summary_html(document, meta: dict | None = None) -> str:
     if headline and not placed:
         parts.append(headline)
     parts.append(_boxes_table(rows))
+    parts.append(_scope_html(layout))
     long_text = _long_summary(document)
     if long_text:
         parts.append(_h(2, LONG_SUMMARY_NAME) + "".join(_p(_esc(row), 11, "ink", bottom=2) for row in long_text.split("\n")))
@@ -1168,6 +1205,17 @@ def record_json(source_hash: str, rev: int, content: dict, digest: str, writer: 
     made = text_of(content, trimmed)
     if len(made.encode("utf-8")) <= RECORD_MAX_BYTES:
         return made, trimmed
+    # OUTLINE-WRITE-01: the 요약정리's element list goes first (the drawn outline, its lines' element ids, the review's
+    # verdicts and the counts stay). The PC that takes the record then has the 요약정리 without the list; it is made
+    # again there only by [다시 분석].
+    summary = (content["message"] or {}).get("structure_summary")
+    if isinstance(summary, dict) and summary.get("elements"):
+        lean = {**content, "message": {**content["message"], "structure_summary": {
+            **{key: value for key, value in summary.items() if key != "elements"}, "elements_left_out": True}}}
+        made = text_of(lean, trimmed)
+        if len(made.encode("utf-8")) <= RECORD_MAX_BYTES:
+            return made, trimmed
+        content = lean
     message = dict(content["message"])
     message["message"] = {key: value for key, value in (message.get("message") or {}).items() if key not in _TRIM_FIELDS}
     made = text_of({**content, "message": message}, True)

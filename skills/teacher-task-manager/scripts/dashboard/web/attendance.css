@@ -651,6 +651,8 @@ button.att-chip.att-rem:focus-visible{outline:2px solid var(--tm-blue);outline-o
 .att-nt-t{flex:0 1 auto;max-width:62%;font-weight:600;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .att-nt-m{flex:1;min-width:0;font-size:12.5px;line-height:1.45;color:var(--tm-sub);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}  /* one line, always (ROW-ONE-LINE-01): the full list is in 보기 and the tooltip */
 .att-nt-dim .att-nt-t,.att-nt-dim .att-nt-m{color:var(--tm-faint)}
+/* OUTLINE-WRITE-01: the amber words on a notice row whose lines the 요약정리's review did not clear. One line, never cut. */
+.att-nt-ck{flex:none;font-size:12.5px;line-height:1.45;color:var(--tm-amber-text);white-space:nowrap}
 /* A row with no grey words gives the whole line to its title; 보기 stays at the right end. */
 .att-nt-m:empty{display:none}
 .att-nt-t:has(+ .att-nt-m:empty){flex:1 1 auto;max-width:none}

@@ -4407,6 +4407,10 @@
       setAll: on => setIds(on ? new Set(rows.map(x => x.id)) : new Set()) };
   }
   const NC_WORD = { class: '학급 단체톡', personal: '개인톡', parents: '학부모' };
+  // OUTLINE-WRITE-01: a row whose lines still hold something the 요약정리's review did not clear (a 「쪽지 원문」 line or a
+  // line that may not be in the note). The row says so in amber; sending is not blocked (the owner has not decided that).
+  const NC_UNCHECKED = '검수에서 확인할 내용이 있어요', NC_UNCHECKED_TIP = '이 안내에는 AI 검수가 「온전히」라고 확인하지 못한 줄이 있어요. [보기]에서 「쪽지 원문」이 붙은 줄을 확인해 주세요.';
+  const ncUnchecked = row => (row.parts || []).some(part => (part.items || []).some(x => x.k === 'line' && (x.line.q || x.line.inv || (x.line.notes || []).some(n => n.q || n.inv))));
   // The small grey words after a row's title: who gets it (개인톡), or how far an earlier send came (학부모).
   function ncRowMeta(row) {
     if (row.sending) return '보내는 중';
@@ -4447,7 +4451,7 @@
     const list = html`<div class=${'att-nt-rows' + (wide ? '' : ' att-mcol-b')}>${rows.length ? rows.map(row => { const [lead, rest] = ncRowShort(row); return html`<div class=${'att-nt-row' + (row.unknown || row.unread ? ' att-nt-dim' : '')} key=${row.id} title=${row.unknown && row.elsewhere ? NC_UNKNOWN_ELSEWHERE : row.unread ? NC_STATE_UNREAD : null}>
           <input type="checkbox" checked=${pick.has(row.id)} disabled=${ncPickable(row) ? null : true} aria-label=${row.title + ' 고르기'} onChange=${() => pick.toggle(row.id)} />
           <button type="button" class="att-nt-open" disabled=${row.empty ? true : null} aria-label=${row.title + ' 보낼 내용 보기'} onClick=${() => ctx.openDialog({ kind: 'notice-view', row })}>
-            <span class="att-nt-t" title=${row.title}>${row.title}</span>${lead ? html`<span class="att-nt-ml" title=${ncRowMeta(row) || null}>${lead}</span>` : null}<span class="att-nt-m" title=${ncRowMeta(row) || null}>${lead && rest ? '· ' + rest : rest}</span>
+            <span class="att-nt-t" title=${row.title}>${row.title}</span>${ncUnchecked(row) ? html`<span class="att-nt-ck" title=${NC_UNCHECKED_TIP}>${NC_UNCHECKED}</span>` : null}${lead ? html`<span class="att-nt-ml" title=${ncRowMeta(row) || null}>${lead}</span>` : null}<span class="att-nt-m" title=${ncRowMeta(row) || null}>${lead && rest ? '· ' + rest : rest}</span>
             <span class="att-nt-v">${row.empty ? '' : '보기'}</span></button></div>`; })
         : html`<p class="att-mempty">${p.empty}</p>`}</div>`;
     // A line about what the server holds (not read, or unknown from another PC) ends with the window's own 새로 읽기:
@@ -4805,6 +4809,10 @@
     + '.att-nc-tx .att-nc-hl p.att-nc-hls{margin:4px 0 0;font-size:23px;line-height:1.6;color:var(--tm-ink2)}'
     + '.att-nc-sum{display:inline-block;margin-left:10px;padding:0 8px;font-size:17px;font-weight:400;line-height:1.5;color:var(--tm-sub);background:var(--tm-fill);border:2px solid var(--tm-line);border-radius:6px;vertical-align:4px}'
     + '.att-nc-no{flex:none;min-width:32px;font-weight:800;color:var(--tm-ol-key)}'
+    // OUTLINE-BULLET-01, the 요약정리 card's marks at this picture's letter size (23px to the card's 16px):
+    // a filled 9px dot (--tm-ink2) for a line, a 12x3px dash (--tm-faint) for a line under it. Never the letter "·".
+    + '.att-nc-no.att-nc-dot{position:relative}'
+    + '.att-nc-dot:before{content:"";position:absolute;left:10px;top:calc(.8em - 4.5px);width:9px;height:9px;border-radius:50%;background:var(--tm-ink2)}'
     + '.att-nc-tx{flex:1;min-width:0}'
     + '.att-nc-tx p{margin:0 0 6px;white-space:pre-wrap}'
     + '.att-nc-tx p:last-child{margin-bottom:0}'
@@ -4812,9 +4820,11 @@
     + '.att-nc-d{color:var(--tm-ol-due);font-weight:800;border-bottom:3px solid var(--tm-ol-due)}'
     + '.att-nc-k{color:var(--tm-ol-key);font-weight:800}'
     + '.att-nc-hd{color:var(--tm-sub);font-size:19px;margin-right:10px;padding-right:10px;border-right:2px solid var(--tm-frame)}'
+    // OUTLINE-WRITE-01: the note's own sentence under a line the review did not clear, and a line that may not be in the note.
+    + '.att-nc-q{color:var(--tm-ink2)}.att-nc-inv{color:var(--tm-ol-warn);border-right-color:var(--tm-ol-warn)}'
     + '.att-nc-att{display:inline-block;margin-left:10px;padding:0 8px;font-size:17px;line-height:1.6;color:var(--tm-sub);background:var(--tm-fill);border-radius:6px}'
-    + '.att-nc-nt{list-style:none;margin:2px 0 6px;padding:0}.att-nc-nt>li{position:relative;padding-left:20px;color:var(--tm-ink2)}'
-    + '.att-nc-nt>li:before{content:"";position:absolute;left:4px;top:.72em;width:6px;height:6px;border-radius:50%;background:var(--tm-frame)}'
+    + '.att-nc-nt{list-style:none;margin:2px 0 6px;padding:0}.att-nc-nt>li{position:relative;padding-left:28px;color:var(--tm-ink2)}'
+    + '.att-nc-nt>li:before{content:"";position:absolute;left:4px;top:calc(.8em - 1.5px);width:12px;height:3px;background:var(--tm-faint)}'
     + '.att-nc-nt>li.att-nc-w{padding-left:0}.att-nc-nt>li.att-nc-w:before{display:none}'
     + '.att-nc-w>em{margin-right:8px;padding:0 8px;font-style:normal;font-size:17px;font-weight:700;color:var(--tm-ol-warn);background:var(--tm-ol-warn-soft);border:2px solid var(--tm-ol-warn);border-radius:6px}'
     // A table of the note, as a real table (never text with bars). Its letters shrink to fit the card
@@ -4869,15 +4879,16 @@
   // One sentence of a saved 종합 정리: its marks as they were saved (red a date or deadline, navy a key word),
   // the small heading the note wrote above it, and the file it was read from.
   const ncRuns = runs => runs.map((run, i) => (run.m === 'd' ? html`<span key=${i} class="att-nc-d">${run.t}</span>` : run.m === 'k' ? html`<span key=${i} class="att-nc-k">${run.t}</span>` : run.t));
-  const ncLine = x => [x.head ? html`<span class="att-nc-hd">${x.head}</span>` : null, ncRuns(x.runs), x.file ? html`<span class="att-nc-att">${'첨부 · ' + x.file}</span>` : null];
+  const ncLine = x => [x.head ? html`<span class=${'att-nc-hd' + (x.inv ? ' att-nc-inv' : '')}>${x.head}</span>` : null, ncRuns(x.runs), x.file ? html`<span class="att-nc-att">${'첨부 · ' + x.file}</span>` : null];
   const ncUnder = notes => (notes && notes.length ? html`<ul class="att-nc-nt">${notes.map((n, i) => html`<li key=${i} class=${n.warn ? 'att-nc-w' : null}>${n.warn ? html`<em>주의</em>` : null}${ncLine(n)}</li>`)}</ul>` : null);
-  const ncMark = (ordered, i) => (!ordered ? '·' : i < 20 ? String.fromCharCode(0x2460 + i) : '(' + (i + 1) + ')');
+  const NC_DOT = 'dot';  // a line that is not a step in order: drawn as the CSS dot, no letter
+  const ncMark = (ordered, i) => (!ordered ? NC_DOT : i < 20 ? String.fromCharCode(0x2460 + i) : '(' + (i + 1) + ')');
   // One item of the card: a sentence of the note with what stands under it, or a deadline its sentences do not tell.
   function ncText(it) {
     if (it.kind === 'sec') return html`<p class="att-nc-sec">${it.text}</p>`;
     if (it.kind === 'hl') return html`<div class="att-nc-hl"><p class="att-nc-hlt">${it.hl.kind}<small class="att-nc-sum">요약</small></p><p class="att-nc-hls">${it.hl.gist}</p></div>`;
     if (it.kind === 'due') return html`<p>${it.plain ? it.due : html`<span class="att-nc-d">${it.due}</span>`}</p>`;
-    return it.kind === 'line' ? [html`<p>${ncLine(it.line)}</p>`, ncUnder(it.line.notes)] : null;
+    return it.kind === 'line' ? [html`<p class=${it.line.q ? 'att-nc-q' : null}>${ncLine(it.line)}</p>`, ncUnder(it.line.notes)] : null;
   }
   // items are pieces: a whole item, or (a table too long for one picture) its first rows, then "이어서" pieces with
   // the header rows again.
@@ -4885,7 +4896,7 @@
     const fonts = p.fonts || {};
     return html`<article class="att-nc-page"><header class="att-nc-head">${p.cls ? html`<small>${p.cls}</small>` : null}
         <h1>${p.title}${p.total > 1 ? html`<span>${p.no + '/' + p.total}</span>` : null}</h1></header>
-      <div class="att-nc-body">${p.items.map(it => html`<section class=${'att-nc-item' + (it.cls || '')} key=${it.key || it.id}>${it.head && !it.cont ? html`<h2 class="att-nc-bh">${it.head}</h2>` : null}${it.kind === 'table' ? null : html`<span class="att-nc-no">${it.no}</span>`}
+      <div class="att-nc-body">${p.items.map(it => html`<section class=${'att-nc-item' + (it.cls || '')} key=${it.key || it.id}>${it.head && !it.cont ? html`<h2 class="att-nc-bh">${it.head}</h2>` : null}${it.kind === 'table' ? null : html`<span class=${'att-nc-no' + (it.no === NC_DOT ? ' att-nc-dot' : '')}>${it.no === NC_DOT ? null : it.no}</span>`}
         <div class="att-nc-tx">${it.cont ? html`<span class="att-nc-type">이어서</span>` : ncText(it)}
           ${(it.parts || []).map(x => html`<${NcTable} key=${x.k + ':' + x.from} k=${it.id + ':' + x.k} t=${x.t} from=${x.from} to=${x.to} look=${fonts[it.id + ':' + x.k]} />`)}</div></section>`)}</div>
       ${p.total > 1 ? html`<footer class="att-nc-foot">${p.no + ' / ' + p.total}</footer>` : null}</article>`;
@@ -4895,7 +4906,10 @@
   const NC_SIDE = { '학생': 'students', '학부모': 'parents' };
   function ncNotes(out, D) {
     const list = v => (Array.isArray(v) ? v : []), str = v => (typeof v === 'string' ? v.trim() : ''), num = v => Number(v) || 0;
-    const line = x => (x && Array.isArray(x.runs) && x.runs.length && x.runs.every(r => r && typeof r.t === 'string') ? { runs: x.runs, head: str(x.head), file: str(x.file), warn: x.warn === true, notes: list(x.notes).map(line).filter(Boolean) } : null);
+    const line = x => (x && Array.isArray(x.runs) && x.runs.length && x.runs.every(r => r && typeof r.t === 'string') ? { runs: x.runs, head: str(x.head), file: str(x.file), warn: x.warn === true, notes: list(x.notes).map(line).filter(Boolean),
+      // OUTLINE-WRITE-01: q = the note's own sentence under a line the review did not clear, inv = a line the review marked as
+      // possibly not in the note; src = the note's own words this AI-written line stands on (never drawn: the name check reads it).
+      ...(x.q === true ? { q: true } : {}), ...(x.inv === true ? { inv: true } : {}), ...(str(x.src) ? { src: str(x.src).slice(0, 4000) } : {}) } : null);
     const item = x => {
       if (!x || typeof x !== 'object') return null;
       const to = x.to === '학생' || x.to === '학부모' ? x.to : '', tables = list(x.tables).filter(ncTableOk);
@@ -4966,7 +4980,7 @@
     if (note.headline && own.length) push({ kind: 'hl', no: '', hl: note.headline, tables: [] });
     own.forEach(x => {
       if (x.k === 'sec') push({ kind: 'sec', no: '', text: x.text, tables: [] });
-      if (x.k === 'line') push({ kind: 'line', no: '·', line: x.line, tables: [] });
+      if (x.k === 'line') push({ kind: 'line', no: NC_DOT, line: x.line, tables: [] });
       if (x.k === 'task') {
         const told = ncFlat(x.steps.map(ncWords).join(' ')).indexOf(ncFlat(x.due).replace(/까지$/, '')) >= 0;
         if (x.due && !told) push({ kind: 'due', no: '', due: x.due, plain: x.duePlain, tables: [] });
@@ -5213,7 +5227,9 @@
     });
     return { named, ids, odd };
   }
-  const ncLineWords = line => [line.head || '', line.runs.map(r => r.t).join(''), ...(line.notes || []).map(ncLineWords)].join('\n');
+  // OUTLINE-WRITE-01: a line the AI wrote is also read by the note's own words it stands on (line.src), so a student the
+  // note names is found even when the written line left the name out; such a line never goes into the class picture.
+  const ncLineWords = line => [line.head || '', line.runs.map(r => r.t).join(''), line.src || '', ...(line.notes || []).map(ncLineWords)].join('\n');
   const ncItemWords = x => [x.k === 'line' ? ncLineWords(x.line) : '', x.k === 'task' ? x.steps.map(ncLineWords).join('\n') + '\n' + x.due : '',
     ...x.tables.map(t => [t.caption || ''].concat(t.cells.flatMap(c => c.lines)).join('\n'))].join('\n');
   const ncBareName = text => String(text).replace(/\d+\s*(?:학년|반|번)?/g, '').replace(/[\s()[\]{}.,·:;-]/g, '');

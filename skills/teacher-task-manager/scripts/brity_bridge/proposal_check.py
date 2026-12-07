@@ -7,6 +7,11 @@ from datetime import date, datetime, timedelta, timezone
 
 TITLE_MAX = 1000
 BODY_MAX = 30000
+# REG-DESC-SHAPE-01: Google Tasks takes at most 8,192 characters of notes
+# (https://developers.google.com/workspace/tasks/reference/rest/v1/tasks). Counted in UTF-16 units, the
+# larger of the two ways an emoji can be counted. Calendar's description limit is not documented: BODY_MAX stays.
+TASK_NOTES_MAX = 8192
+TASK_NOTES_CUT_LINE = "… (Google Tasks 메모 한도 8,192자를 넘어 뒤 내용은 뺐어요.)"
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -161,8 +166,99 @@ def _real_newlines(text) -> str:
     return str(text).replace("\\r\\n", "\n").replace("\\n", "\n")
 
 
-def _check_text(value: str, limit: int, label: str, problems: list[str]) -> None:
-    if len(value) > limit:
+# REG-DESC-SHAPE-01 (owner 2026-12-07 「4. 글자.」): the AI writes structure with line marks only and this one
+# function draws the symbols, so every description and Tasks note has one shape. Plain characters only (no
+# HTML: Calendar cannot colour it and other calendar apps show the tags as text).
+#   "## 이름"  section name  -> "이름", one empty line above it
+#   "- 글"     level 1       -> "• 글"
+#   "-- 글"    level 2       -> three no-break spaces + "– 글" (Google joins ordinary leading spaces)
+#   "1. 글"    step in order -> "① 글" (only a run that counts 1, 2, 3 …, so "12. 14.(월)" stays a date)
+# A line without a mark is kept as it is. A bullet the AI typed itself ("* ", "· ", "• ", "□ ", "▶ " …, or
+# an indented "- ") gets the same shape; "-5점" has no space after the sign and is not a bullet. The lines
+# under "📎 첨부파일" are left alone: local_attachment_links tells the file lines by their "- ".
+# Running it on its own result changes nothing (the work Tasks copy and a second check pass through it).
+SUB_INDENT = "\u00a0" * 3
+_ORDER_MARKS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
+_ATTACHMENT_SECTION = "📎 첨부파일"
+_GAP = r"[ \t\u00a0]+"
+_SECTION_LINE_RE = re.compile(rf"^#{{1,6}}{_GAP}(\S.*)$")
+_SUB_LINE_RE = re.compile(rf"^(?:--|[–—]){_GAP}(\S.*)$")
+_ITEM_LINE_RE = re.compile(rf"^[-*·•ㆍ‧∙◦○●▪▫■□▶▷►◆◇]{_GAP}(\S.*)$")
+_STEP_LINE_RE = re.compile(rf"^(\d{{1,2}})[.)]{_GAP}(\S.*)$")
+_DATE_START_RE = re.compile(r"^\d{1,2}\s*[.)]")
+
+
+def shape_body(text) -> str:
+    out: list[str] = []
+    step = 0
+    in_files = False
+    for raw in str(text).split("\n"):
+        line = raw.rstrip()
+        body = line.strip()
+        if not body:
+            in_files = False
+            if out and out[-1]:
+                out.append("")
+            continue
+        section = _SECTION_LINE_RE.match(body)
+        if section:
+            if out and out[-1]:
+                out.append("")
+            out.append(section.group(1))
+            step = 0
+            in_files = section.group(1).startswith(_ATTACHMENT_SECTION)
+            continue
+        if body.startswith(_ATTACHMENT_SECTION):
+            in_files = True
+            out.append(line)
+            continue
+        if in_files:
+            out.append(line)
+            continue
+        indented = len(line) - len(line.lstrip()) >= 2
+        sub = _SUB_LINE_RE.match(body)
+        item = _ITEM_LINE_RE.match(body)
+        if sub or (item and indented):
+            out.append(f"{SUB_INDENT}– {(sub or item).group(1)}")
+            continue
+        if item:
+            out.append(f"• {item.group(1)}")
+            continue
+        numbered = None if indented else _STEP_LINE_RE.match(body)
+        if numbered:
+            number = int(numbered.group(1))
+            first = number == 1 and not _DATE_START_RE.match(numbered.group(2))
+            if number <= len(_ORDER_MARKS) and (first or (step and number == step + 1)):
+                step = number
+                out.append(f"{_ORDER_MARKS[number - 1]} {numbered.group(2)}")
+                continue
+        out.append(line)
+    while out and not out[-1]:
+        out.pop()
+    return "\n".join(out)
+
+
+def _units(text: str) -> int:
+    return len(text.encode("utf-16-le")) // 2
+
+
+def fit_task_notes(notes: str) -> str:
+    """The work Tasks copy of an event description that is longer than Tasks takes: whole lines are left
+    off the end and the last line says so (C11: never cut without saying it)."""
+    if _units(notes) <= TASK_NOTES_MAX:
+        return notes
+    room = TASK_NOTES_MAX - _units(TASK_NOTES_CUT_LINE) - 2
+    lines = notes.split("\n")
+    while len(lines) > 1 and _units("\n".join(lines)) > room:
+        lines.pop()
+    head = "\n".join(lines)
+    while _units(head) > room:
+        head = head[:-1]
+    return f"{head.rstrip()}\n\n{TASK_NOTES_CUT_LINE}"
+
+
+def _check_text(value: str, limit: int, label: str, problems: list[str], units: bool = False) -> None:
+    if (_units(value) if units else len(value)) > limit:
         problems.append(f"{label}이 {limit:,}자를 넘음")
     if _CONTROL_RE.search(value):
         problems.append(f"{label}에 제어 문자가 있음")
@@ -240,7 +336,7 @@ def _check_event(
         return None
 
     _check_text(event["summary"], TITLE_MAX, f"{label} 제목", problems)
-    description = _real_newlines(event["description"])
+    description = shape_body(_real_newlines(event["description"]))
     _check_text(description, BODY_MAX, f"{label} 설명", problems)
 
     if event["all_day"]:
@@ -306,8 +402,8 @@ def _check_task(
 
     title = task_title_without_period_suffix(task["title"])
     _check_text(title, TITLE_MAX, f"{label} 제목", problems)
-    notes = _real_newlines(task["notes"])
-    _check_text(notes, BODY_MAX, f"{label} 메모", problems)
+    notes = shape_body(_real_newlines(task["notes"]))
+    _check_text(notes, TASK_NOTES_MAX, f"{label} 메모", problems, units=True)
     reference_date = _parse_task_reference_date(
         task["due"], f"{label} due", today, problems
     )
@@ -465,7 +561,7 @@ def add_work_task_copies(
                 google_id=tasklist_id,
                 payload={
                     "title": title,
-                    "notes": action.payload.get("description", ""),
+                    "notes": fit_task_notes(action.payload.get("description", "")),
                 },
                 action_key=key,
             )
