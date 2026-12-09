@@ -111,8 +111,9 @@
       neisOpenFolder: () => call("neis_open_folder"),
       // VOICE-WINH-01: the program sends Win+H so Windows voice typing turns on for the AI box.
       voiceTyping: () => call("voice_typing_press"),
-      // LEFT-MENU-02: Ctrl+P into the Google Docs frame of 출결 신고서 만들기 (the page focused it first).
-      reportPrint: () => call("report_print_press"),
+      // REPORT-DOC-WINDOW-01: the 출결 신고서 in its own window, and Ctrl+P into that window.
+      reportDoc: url => call("report_doc_show", url),
+      reportPrint: () => call("report_doc_print"),
     };
   }
 

@@ -122,7 +122,9 @@
 # structured Calendar descriptions and Tasks notes (8,192 cap), no "processed on another computer" line.
 # v5.11: signing in again with the same account reads the profile and the notes board again, the sign-out
 # card signs in on Home without opening settings, Google-style sign-in button, no log-out-all-other-PCs button.
-APP_VERSION = "5.11"
+# v5.12: 출결 신고서 opens in its own Google Docs window (full editor), compact 신고서 page, the 도우미 note
+# title heads its first card, note body centred between menu and list, thin scrollbars, one row per PC.
+APP_VERSION = "5.12"
 
 BRANDING = {
     "name": "Teacher Manager",

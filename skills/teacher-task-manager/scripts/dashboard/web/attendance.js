@@ -2633,48 +2633,108 @@
         what: first.cat + first.kind.replace(/^(질병|미인정|기타|인정)/, '') + ' · ' + (abs ? g.rows.length + '일' : (first.period || '')) });
     });
   }
+  /* REPORT-DOCS-NOW-01 (owner 2026-12-09 「그 페이지 들어가면 바로 독스가떠야지」): no preview. The report of the shown
+     group is made as soon as the screen shows it (the steps of ReportsDialog: the folder if missing, then
+     /v1/data/reports for the group's rows), and the Google Docs editor opens when the sheet is read again. One try per
+     group and row versions: a refusal shows its reason and a [다시 만들기]; a lost answer is never sent again (C7). */
+  const reportMaking = new Map();   // group signature -> { state: 'running'|'failed'|'unknown', text }
+  const reportSig = g => g.rows.map(r => r.id + '@' + r.version).join(',');
+  async function makeReportNow(ctx, g, force, bump) {
+    const sig = reportSig(g), was = reportMaking.get(sig);
+    if (was && (was.state === 'running' || was.state === 'unknown' || (was.state === 'failed' && !force))) return;
+    const set = v => { reportMaking.set(sig, v); bump(); };
+    set({ state: 'running', text: '' });
+    const D = ctx.D;
+    const failOf = out => out.unknown
+      ? { state: 'unknown', text: '신고서를 만들었는지 확인하지 못했어요. 다시 만들지 말고 Google Drive의 ‘출결 증빙’ 폴더를 먼저 확인해 주세요.' }
+      : { state: 'failed', text: (ctx.whyOf({ kind: out.status === 401 ? 'session' : 'refused', status: out.status, code: out.body && out.body.error, details: out.body && out.body.details }) || {}).text || '신고서를 만들지 못했어요.' };
+    try {
+      if (!D.doc.reportFolderId) {
+        const made = await ctx.call('/v1/data/years/report-files', { requestId: 'rf-' + Date.now().toString(36), kinds: ['report-folder'] });
+        const res = made.status === 200 && made.body && made.body.results;
+        if (!res || !['created', 'already'].includes((res['report-folder'] || {}).status)) {
+          set(made.status === 200 ? { state: 'failed', text: '신고서를 만들 준비(‘출결 증빙’ 폴더)를 하지 못했어요.' } : failOf(made));
+          return;
+        }
+      }
+      const out = await ctx.call('/v1/data/reports', { rows: g.rows.map(r => ({ recordId: r.id, version: r.version })) });
+      if (out.status === 200 && out.body && Array.isArray(out.body.results)) {
+        const bad = out.body.results.find(x => x.status === 'needs-decision' || x.status === 'in-progress')
+          || out.body.results.find(x => !x.docId && !['made', 'already', 'same-span'].includes(x.status));
+        if (!bad) set({ state: 'done', text: '' });
+        else if (bad.status === 'needs-decision' || bad.status === 'in-progress') set({ state: 'unknown', text: (REPORT_RESULT[bad.status] || bad.status) + ': Google Drive의 ‘출결 증빙’ 폴더를 먼저 확인해 주세요.' });
+        else set({ state: 'failed', text: '신고서를 만들지 못했어요: ' + (REPORT_RESULT[bad.status] || bad.status) });
+      } else if (out.body && out.body.error === 'REPORT_FILES_MISSING') set({ state: 'failed', text: '‘출결 증빙’ 폴더를 열 수 없어요. [더보기]의 「신고서 만들기 창 열기」에서 폴더를 다시 만들 수 있어요.' });
+      else set(failOf(out));
+    } catch (e) { set({ state: 'unknown', text: '신고서를 만들었는지 확인하지 못했어요. 다시 만들지 말고 Google Drive의 ‘출결 증빙’ 폴더를 먼저 확인해 주세요.' }); }
+    finally { ctx.read(); }
+  }
+  // REPORT-DOC-WINDOW-01 (owner 2026-12-09 「응 그렇게 해줘」): the 신고서 opens in its own window, not a frame here
+  // (a frame made Google ask a cookie question in a box WebView2 draws). The page opens the shown 신고서 once;
+  // the teacher closing that window is kept until another 신고서 is chosen.
+  let reportDocShown = '', reportDocOpen = false, reportDocRedraw = null;
+  window.TMReportDocClosed = () => { reportDocOpen = false; if (reportDocRedraw) reportDocRedraw(); };
+  async function showReportDoc(ctx, url) {
+    reportDocShown = url;
+    try { await ctx.opts.reportDoc(url); reportDocOpen = true; }
+    catch (e) { ctx.toast((e && e.message) || '신고서 창을 열지 못했어요.'); }
+    if (reportDocRedraw) reportDocRedraw();
+  }
   function MakeReportTab(p) {
-    const ctx = p.ctx, S = ctx.S, D = ctx.D, frame = useRef(null);
+    const ctx = p.ctx, S = ctx.S, D = ctx.D;
     const [pick, setPick] = useState('');
+    // REPORT-DOC-TOOLS-01 (owner 「네, 도구 보이게」): the 신고서 window opens Google's full editor (menus, Bold…);
+    // [더보기] 「문서만 보기」 switches to the document alone (REPORT-DOCS-FIT-01) and back.
+    const [tools, setTools] = useState(true);
+    const [, setTick] = useState(0);
+    const bump = () => setTick(t => t + 1);
+    const ym = D ? S.rec.ym : '', groups = D ? reportGroups(D, ym) : [];
+    const g = groups.find(x => x.rows.some(r => r.id === pick)) || groups[0] || null;
+    const ro = D ? ctx.roWhy() : null;
+    const making = g && !g.docId ? reportMaking.get(reportSig(g)) || null : null;
+    useEffect(() => { if (D && g && !g.docId && !ro && !making) makeReportNow(ctx, g, false, bump); });
     if (!D) return null;
-    const ym = S.rec.ym, groups = reportGroups(D, ym);
-    const g = groups.find(x => x.key === pick) || groups[0] || null;
-    const docUrl = g && g.docId ? 'https://docs.google.com/document/d/' + encodeURIComponent(g.docId) + '/edit' : '';
+    const docUrl = g && g.docId ? 'https://docs.google.com/document/d/' + encodeURIComponent(g.docId) + '/edit' + (tools ? '' : '?rm=minimal') : '';
+    reportDocRedraw = bump;
+    useEffect(() => { if (docUrl && docUrl !== reportDocShown) showReportDoc(ctx, docUrl); }, [docUrl]);
     const print = async () => {
-      const el = frame.current;
-      if (el) el.focus();
+      if (!reportDocOpen) await showReportDoc(ctx, docUrl);
       let out = null;
       try { out = await ctx.opts.reportPrint(); } catch (e) { out = { sent: false, why: (e && e.message) || '인쇄를 시작하지 못했어요.' }; }
-      if (!out || !out.sent) ctx.toast((out && out.why) || '인쇄를 시작하지 못했어요. 문서를 누른 뒤 키보드에서 Ctrl과 P를 함께 눌러 주세요.');
+      if (!out || !out.sent) ctx.toast((out && out.why) || '인쇄를 시작하지 못했어요. 신고서 창을 누른 뒤 키보드에서 Ctrl과 P를 함께 눌러 주세요.');
     };
     const items = [
-      { label: 'Google 문서로 열기', why: docUrl ? null : { text: '아직 만든 신고서가 없어요.', tone: 'muted' }, run: () => ctx.link({ kind: 'external', url: docUrl }) },
+      { label: tools ? '문서만 보기' : '편집 도구 보기', why: docUrl ? null : { text: '아직 만든 신고서가 없어요.', tone: 'muted' }, run: () => setTools(!tools) },
+      { label: 'Google 문서로 열기', why: docUrl ? null : { text: '아직 만든 신고서가 없어요.', tone: 'muted' }, run: () => ctx.link({ kind: 'external', url: docUrl.split('?')[0] }) },
+      { label: '신고서 만들기 창 열기', why: g && !g.docId && !(making && (making.state === 'running' || making.state === 'unknown')) ? null : { text: g && g.docId ? '이미 만든 신고서예요.' : '신고서를 만드는 중이거나 결과를 확인해야 해요.', tone: 'muted' },
+        run: () => ctx.openDialog({ kind: 'reports', ids: g.rows.map(r => r.id) }) },
       { label: '출결 증빙 폴더 열기', why: D.doc.reportFolderId ? null : { text: '아직 ‘출결 증빙’ 폴더가 없어요. 신고서를 처음 만들 때 만들어져요.', tone: 'muted' },
         run: () => ctx.link({ kind: 'external', url: 'https://drive.google.com/drive/folders/' + encodeURIComponent(D.doc.reportFolderId) }) }];
-    const f = g && g.first, st = f && f.st;
-    const preview = g ? html`<div class="att-mk-paper"><div class="att-mk-a4"><h3>출결 신고서</h3>
-        <table><tr><th>학년 반</th><td>${[D.doc.grade ? D.doc.grade + '학년' : '', D.doc.classNumber ? D.doc.classNumber + '반' : '', st ? st.n + '번' : ''].filter(Boolean).join(' ')}</td><th>성명</th><td>${st ? st.name : f.label}</td></tr></table>
-        <table><tr><th>구분</th><td>${f.cat || '—'}</td></tr>
-          <tr><th>${f.kind.replace(/^(질병|미인정|기타|인정)/, '') || f.kind}</th><td>${g.when}${/결석/.test(f.kind) ? ' (' + g.rows.length + '일간)' : f.period ? ' · ' + f.period : ''}</td></tr>
-          <tr><th>사유</th><td class="att-mk-reason">${f.reason || '—'}</td></tr></table>
-        <p class="att-mk-note">학교의 출결 신고서 양식에 이 내용이 들어가요. 만든 뒤에는 이 자리에서 Google 문서로 바로 고칠 수 있어요.</p></div></div>` : null;
+    const status = g && !g.docId ? html`<div class="att-mk-status">${ro ? html`<p class="att-muted">${ro.text}</p>`
+      : !making || making.state === 'running' || making.state === 'done' ? html`<p class="att-muted">${making && making.state === 'done' ? '만든 신고서를 여는 중…' : 'Google 문서로 신고서를 만드는 중…'}</p>`
+      : html`<p class=${making.state === 'unknown' ? 'att-muted' : 'att-mk-warn'}>${making.text}</p>`}</div>` : null;
     const list = html`<div class="att-card att-mk-list"><div class="att-mk-lhead"><b>${monOf(ym + '-01') + '월'}</b><span class="att-faint">${'신고서 ' + groups.length + '건'}</span></div>
-      <div class="att-mk-rows">${groups.length ? groups.map(x => html`<button type="button" key=${x.key} class=${'att-mk-row' + (g && x.key === g.key ? ' att-on' : '')} aria-current=${g && x.key === g.key ? 'true' : null} onClick=${() => setPick(x.key)}>
+      <div class="att-mk-rows">${groups.length ? groups.map(x => html`<button type="button" key=${x.key} class=${'att-mk-row' + (g && x.key === g.key ? ' att-on' : '')} aria-current=${g && x.key === g.key ? 'true' : null} onClick=${() => setPick(x.first.id)}>
           <span class="att-mk-d">${x.when}</span><span class="att-mk-nm"><b>${x.first.label}</b><small>${x.what}</small></span>
           <${Chip} tone=${x.docId ? 'ok' : 'muted'}>${x.docId ? '만듦' : '아직 없음'}</${Chip}></button>`)
         : html`<p class="att-muted att-mk-empty">이 달에는 신고서를 만들 결석·지각·조퇴·결과 기록이 없어요.</p>`}</div>
       <p class="att-faint att-mk-foot">월별 출결 현황 기록 시트의 결석·지각·조퇴·결과 줄이에요. 같은 학생·같은 사유의 결석은 신고서 하나로 묶여요.</p></div>`;
-    return html`<div class="att-recbar att-mk-months"><${MonthStrip} ctx=${ctx} /></div>
-      <div class="att-mk">
+    return html`<div class="att-mk">
+      <div class="att-mk-left">
+        <div class="att-recbar att-mk-months"><${MonthStrip} ctx=${ctx} /></div>
         <div class="att-card att-mk-main">
-          <div class="att-mk-bar">${g ? html`<${Chip} tone=${g.docId ? 'blue' : 'muted'}>${g.docId ? '만듦' : '미리보기'}</${Chip}>
+          <div class="att-mk-bar">${g ? html`<${Chip} tone=${g.docId ? 'blue' : 'muted'}>${g.docId ? '만듦' : '만드는 중'}</${Chip}>
             <span class="att-mk-what">${g.first.label + ' · ' + g.when + ' ' + g.what}</span>` : html`<span class="att-mk-what"></span>`}
-            <span class="att-mk-acts">${g && !g.docId ? html`<${Btn} ctx=${ctx} cls="att-btn" why=${ctx.roWhy()} onClick=${() => ctx.openDialog({ kind: 'reports', ids: g.rows.map(r => r.id) })}>신고서 만들기</${Btn}>`
+            <span class="att-mk-acts">${g && !g.docId ? html`<${Btn} ctx=${ctx} cls="att-btn" why=${ro || (making && making.state === 'failed' ? null : { text: making && making.state === 'unknown' ? '결과를 먼저 확인해 주세요.' : '만드는 중이에요.', tone: 'muted' })} onClick=${() => makeReportNow(ctx, g, true, bump)}>다시 만들기</${Btn}>`
               : html`<${Btn} ctx=${ctx} cls="att-btn" why=${docUrl ? null : { text: '먼저 신고서를 만들어 주세요.', tone: 'muted' }} onClick=${print}>인쇄</${Btn}>`}<${MoreMenu} ctx=${ctx} label="신고서 더보기" items=${items} /></span></div>
-          ${docUrl ? html`<iframe key=${docUrl} ref=${frame} class="att-mk-doc" src=${docUrl} title=${g.first.label + ' 출결 신고서'}></iframe>` : preview || html`<div class="fill-center"><p class="att-muted">왼쪽 달을 바꾸거나 기록을 먼저 넣어 주세요.</p></div>`}
+          ${docUrl ? html`<div class="att-mk-status att-mk-docwin">
+              <div class="att-mk-dtext"><p class="att-mk-dhead">${reportDocOpen ? '「출결 신고서 - Google 문서」 창에 열려 있어요.' : '신고서 창이 닫혀 있어요.'}</p>
+              <p class="att-faint">처음 한 번은 그 창에서 Google에 로그인해 주세요. 목록에서 다른 신고서를 누르면 같은 창에 바뀌어 보여요.</p></div>
+              <button type="button" class="att-btn-tonal" onClick=${() => showReportDoc(ctx, docUrl)}>${reportDocOpen ? '신고서 창 앞으로' : '신고서 창 열기'}</button></div>` : status || html`<div class="att-mk-status"><p class="att-muted">위에서 달을 바꾸거나 기록을 먼저 넣어 주세요.</p></div>`}
         </div>
-        ${list}
-      </div>`;
+      </div>
+      ${list}
+    </div>`;
   }
   function NeisTab(p) {
     const ctx = p.ctx;

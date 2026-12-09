@@ -991,12 +991,18 @@ button.att-chip.att-rem:focus-visible{outline:2px solid var(--tm-blue);outline-o
 .att-neis-screen .att-neis-bar{display:flex;align-items:center;gap:10px}
 /* 출결 신고서 만들기 */
 .att-mk-months{margin:0 0 10px}
-.att-mk{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:14px;min-height:max(620px,calc(100vh - 150px))}
+.att-mk-left{display:flex;flex-direction:column;min-width:0}
+.att-mk-left .att-seg.att-months button{min-width:0;padding:7px 2px}
+.att-mk{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:14px;align-items:start}
+.att-mk > .att-mk-list{height:max(620px,calc(100vh - 150px))}
 .att-mk-main{display:flex;flex-direction:column;min-width:0;padding:12px 14px 14px}
 .att-mk-bar{display:flex;align-items:center;gap:8px;margin:0 0 10px;min-height:30px}
 .att-mk-what{flex:1;min-width:0;font-size:13.5px;color:var(--tm-sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .att-mk-acts{flex:none;display:flex;align-items:center;gap:var(--tm-space-3)}
 .att-mk-doc{flex:1;min-height:560px;width:100%;border:1px solid var(--tm-line);border-radius:var(--tm-radius-md);background:var(--tm-white)}
+.att-mk-status{border-radius:var(--tm-radius-md);background:var(--tm-fill);padding:14px 16px}
+.att-mk-status p{margin:0}
+.att-mk-warn{color:var(--tm-amber-text);font-weight:600}
 .att-mk-paper{flex:1;display:flex;justify-content:center;padding:18px;border-radius:var(--tm-radius-md);background:var(--tm-fill)}
 .att-mk-a4{width:440px;padding:30px 32px;background:var(--tm-white);box-shadow:var(--tm-shadow-card);font-size:12.5px;color:var(--tm-ink)}
 .att-mk-a4 h3{margin:0 0 18px;text-align:center;font-size:20px;letter-spacing:10px}
@@ -1034,12 +1040,51 @@ button.att-chip.att-rem:focus-visible{outline:2px solid var(--tm-blue);outline-o
    and the list hangs on at its right, 14px away. To stay in the middle the note narrows first (to 560px); only when
    even that does not fit does the list keep its width and the note move left as before. The title row and band line up with the note. */
 .att-win-main > .nt-host{max-width:none}
-.nt-host{--nt-list:292px;--nt-gap:14px;--nt-cap:800px;--nt-pad:var(--tm-space-5);
-  --nt-n:min(var(--nt-cap),max(560px,calc(100% - 2 * var(--nt-pad) - 2 * (var(--nt-list) + var(--nt-gap)))),calc(100% - 2 * var(--nt-pad) - var(--nt-list) - var(--nt-gap)));
-  --nt-left:max(0px,min(calc((100% - 2 * var(--nt-pad) - var(--nt-n)) / 2),calc(100% - 2 * var(--nt-pad) - var(--nt-n) - var(--nt-list) - var(--nt-gap))))}
+/* NOTE-CENTER-02 (owner 2026-12-09 「전체화면인데, 지금 오른쪽으로 치우쳐져 있음 … 쪽지 본문이 엄청 좁게 느껴져. 이거 넓게,
+   가운데 오게 해줘. 옆에 목록도 잘보이게」): the note's middle is the middle of the WINDOW, not of the space right of the
+   menu, so opening or folding the menu never moves it. Second word the same day 「목록은 오른쪽에 붙어있게 하고 본문은 가운데
+   넓게 펴지게 해줘. 다펴지면 안돼」: the list stays at the right edge of the window and the note is as wide as the room
+   left of it allows, up to 1000px (never edge to edge). When the room on the list side is short, the note slides left
+   just enough to keep the gap to the list. --nt-C is the width these sums are measured in: the grid's own content box,
+   or the host less its padding. */
+/* NOTE-CENTER-03 (owner 2026-12-09 「본문하고 공간이 많이 떨어져있잖아. 굳이 목록하고 본문이 붙어있을 필요 없어. 좀 왼쪽으로
+   땡겨줘」): the note's middle is the middle of the room between the OPEN menu's right edge (--nt-menu, also when it is
+   folded, so folding still never moves the note) and the list's left edge: equal room on both sides of the note. */
+.nt-host{--nt-menu:320px;--nt-list:300px;--nt-gap:32px;--nt-cap:1000px;--nt-pad:var(--tm-space-5)}
 @media (min-width:1500px){.nt-host{--nt-list:440px}}
-.nt-split{grid-template-columns:minmax(0,1fr) minmax(0,min(var(--nt-cap),max(560px,calc(100% - 2 * (var(--nt-list) + var(--nt-gap)))),calc(100% - var(--nt-list) - var(--nt-gap)))) minmax(calc(var(--nt-list) + var(--nt-gap)),1fr);column-gap:0}
+.nt-split{--nt-C:100%}
+.nt-host > .nt-head,.nt-host > .att-band{--nt-C:calc(100% - 2 * var(--nt-pad))}
+.nt-split,.nt-host > .nt-head,.nt-host > .att-band{
+  --nt-mid:calc(var(--nt-C) - 50vw + (var(--nt-pad) + var(--nt-menu) - var(--nt-list)) / 2);
+  --nt-n:max(0px,min(var(--nt-cap),calc(var(--nt-C) - var(--nt-gap) - var(--nt-list))));
+  --nt-left:max(0px,min(calc(var(--nt-mid) - var(--nt-n) / 2),calc(var(--nt-C) - var(--nt-n) - var(--nt-gap) - var(--nt-list))))}
+.nt-split{grid-template-columns:var(--nt-left) var(--nt-n) minmax(0,1fr);column-gap:0}
 .nt-split > .nt-note{grid-column:2}
-.nt-split > .nt-list{grid-column:3;width:var(--nt-list);margin-left:var(--nt-gap);justify-self:start}
-.nt-host > .nt-head{padding-left:calc(var(--nt-pad) + var(--nt-left));padding-right:calc(100% - var(--nt-pad) - var(--nt-left) - var(--nt-n))}
-.nt-host > .att-band{margin-left:calc(var(--nt-pad) + var(--nt-left));margin-right:calc(100% - var(--nt-pad) - var(--nt-left) - var(--nt-n))}
+/* NOTE-SCROLL-GAP-01 (owner 2026-12-09 「스크롤하고 본문이 너무 붙어있어. 좀 떨어뜨려주고」): the note's cards stop 14px
+   before its scrollbar (10px, app.css), and the title row and band end where the cards end. */
+.nt-host{--nt-sb:24px}
+.nt-split > .nt-note{padding-right:14px}
+.nt-split > .nt-list{grid-column:3;width:var(--nt-list);max-width:calc(100% - var(--nt-gap));justify-self:end}
+.nt-host > .nt-head{padding-left:calc(var(--nt-pad) + var(--nt-left));padding-right:calc(100% - var(--nt-pad) - var(--nt-left) - var(--nt-n) + var(--nt-sb))}
+.nt-host > .att-band{margin-left:calc(var(--nt-pad) + var(--nt-left));margin-right:calc(100% - var(--nt-pad) - var(--nt-left) - var(--nt-n) + var(--nt-sb))}
+/* the list reads easily: a title of up to two lines (never cut mid-way on one line), the status and sender on the line
+   below, a blue bar on the chosen note, a little more room per row */
+.nt-row{padding:11px 14px 11px 12px;position:relative}
+.nt-row.sel::before{content:"";position:absolute;left:0;top:6px;bottom:6px;width:3px;border-radius:0 3px 3px 0;background:var(--tm-blue)}
+.nt-row .nt-rowbtn{display:grid;grid-template-columns:auto minmax(0,1fr) auto;column-gap:8px;row-gap:5px;align-items:center}
+.nt-row .l1{display:contents}
+.nt-row .l1 b{grid-row:1;grid-column:1 / 3;font-size:14px;line-height:1.4;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;word-break:keep-all;overflow-wrap:anywhere}
+.nt-row .l1 > b + .badge{grid-row:1;grid-column:3;align-self:start}
+.nt-row .l1 > .badge:first-child{grid-row:2;grid-column:1}
+.nt-row .l2{grid-row:2;grid-column:2 / 4;margin-top:0}
+.nt-row.sel .l1 b{color:var(--tm-blue-deep)}
+.nt-listhead .nt-lt{font-size:14px;font-weight:700;color:var(--tm-ink)}
+.att-mk-hint{display:flex;align-items:center;gap:12px;margin:10px 2px 0}
+.att-mk-hint p{flex:1;min-width:0;margin:0;font-size:12.5px;line-height:1.5}
+.att-mk-hint button{flex:none}
+
+.att-mk-docwin{display:flex;align-items:center;gap:14px}
+.att-mk-dtext{flex:1;min-width:0;word-break:keep-all}
+.att-mk-dhead{font-size:14px;font-weight:600;color:var(--tm-ink2)}
+.att-mk-docwin p.att-faint{margin-top:3px;font-size:12.5px;line-height:1.5}
+.att-mk-docwin button{flex:none}

@@ -559,6 +559,8 @@ _SESSION_GLOBAL = _SESSION_TRANSITIONS | frozenset({
     "voice_typing_press",
     # LEFT-MENU-02: Ctrl+P to this program's own front window (the Google Docs frame prints itself).
     "report_print_press",
+    # REPORT-DOC-WINDOW-01: the 출결 신고서 in a window of this program (a Google Docs address only), and its print.
+    "report_doc_show", "report_doc_print",
     # CHAT-IMAGE-01: a screenshot of the card the page itself drew; no account data is read.
     "capture_card_images", "save_card_images",
     # NEIS-SAVE-01: the month the page drew, saved where the teacher chooses; no account data is read.
@@ -3554,6 +3556,29 @@ class Api:
 
         presser = self._deps.voice_typing_presser or voice_typing_win.press_voice_typing
         return presser()
+
+    _REPORT_DOC_URL = re.compile(r"https://docs\.google\.com/document/d/[A-Za-z0-9_-]{1,200}/edit(\?rm=minimal)?")
+
+    @guarded
+    def report_doc_show(self, url=""):
+        """REPORT-DOC-WINDOW-01: show the 출결 신고서 in its own window (one window; another 신고서 loads into it).
+        Only a Google Docs document address is opened."""
+        import webview
+
+        if not self._REPORT_DOC_URL.fullmatch(str(url or "")):
+            raise ScreenSafeError("신고서 주소를 확인하지 못했어요.")
+        return tool_windows.show_report_doc(webview, str(url))
+
+    @guarded
+    def report_doc_print(self):
+        """REPORT-DOC-WINDOW-01 [인쇄]: the 신고서 window to the front, then Ctrl+P once (Google Docs prints itself)."""
+        import webview
+        from brity_bridge import voice_typing_win
+
+        if not tool_windows.front_report_doc(webview):
+            return {"sent": False, "why": "신고서 창이 열려 있지 않아요. [문서 창 열기]를 먼저 눌러 주세요."}
+        time.sleep(0.4)
+        return voice_typing_win.press_print()
 
     @guarded
     def report_print_press(self):

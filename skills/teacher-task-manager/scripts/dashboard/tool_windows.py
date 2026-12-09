@@ -68,6 +68,7 @@ _open: dict[str, _Open] = {}
 _home = None
 _home_known = False   # main() registered Home; without it (a fake screen module) the first window is Home
 _caller = threading.local()
+_doc = None      # REPORT-DOC-WINDOW-01: the open 출결 신고서 window, at most one
 
 
 class ToolApi:
@@ -244,6 +245,8 @@ def _wire(webview, entry: _Open) -> None:
         with _lock:
             if _open.get(entry.spec.kind) is entry:
                 _open.pop(entry.spec.kind, None)
+        if entry.spec.kind == "attendance":
+            close_report_doc(webview)
         home = home_window(webview)
         if home is not None:
             _run_js(home, "window.TMHomeWindows && window.TMHomeWindows.closed(%s)" % json.dumps(entry.spec.kind))
@@ -295,4 +298,77 @@ def close_tool(webview, kind) -> bool:
 def close_all(webview) -> int:
     with _lock:
         kinds = list(_open)
+    close_report_doc(webview)   # the 신고서 window belongs to the account on screen too (C8)
     return sum(1 for kind in kinds if close_tool(webview, kind))
+
+
+
+DOC_TITLE = "출결 신고서 - Google 문서"   # never "Teacher Manager": three places find Home by that title
+_DOC_SIZE = (1100, 1000)   # wide enough for Google Docs' whole toolbar
+
+
+def show_report_doc(webview, url) -> dict:
+    """REPORT-DOC-WINDOW-01 (owner 2026-12-09 「응 그렇게 해줘」): the 출결 신고서 opens in a window of its own,
+    not in a frame of the 출결관리 page. A top-level Google page uses its own sign-in, so Google's cookie
+    question (a box WebView2 draws, which the program cannot shape) never comes up; signing in happens on
+    Google's own page in this window. One window: a second 신고서 loads into it. Only Google's page is in it (no js_api)."""
+    global _doc
+    with _lock:
+        window = _doc if _alive(webview, _doc) else None
+    if window is not None:
+        try:
+            if str(window.get_current_url() or "").split("#")[0] != url:
+                window.load_url(url)
+        except Exception:  # noqa: BLE001
+            pass
+        _front(window)
+        return {"opened": False, "focused": True}
+    width, height = _DOC_SIZE
+    place = {}
+    entry = _entry("attendance")
+    if entry is not None:
+        try:
+            height = max(640, int(entry.window.height) - 80)
+            place = {"x": int(entry.window.x) + max(0, (int(entry.window.width) - width) // 2), "y": int(entry.window.y) + 40}
+        except Exception:  # noqa: BLE001
+            place = {}
+    window = webview.create_window(DOC_TITLE, url=str(url), width=width, height=height, **place)
+    with _lock:
+        _doc = window
+
+    def closed():
+        global _doc
+        with _lock:
+            if _doc is window:
+                _doc = None
+        entry = _entry("attendance")
+        if entry is not None and _alive(webview, entry.window):
+            _run_js(entry.window, "window.TMReportDocClosed && window.TMReportDocClosed()")
+
+    try:
+        window.events.closed += closed
+    except Exception:  # noqa: BLE001
+        pass
+    return {"opened": True, "focused": False}
+
+
+def front_report_doc(webview) -> bool:
+    """[인쇄]: the 신고서 window to the front, so the program's Ctrl+P reaches Google Docs. False when it is not open."""
+    with _lock:
+        window = _doc if _alive(webview, _doc) else None
+    if window is None:
+        return False
+    _front(window)
+    return True
+
+
+def close_report_doc(webview) -> bool:
+    with _lock:
+        window = _doc if _alive(webview, _doc) else None
+    if window is None:
+        return False
+    try:
+        window.destroy()
+    except Exception:  # noqa: BLE001
+        return False
+    return True

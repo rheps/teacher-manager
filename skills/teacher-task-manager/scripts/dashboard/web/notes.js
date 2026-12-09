@@ -214,7 +214,7 @@ async function readCaptureDetailOnce(detail) {
    title line. STATUS-LINE-01 still holds: a note that is fine has no status line.
    R09: while [다시 등록하기] runs, the earlier failure box is not drawn beside the progress sentence;
    when the run ends the note is read again and shows that run's own result. */
-function captureMetaHtml(d, tab) {
+function captureMetaParts(d) {
   const r = d.reregister || {};
   const busy = r.state === "queued" || r.state === "running";
   const fine = !busy && (d.status?.tone === "g" || ["등록할 것 없음", "등록 꺼 둠", "보내지 않음", "미리보기"].includes(d.status?.label));
@@ -231,7 +231,16 @@ function captureMetaHtml(d, tab) {
     `<li><span class="no">${mergeNo(line.no)}</span><span class="tx" title="${esc(line.text || "")}">${esc(line.text || "")}</span></li>`).join("")}</ol>` : "";
   // WIN-TOOL-01 (stage 3): the note's own title is said once, at the head of the middle column; the big title above
   // is the view's name. The status line and the lines under the title stay with it.
-  return `<section class="cap-card nt-headcard"><div class="cap-card-head"><h2 class="nt-note-title">${esc(d.preview || "")}</h2></div>${origins}${noteSyncLinesHtml(d)}${status}${lead}</section>`;
+  // NOTE-TITLE-HEAD-02 (owner 2026-12-09 「첨부파일 포함 내용 요약정리라고 맨 위에 써있잖아. 그런데 그 아래 아랫줄에도 또
+  // 그게 써있어 … 삭제해」, 「이게 따로 이렇게 그리드 따로 만들어서 보여주지 말고, 아래 첨부파일 포함 내용 요약정리 위치에
+  // 떠야해」): the title is the heading of the view's first card, in place of the card name that repeated the big title,
+  // and these lines sit under it in that card. No card of its own, except where the first card cannot carry it.
+  return { h2: `<h2 class="nt-note-title">${esc(d.preview || "")}</h2>`, extras: `${origins}${noteSyncLinesHtml(d)}${status}${lead}` };
+}
+// The title as a card of its own: only for a view whose first card cannot carry it (a merged note's 원문, a 원문 not saved).
+function captureMetaHtml(d) {
+  const meta = captureMetaParts(d);
+  return `<section class="cap-card nt-headcard"><div class="cap-card-head">${meta.h2}</div>${meta.extras}</section>`;
 }
 /* REREG-01 (owner 2026-11-26): [다시 등록하기]. On its tab it is always there; it works only for a note that ended 등록 못 함
    (capture_view.reregister_view says why not). The run itself is the helper's: it rebuilds the note
@@ -435,16 +444,16 @@ function captureHeadRowsHtml(h, forPrint) {
   if (forPrint) return `<table class="facts">${rows.map(([name, value]) => `<tr><th>${name}</th><td>${value}</td></tr>`).join("")}</table>`;
   return `<div class="cap-head"><dl>${rows.map(([name, value]) => `<dt>${name}</dt><dd>${value}</dd>`).join("")}</dl></div>`;
 }
-function captureOriginalTabHtml(d) {
+function captureOriginalTabHtml(d, meta) {
   const whole = d.original || {};
   // NOTE-MERGE-01: a merged note shows ① ② … each original note as it was read, in sending order.
   if (Array.isArray(whole.merged) && whole.merged.length) {
-    return whole.merged.map((one) => (one && one.saved ? captureOriginalOneHtml(d, one, String(one.no || ""))
+    return captureMetaHtml(d) + whole.merged.map((one) => (one && one.saved ? captureOriginalOneHtml(d, one, String(one.no || ""))
       : `<section class="cap-card"><div class="cap-card-head"><h2>${mergeNo(String(one?.no || ""))} 메시지 원문</h2></div><p class="cap-say">${esc(one?.missing_text || "이 기록은 메시지 원문이 저장되지 않았어요.")}</p></section>`)).join("");
   }
-  return captureOriginalOneHtml(d, whole, "");
+  return whole.saved && whole.body ? captureOriginalOneHtml(d, whole, "", meta) : captureMetaHtml(d) + captureOriginalOneHtml(d, whole, "");
 }
-function captureOriginalOneHtml(d, o, no) {
+function captureOriginalOneHtml(d, o, no, meta) {
   if (!o.saved) return `<p class="sub fill-center">${esc(o.missing_text || "이 기록은 메시지 원문이 저장되지 않았어요.")}</p>`;
   const rich = captureRichBodyHtml(o);
   // With formatting: the lines read outside the body (title, sender, time, file rows) as text, then the body as it looked.
@@ -452,7 +461,7 @@ function captureOriginalOneHtml(d, o, no) {
     : rich && o.formatted.head ? `<p class="cap-text cap-rich-head">${captureLinkFileNamesHtml(o.formatted.head, captureFileNames(d))}</p>` : "";
   const text = rich ? `${head}<div class="cap-rich">${rich}</div>` : `${o.head ? head : ""}<p class="cap-text">${esc(o.body)}</p>`;
   const body = o.body
-    ? `<section class="cap-card"><div class="cap-card-head"><h2>${no ? `${mergeNo(no)} ` : ""}메시지 원문</h2></div>${text}</section>` : "";
+    ? `<section class="cap-card"><div class="cap-card-head">${meta ? meta.h2 : `<h2>${no ? `${mergeNo(no)} ` : ""}메시지 원문</h2>`}</div>${meta ? meta.extras : ""}${text}</section>` : "";
   // ORIG-NO-ATT-TEXT-01 (owner 2026-11-27 「메시지 원문에서 첨부파일 안의 내용을 보여주지 마. … 그냥 링크 달고 실행시켜서
   // 보게 해」): the text read out of the attachments is not drawn here. Each attachment is a link that opens the file
   // (ATT-OPEN-01). The head rows already hold those links; a record without head rows gets them as one card.
@@ -967,7 +976,7 @@ function watchOutline(detail) {
 // [다시 정리하기] / first-time [내용 정리하기] button, its state and its press handler are gone: [다시 분석] makes the
 // 요약정리 of a note with or without one, with or without attachments. Why a 요약정리 cannot be made (no AI
 // chosen, no key, no saved text, a short note) stays the card's own notice line.
-function captureOutlineCardHtml(d) {
+function captureOutlineCardHtml(d, meta) {
   const g = d.outline && typeof d.outline === "object" ? d.outline : {};
   const run = g.run && typeof g.run === "object" ? g.run : {};
   const busy = Boolean(S.capDetail?.outlineBusy) || run.state === "running";
@@ -1000,16 +1009,16 @@ function captureOutlineCardHtml(d) {
     : g.legacy === true && !busy ? `<p class="cap-outline-note">${esc(typeof g.legacy_text === "string" ? g.legacy_text : "")}</p>` : "";
   const readNote = g.layout && drawn && typeof g.read_text === "string" ? headNote(g.read_text, true) : "";
   const notes = headNote(progress, false, true) + noteFilesNoteHtml(d) + lines + readNote;
-  return `<section class="cap-card cap-outline"><div class="cap-card-head"><h2>${esc(CAP_NAMES.summaryTab)}</h2></div>
-    ${notes ? `<div class="cap-head-notes">${notes}</div>` : ""}${picture}${captureReanalyzeFootHtml(d)}</section>`;
+  return `<section class="cap-card cap-outline"><div class="cap-card-head">${meta ? meta.h2 : `<h2>${esc(CAP_NAMES.summaryTab)}</h2>`}</div>
+    ${meta ? meta.extras : ""}${notes ? `<div class="cap-head-notes">${notes}</div>` : ""}${picture}${captureReanalyzeFootHtml(d)}</section>`;
 }
-function captureSummaryTabHtml(d) {
+function captureSummaryTabHtml(d, meta) {
   // MSG-ITEMS-01 (owner 2026-11-27): this tab is the outline card (and the shortened long text). What was
   // registered is the third tab's table, where each row now carries its own text.
   const long = d.long_summary
     ? `<section class="cap-card"><div class="cap-card-head"><h2>긴 글을 줄인 내용</h2><span class="cap-card-side">글이 길어 AI가 이렇게 줄여서 분석했어요</span></div>
         <p class="cap-text">${esc(d.long_summary)}</p></section>` : "";
-  return captureOutlineCardHtml(d) + long;
+  return captureOutlineCardHtml(d, meta) + long;
 }
 // What the AI wrote for one registered item (a calendar event's description, a task's notes, a notice's
 // text), without the two parts the program adds and the table already shows: the 등록한 시각 line and
@@ -1081,7 +1090,7 @@ function closeCaptureItemView() {
   const back = document.querySelector(`.cap-block-open[data-block="${Number(view.index)}"]`);
   if (back) back.focus();
 }
-function captureRecordTabHtml(d) {
+function captureRecordTabHtml(d, meta) {
   const items = Array.isArray(d.items) ? d.items : [];
   const old = d.decision_old
     ? `<div class="banner warn cap-ask" role="status"><span>7일이 지나 자동으로 다시 보내지 않아요. 지금 보낼지 골라 주세요.</span>
@@ -1116,8 +1125,8 @@ function captureRecordTabHtml(d) {
     return `<div class="cap-block${open}"><p class="cap-block-title">${esc(block.title || "제목 없음")}</p>
       <table class="cap-table cap-items"><thead><tr><th>등록한 곳</th><th>일정</th><th class="cap-state-cell">상태</th></tr></thead><tbody>${rows}</tbody></table></div>`;
   };
-  const registered = `<section class="cap-card"><div class="cap-card-head"><h2>${esc(CAP_NAMES.itemsCard)}</h2><span class="badge n">${items.length}건</span><span class="cap-card-acts">${captureReregisterHtml(d)}</span></div>
-      ${noteRegisterNotesHtml(d, items)}${items.length
+  const registered = `<section class="cap-card"><div class="cap-card-head">${meta ? meta.h2 : `<h2>${esc(CAP_NAMES.itemsCard)}</h2>`}<span class="badge n">${items.length}건</span><span class="cap-card-acts">${captureReregisterHtml(d)}</span></div>
+      ${meta ? meta.extras + old : ""}${noteRegisterNotesHtml(d, items)}${items.length
         ? `<p class="cap-say">${esc(d.split_text || "")}</p>
           ${blocks.map(blockHtml).join("")}
           ${d.notice_text ? `<p class="cap-foot">${esc(d.notice_text)}</p>` : ""}`
@@ -1144,7 +1153,7 @@ function captureRecordTabHtml(d) {
   const history = d.attempts_card === false ? "" : `<section class="cap-card"><div class="cap-card-head"><h2>처리 기록</h2><span class="badge n">${attempts.length}건</span></div>
       <table class="cap-table"><thead><tr><th>처리한 때</th><th>결과</th></tr></thead>
         <tbody>${attempts.map((row) => `<tr><td class="cap-nowrap">${esc(row.when_text || "")}${row.source ? `<span class="cap-why">${esc(row.source)}</span>` : ""}</td><td>${esc(row.summary || "")}${row.reason ? `<span class="cap-why">${esc(row.reason)}</span>` : ""}</td></tr>`).join("")}</tbody></table></section>`;
-  return old + registered + attached + captureDriveCardHtml(d) + history;
+  return (meta ? "" : old) + registered + attached + captureDriveCardHtml(d) + history;
 }
 function captureWindowBodyHtml() {
   const detail = S.capDetail;
@@ -1153,8 +1162,8 @@ function captureWindowBodyHtml() {
   if (detail.phase !== "ready" || !detail.data) return `<p class="sub fill-center">이 메시지의 기록을 읽지 못했어요. 창을 닫고 줄을 다시 눌러 주세요.</p>`;
   const d = detail.data;
   const tab = CAP_TABS.some(([key]) => key === detail.tab) ? detail.tab : "original";
-  const body = tab === "summary" ? captureSummaryTabHtml(d) : tab === "record" ? captureRecordTabHtml(d) : captureOriginalTabHtml(d);
-  return captureMetaHtml(d, tab) + body;
+  const meta = captureMetaParts(d);
+  return tab === "summary" ? captureSummaryTabHtml(d, meta) : tab === "record" ? captureRecordTabHtml(d, meta) : captureOriginalTabHtml(d, meta);
 }
 function renderCaptureWindow() {
   // REG-DETAIL-POPUP-01: a background repaint keeps the open text window and where its text was scrolled to.
@@ -1581,7 +1590,7 @@ function listHtml() {
   // a plain grey [관련 메시지 통합] instead (owner 2026-12-09 「관련 메시지 통합으로 하자」). Off-looking under two picks; a press then says why (HINT-TOAST-01).
   const off = S.capPicks.size < 2;
   const merge = `<button type="button" class="btn-tonal nt-merge" data-action="cap-merge" aria-disabled="${off ? "true" : "false"}"${off ? ` title="${esc(MERGE_NEED)}"` : ""}>관련 메시지 통합</button>`;
-  return `<div class="nt-listhead"><span class="ds">${S.caps === null ? "" : `${Number(S.capsTotal || 0)}건`}</span>
+  return `<div class="nt-listhead"><span class="ds"><span class="nt-lt">쪽지 목록</span>${S.caps === null ? "" : ` ${Number(S.capsTotal || 0)}건`}</span>
       <span class="nt-selcnt">${S.capPicks.size ? `${S.capPicks.size}개 선택` : ""}</span>${merge}</div>${
       S.capsRestore ? `<div class="banner muted cap-restoring" role="status"><span>${esc(NOTE_TEXT.NOTES_RESTORING_LINE)}</span></div>` : ""}
     <div class="nt-rows">${rows}</div>${listPagerHtml()}`;

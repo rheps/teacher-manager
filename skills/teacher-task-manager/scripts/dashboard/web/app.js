@@ -4728,9 +4728,26 @@ async function loadDevices() {
   }
   if (version !== devicesReadVersion || context !== googleListContext()) return;
   const rows = reply?.status === 200 && Array.isArray(reply.body?.devices) ? reply.body.devices : null;
+  // DEVICE-DUP-01 (owner 2026-12-09 「같은게 두번뜨네. 컴퓨터. 이거 수정해줘」): this PC can use only the sign-in its own
+  // settings folder holds (`current`); another live sign-in with this PC's device ID (`thisPc`, not `current`) is a
+  // leftover nothing on this PC can use any more. It is ended once per sign-in (the same route as the row's
+  // [이 컴퓨터 로그아웃]) and the list is read again; a failed or unknown end is not repeated, the row then stays.
+  const stale = rows ? rows.filter(row => row.thisPc && !row.current && row.familyId && !devicesEnded.has(row.familyId)) : [];
+  if (stale.length && rows.some(row => row.current)) {
+    stale.forEach(row => devicesEnded.add(row.familyId));
+    for (const row of stale) {
+      try { await dataCall(`/v1/me/devices/${encodeURIComponent(row.familyId)}/revoke`, {}); } catch (error) {
+        if (error instanceof StaleAccountResponse) return;
+        console.error(error);
+      }
+    }
+    if (version !== devicesReadVersion || context !== googleListContext()) return;
+    return loadDevices();
+  }
   S.devices = rows ? { context, phase: "ready", rows } : { context, phase: "failed", rows: [] };
   paintDevices();
 }
+const devicesEnded = new Set();
 function paintDevices() {
   const region = inSetupWindow() && setupRowNow() === "devices" ? document.querySelector("#settings-readiness") : null;
   if (region) { region.innerHTML = settingsRegionHtml(); return; }
@@ -5841,7 +5858,7 @@ function setupFirstRow() {
 }
 async function openSetupRow(id) {
   const row = SETUP_ROWS.find(entry => entry.id === id);
-  if (!row) return;
+  if (!row || paintHeld) return;
   if (S.mode === "edit" && S.edit === row.card) {
     if (setupRowNow() === row.id) return;
     // Leaving a screen of the same card: the same checks as its own tab buttons had (LOCK, roster, attendance card).
@@ -6946,6 +6963,15 @@ function renderAbout() {
 }
 
 async function openCard(key, rowId = "") {
+  const swapping = !paintHeld && S.mode === "edit" && SETUP_CARDS.has(S.edit) && SETUP_CARDS.has(key) && S.edit !== key;
+  if (!swapping) return openCardNow(key, rowId);
+  paintHeld = true; paintSkipped = false;
+  try { return await openCardNow(key, rowId); } finally {
+    paintHeld = false;
+    if (paintSkipped) render();
+  }
+}
+async function openCardNow(key, rowId = "") {
   // 창이 떠 있는 채로 다른 카드를 여는 길(홈 점검의 "설정 열기" 등)은 지금 창을
   // 같은 닫기 흐름(저장 마무리 포함)으로 닫고 나서 연다 — 한 번에 한 창.
   if (S.mode === "edit" || S.mode === "about" || S.mode === "attendance") {
@@ -7373,7 +7399,13 @@ function mountAttendanceCard() {
     onRead: answer => { adoptClassYearAnswer(answer); loadClassChat(true).catch(reportBackgroundFailure); } });
 }
 let lastScreenKey = "";
+// SETUP-SWITCH-01 (owner 2026-12-09 「두개 번갈아가면서 누르다보면 갑자기 팝업이 사라지고 대문 대시보드가 잠깐
+// 보였다 다시 창이 떠」): going from a row of one 기본 설정 card to a row of another closes the first card and opens
+// the second (the same save and read as before). While that runs the window keeps its last picture: Home is not
+// painted in between. openCard paints once at the end, whatever the outcome.
+let paintHeld = false, paintSkipped = false;
 function render() {
+  if (paintHeld) { paintSkipped = true; return; }
   unmountAttendanceCard();
   // No window tree outlives its mode, whichever path changed the mode.
   if (S.problemIssue && problemIssueOwner !== screenKey()) clearProblemIssue();

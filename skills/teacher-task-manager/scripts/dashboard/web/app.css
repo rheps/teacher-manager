@@ -30,6 +30,15 @@
   font-weight:45 920; font-display:swap;
 }
 * { box-sizing:border-box; }
+/* SCROLLBAR-01 (owner 2026-12-09 「스크롤도 전체적으로 예쁜걸로 바꿔줘」): every scrollbar of every window is one slim
+   rounded bar: no arrows, no track, a 4px grey thumb inside a 10px lane that darkens and widens under the mouse.
+   A box that hides its bar (scrollbar-width:none) keeps hiding it. */
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-track,::-webkit-scrollbar-corner{background:transparent}
+::-webkit-scrollbar-button{display:none;width:0;height:0}
+::-webkit-scrollbar-thumb{background:var(--tm-ghost);border-radius:999px;border:3px solid transparent;background-clip:padding-box;min-height:40px}
+::-webkit-scrollbar-thumb:hover{background-color:var(--tm-faint);border-width:2px}
+::-webkit-scrollbar-thumb:active{background-color:var(--tm-sub)}
 html,body { height:100%; }
 body {
   margin:0; background:#fff; color:var(--tm-ink);
