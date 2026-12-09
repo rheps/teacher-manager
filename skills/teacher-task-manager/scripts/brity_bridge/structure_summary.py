@@ -3249,9 +3249,10 @@ NAME = "내용 요약정리"   # TAB-NAME-01 (owner 2026-11-26); the tab says �
 BUTTON = "[내용 정리하기]"
 # ONE-AGAIN-BUTTON-01 (owner 2026-12-04): the card has one button, [다시 분석] (reanalyze.py). [다시 정리하기] and
 # the first-time [내용 정리하기] are gone, so every sentence that says what to press names [다시 분석].
-AGAIN_BUTTON = "[다시 분석]"
+# NOTES-WIN-01 (stage 3): the button is an item of the 도우미 window's title-row [더보기]; sentences say the way there.
+AGAIN_BUTTON = "[더보기] → [다시 분석]"
 FAILED_HEAD = "내용 요약정리를 만들지 못했어요."
-WHERE = "[연결] → AI 연결"  # CONNECT-AI-TAB-01: every use names the AI choice or key
+WHERE = "[기본 설정 → AI 연결]"  # SETUP-WIN-01: every use names the AI choice or key
 # The card's foot note: it explains the small "AI" mark once.
 # OUTLINE-WRITE-01: an outline the AI wrote (layout v4) says so (WRITTEN_NOTE; the same sentence closes the card's
 # 확인 범위 lines). MADE_NOTE is true only of an outline made by the older rules (v3) and is used for those alone.

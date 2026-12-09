@@ -18,11 +18,13 @@
    Optional:
      pcInfo()                { hasGeminiKey: true | false | null, profile: { schoolName, grade,
                              classNumber, classLabel, teacherName } | null }
-     initialRead             a /v1/data/read answer already in hand (the home tile's read)
-     onRead(answer)          every read answer, for the home tile
+     initialRead             a /v1/data/read answer already in hand (Home's read)
+     onRead(answer)          every read answer, for Home's read
+     frame: 'window'         WIN-TOOL-01: the page is a top-level window of its own (출결관리): left menu, no tab row,
+                             no ✕ and no Esc-to-close. mount() also returns close() and jump(tab) for its shell.
 
-   window.TMAttendance.homeSummary(answer) gives the home tile its badge and detail line from the same
-   eligibility module. window.TMAttendance.forget() drops the saved place, the sentence and the locked
+   window.TMAttendance.connectWork(answer) gives the 연결 check its counts from the same eligibility module
+   (WORK-CONNECT-01). window.TMAttendance.forget() drops the saved place, the sentence and the locked
    requests; call it when the account changes.
 
    Server values are rendered only as text nodes or attributes (SHEET-DASH-04). A student's email never
@@ -35,7 +37,6 @@
     console.error('attendance window: vendor scripts missing');
     return {
       mount(container) { container.textContent = '화면을 새로 표시하지 못했어요. 프로그램을 다시 열어 주세요.'; return { canLeave() { return true; }, hasDialog() { return false; }, unmount() { container.textContent = ''; } }; },
-      homeSummary() { return { tone: 'muted', text: '확인하지 못했어요', detail: '', count: null }; },
       connectWork() { return null; },
       forget() {}
     };
@@ -66,13 +67,43 @@
   const REPORTS = '/v1/data/student-reports', LINKS = '/v1/data/student-links';
   // 2026-11-27 (owner, WIN-SPLIT-01): two windows share this module. 출결 holds the record tabs; Google Chat 보내기 holds
   // every tab that sends through Google Chat. 조치할 일 is gone: its lines are in 연결 → 출결 (WORK-CONNECT-01).
-  const TABS = [['rec', '출결기록하기'], ['rep', '학생·학부모가 직접 신고한 출결을 대시보드에 기록하기'], ['sum', '종합'],
-    ['miss', '미제출 출결서류 독려문자 발송하기'], ['lnk', '출결신고 링크 학생·학부모에게 발송하기'], ['msg', 'Brity messenger 내용 학생·학부모에게 발송하기']];
-  const WINDOWS = { att: { name: '출결', tabs: ['rec', 'rep', 'sum'] }, chat: { name: 'Google Chat 보내기', tabs: ['miss', 'msg', 'lnk'] } };
-  const winOf = opts => (opts && opts.window === 'chat' ? 'chat' : 'att');
+  const TABS = [['rec', '월별 출결 현황 기록 시트'], ['rep', '학생·학부모가 직접 신고한 출결을 대시보드에 기록하기'], ['sum', '종합'],
+    // LEFT-MENU-02 (owner 2026-12-09): two screens moved out of [더보기] into the left menu.
+    ['mkrep', '출결 신고서 만들기'], ['neis', '월별 출결 나이스 자동 입력'],
+    ['miss', '신고서·첨부서류 독려 문자 발송'], ['lnk', '학생·학부모 출결 신고 앱 링크 발송'], ['msg', '학생·학부모 알림장 발송'],
+    ['log', 'Google Chat 발송기록'],
+    // WIN-TOOL-01 (stage 3): the three views of the chosen note in the 도우미 window (notes.js draws them).
+    ['original', '메시지 원문'], ['summary', '첨부파일 포함 내용 요약정리'], ['record', '등록내역 Calendar · Tasks']];
+  // 2026-12-08 (owner, WIN-TOOL-01): 출결관리 is its own top-level window and holds every attendance screen, the two that
+  // send through Google Chat and the log of what it sent. Google Chat 보내기 keeps only the 안내 tab (Brity notices), on Home.
+  // Stage 3: the 도우미 window ("note") holds the notes (three views of the chosen note, notes.js), the 안내 screen moved
+  // from Home's Google Chat 보내기 overlay (gone) and the log of the notices it sent.
+  const WINDOWS = { att: { name: '출결관리', tabs: ['rec', 'rep', 'mkrep', 'neis', 'sum', 'miss', 'lnk', 'log'] },
+    note: { name: '경기도교육청 Brity messenger 도우미', tabs: ['original', 'summary', 'record', 'msg', 'log'] } };
+  const NOTE_VIEWS = ['original', 'summary', 'record'];
+  // MENU-LEFT-01 (owner 2026-12-08): the left menu of the 출결관리 window. [tab, short name, icon]; the screen's full name
+  // (TABS) is the big title over the content. Under NARROW_BELOW px the menu starts folded and opens over the content.
+  // LEFT-MENU-02 (owner 2026-12-09): the group names are rows of the menu's own size, bold, with the group's icon; the rows
+  // under them are indented (as 쪽지 목록 in the 도우미 window). [tab, short name, icon, kind, ai] — ai: the screen is an AI
+  // feature, marked 「AI」 right of its name and its title.
+  const MENU = [['출결 기록', [['grp-rec', '출결 기록', 'calendar', 'group'], ['rec', '월별 출결 현황 기록 시트', 'table', 'sub', 1], ['rep', '스마트폰 앱으로 출결 신고', 'phone', 'sub', 1],
+      ['mkrep', '출결 신고서 만들기', 'file', 'sub'], ['neis', '월별 출결 나이스 자동 입력', 'grid', 'sub'], ['sum', '종합', 'chart', 'sub']]],
+    ['Google Chat 보내기', [['grp-chat', 'Google Chat 보내기', 'chat', 'group'], ['miss', '신고서·첨부서류 독려 문자 발송', 'bell', 'sub'], ['lnk', '학생·학부모 출결 신고 앱 링크 발송', 'send', 'sub'], ['log', 'Google Chat 발송기록', 'history', 'sub']]]];
+  // The 도우미 window's menu (owner 2026-12-08): 「쪽지 목록」 is a parent row, not a screen (a press shows 메시지 원문); its three
+  // indented rows are the views of the chosen note. [tab, short name, icon, 'parent' | 'sub']
+  const NOTE_MENU = [['', [['notes', '쪽지 목록', 'list', 'parent'], ['original', '메시지 원문', 'file', 'sub'], ['summary', '첨부파일 포함 내용 요약정리', 'summary', 'sub', 1],
+    ['record', '등록내역 Calendar · Tasks', 'calplus', 'sub', 1],
+    // LEFT-MENU-02 (owner 2026-12-09): the notice screen and the log sit under 「Google Chat 보내기」 as in 출결관리.
+    ['grp-chat', 'Google Chat 보내기', 'chat', 'group'], ['msg', '학생·학부모 알림장 발송', 'users', 'sub', 1], ['log', 'Google Chat 발송기록', 'history', 'sub']]]];
+  // The screens marked 「AI」 (their title too).
+  const AI_TABS = new Set([].concat(...MENU.concat(NOTE_MENU).map(g => g[1])).filter(r => r[4]).map(r => r[0]));
+  const AiMark = () => html`<span class="att-ai" title="AI 기능">AI</span>`;
+  const NARROW_BELOW = 1100;
+  const framed = opts => !!opts && opts.frame === 'window' && !opts.card;
+  const winOf = opts => (opts && opts.window === 'note' ? 'note' : 'att');
   const tabsOf = opts => WINDOWS[winOf(opts)].tabs.map(k => TABS.find(t => t[0] === k));
   // The window a tab lives in: a jump to a tab of the other window goes through openLinked.
-  const windowOfTab = k => (WINDOWS.chat.tabs.indexOf(k) >= 0 ? 'chat' : 'att');
+  const windowOfTab = k => (k !== 'log' && WINDOWS.note.tabs.indexOf(k) >= 0 ? 'note' : 'att');
 
   const T = {
     RO: '서버에 연결되면 쓸 수 있어요.',
@@ -190,7 +221,7 @@
         studentId: st ? st.id : '', st, label, n: st ? st.n : num ? Number(num[1]) : 9999,
         cat: String(r.category || ''), kind: String(r.kind || ''), reason: String(r.reason || ''), period: String(r.period || ''),
         g: String(r.reportStatus || ''), h: String(r.attachmentStatus || ''), reminder: r.reminder || null, remUnknown: remUnknown(r.reminder),
-        ai: !!r.aiInputId || r.source === 'ai' || r.source === 'intake', student: r.source === 'student', source: String(r.source || ''), hasReport: !!r.reportDocId,
+        ai: !!r.aiInputId || r.source === 'ai' || r.source === 'intake', student: r.source === 'student', reportId: String(r.studentReportId || ''), source: String(r.source || ''), hasReport: !!r.reportDocId, docId: String(r.reportDocId || ''),
         raw: r.raw || null, needsReview: !!r.needsReview, updatedBy: r.updatedBy || null, updatedAt: r.updatedAt || '', deletedAt: r.deletedAt || '',
         createdAt: String(r.createdAt || ''), imported: !!r.importedFrom
       };
@@ -255,7 +286,14 @@
   }
   // Rows the report becomes: one per school day, and for 결과 one per period (design §6.1).
   const reportRowCount = r => r.dates.length * (r.kind === '결과함' ? Math.max(1, r.periods.length) : 1);
-  const sourceMark = r => (!r ? null : r.student ? html`<span class="att-ai-mark" title="학생 결석 신고">학생</span>` : r.ai ? html`<span class="att-ai-mark" title="AI 출결 입력">AI</span>` : null);
+  // The 「등록」 column (owner 2026-12-08): who put the row in. AI for an AI entry; 학생 or 학부모 for a report from the
+  // phone, by the reporter the report itself records (a report no longer in the answer keeps the word 학생 of the row's
+  // source, as before); blank for a row the teacher typed.
+  const sourceMark = (r, D) => {
+    if (!r) return null;
+    if (r.student) { const rep = r.reportId && D ? D.reports.find(x => x.id === r.reportId) : null, g = !!rep && rep.reporter === 'guardian'; return html`<span class="att-ai-mark" title=${g ? '학부모 결석 신고' : '학생 결석 신고'}>${g ? '학부모' : '학생'}</span>`; }
+    return r.ai ? html`<span class="att-ai-mark" title="AI 출결 입력">AI</span>` : null;
+  };
 
   // 2026-11-13 (owner): no separate 반 이름; the class is always called by its grade and number.
   const classLabelOf = doc => doc.grade && doc.classNumber ? doc.grade + '학년 ' + doc.classNumber + '반' : String(doc.classLabel || '');
@@ -288,12 +326,13 @@
     if (live.some(E.remSendable)) return null;
     if (!live.length) return { text: '미제출 서류가 있는 줄이 없어요.', tone: 'muted' };
     if (live.some(r => r.remUnknown)) return { text: '보낸 결과를 확인하지 못한 독려가 있어요. 그 학생 칸의 [확인하기]로 먼저 확인해 주세요.' };
-    if (live.some(r => r.reminder && r.reminder.state === '실패')) return { text: '보내지 못한 독려예요. 그 학생 이름 옆 [다시 보내기]로 보내 주세요.' };
+    if (live.some(r => r.reminder && r.reminder.state === '실패')) return { text: '보내지 못한 독려예요. [더보기]의 [다시 보내기]로 보내 주세요.' };
     if (live.some(r => r.reminder && r.reminder.state === '발송중')) return { text: '독려를 보내는 중이에요.', tone: 'muted' };
     if (live.some(r => r.st && !r.st.hasEmail)) return { text: '학생·학부모 명단에 이 학생의 이메일이 없어요. 학생·학부모 명단에서 이메일을 넣어 주세요.' };
     return { text: '보낼 독려가 없어요.', tone: 'muted' };
   }
   const holidayYears = D => [D.cal.sy, D.cal.sy + 1];
+  const HOLIDAY_SHOWN_YEARS = [2026, 2027, 2028, 2029, 2030];
   const holidaysMissing = D => holidayYears(D).filter(y => !D.holidays.some(x => x.d.slice(0, 4) === String(y)));
   const holidayPreset = (D, y) => (y === D.cal.sy ? y + '-03-01' : y + '-01-01');
   function topReasons(D, limit) {
@@ -336,52 +375,23 @@
     const s7 = D.effects.filter(x=>(x.phase==='CLAIMED' && x.leaseUntil>nowMs) || (x.phase==='DISPATCHED_OR_UNKNOWN' && nowMs-Date.parse(x.admittedAt)<UNKNOWN_AFTER_MS));
     // AL9 (MAIN §7.13): student DMs the server could not turn into a row by itself.
     const s9 = (D.raw.intakeItems || []).filter(x => x.state === 'review').sort((a, b) => String(a.sentAt).localeCompare(String(b.sentAt)))
-      .map(x => ({ id: x.id, k: 'q:' + x.id, label: D.byId.get(x.studentId)?.label || spaceLabel(x.studentLabel), date: x.date, text: x.text || '', code: x.reasonCode || '', studentId: x.studentId }));
+      .map(x => ({ id: x.id, k: 'q:' + x.id, label: D.byId.get(x.studentId)?.label || spaceLabel(x.studentLabel), date: x.date, text: x.text || '', code: x.reasonCode || '', studentId: x.studentId, sentAt: String(x.sentAt || '') }));
     const catchUp = D.doc && D.doc.intakeCatchUp;
     // AL10 (2026-11-11 design §6.3): a student's submission waits for the teacher's 기록하기 (O5).
     const s10 = D.reports.filter(x => x.state === 'submitted');
-    // Each tab counts only its own lines. workCount is what 연결 → 출결 lists (WORK-CONNECT-01); chatCount is the
-    // Google Chat 보내기 tile without the notices of today, which are this PC's own records: homeSummary adds one for
-    // them (NOTICE-TAB-01). A send in progress is no task.
+    // Each tab counts only its own lines. workCount is what 연결 → 출결 lists (WORK-CONNECT-01). A send in progress
+    // is no task.
     const workCount = s1.length + s5.length;
     const repCount = s10.length + s9.length, missCount = s4.length + s3r.length;
-    const chatCount = missCount;
-    return { s1, s3r, s4, s5, s7, s9, s10, catchUp, missRows, workCount, repCount, missCount, chatCount, partial: !D.complete };
+    return { s1, s3r, s4, s5, s7, s9, s10, catchUp, missRows, workCount, repCount, missCount, partial: !D.complete };
   }
 
-  // The home tiles' badge and detail line, from the same functions as the windows (SCREENS "Home tile").
-  // One prepared copy per read answer: the tiles and the 연결 check ask for the same answer on every Home paint.
+  // One prepared copy per read answer: the 연결 check asks for the same answer on every Home paint.
   const summaryCache = new WeakMap();
   function summarized(answer) {
     let made = summaryCache.get(answer);
     if (!made) { const D = prepare(answer); made = { D, W: workItems(D) }; summaryCache.set(answer, made); }
     return made;
-  }
-  // which: 'chat' for the Google Chat 보내기 tile, anything else for the 출결 tile. notices (chat only): { out } with what
-  // the bridge's daily_notices answered for today, or nothing while it is not read. The tile counts one for "there is a
-  // notice to send today" (NOTICE-TAB-01); a tile with nothing else to show is not green before the notices were read.
-  function homeSummary(answer, which, notices) {
-    if (!answer || typeof answer !== 'object' || !answer.year) return { tone: 'muted', text: T.NOT_READ, detail: '', count: null };
-    const D = summarized(answer).D, W = summarized(answer).W;
-    if (!D.complete) return { tone: 'muted', text: T.NOT_READ, detail: '', count: null };
-    const parts = [];
-    let count = W.repCount;
-    if (which === 'chat') {
-      const daily = notices && notices.out ? ncNotes(notices.out, D) : null, open = ncOpenCount(D, daily);
-      count = W.chatCount + (open ? 1 : 0);
-      // TILE-TEXT-01 (owner 2026-12-01): each number says what it counts. W.missCount is students with a paper
-      // not handed in plus reminder sends that failed; the two are said apart.
-      // 2026-12-01 (owner): short words so two or three parts fit the tile (독려 학생 · 발송 실패 · 오늘 안내); the
-      // reminder alone keeps its full name, which fits.
-      const alone = !W.s3r.length && !open;
-      if (W.s4.length) parts.push((alone ? '미제출 출결서류 독려 학생 ' : '독려 학생 ') + W.s4.length + '명');
-      if (W.s3r.length) parts.push('발송 실패 ' + W.s3r.length + '건');
-      if (open) parts.push('오늘 안내 ' + open + '건');
-      if (!count && (!daily || daily.failed)) return { tone: 'muted', text: daily ? '확인하지 못했어요' : '확인 중…', detail: '', count: null };
-    } else if (W.repCount) parts.push('학생·학부모가 직접 신고한 출결 ' + W.repCount + '건');
-    return count
-      ? { tone: 'warn', text: '할 일 ' + count + '개', detail: parts.join(' · '), count }
-      : { tone: 'ok', text: '할 일 없음', detail: '', count: 0 };
   }
   // WORK-CONNECT-01: the counts behind the 연결 tile's check row. null while the year is not read whole (C6·C8).
   function connectWork(answer) {
@@ -545,6 +555,41 @@
       onClick=${ev => { if (why) { ev.preventDefault(); p.ctx.explain(why); return; } if (p.onClick) p.onClick(ev); }}>${p.children}</button>`;
   }
   const FixBtn = p => (p.fix ? html`<button type="button" class="att-btn-quiet att-btn-sm" onClick=${p.fix.run}>${p.fix.label}</button>` : null);
+  /* MORE-MENU-01 (owner 2026-12-08): every button of 출결관리 that does not send sits in one [더보기] menu at the right
+     end of its row or card head. items: { label, run, why, danger, line }. An item that cannot be used now stays in the
+     menu, grey, and says why on hover and on press (ctx.explain: a hint is the toast, HINT-TOAST-01); nothing disappears.
+     `line` draws a divider above the item (삭제). Any press outside, any item press and Esc close the menu. */
+  const MORE_DOTS = html`<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>`;
+  function MoreMenu(p) {
+    const ctx = p.ctx, [open, setOpen] = useState(false), box = useRef(null);
+    useEffect(() => {
+      if (!open) return undefined;
+      const away = ev => { if (box.current && !box.current.contains(ev.target)) setOpen(false); };
+      const key = ev => { if (ev.key !== 'Escape') return; ev.stopPropagation(); ev.preventDefault(); setOpen(false); const b = box.current && box.current.querySelector('.att-more'); if (b) b.focus(); };
+      document.addEventListener('mousedown', away, true);
+      document.addEventListener('keydown', key, true);
+      return () => { document.removeEventListener('mousedown', away, true); document.removeEventListener('keydown', key, true); };
+    }, [open]);
+    const items = (p.items || []).filter(Boolean);
+    return html`<span class="att-mwrap" ref=${box}><button type="button" class="att-more" aria-haspopup="menu" aria-expanded=${open ? 'true' : 'false'}
+        aria-label=${p.label || '더보기'} title="더보기" onClick=${() => setOpen(!open)}>${MORE_DOTS}</button>
+      ${open ? html`<span class="att-mmenu" role="menu">${items.map((it, i) => html`${it.line ? html`<span class="att-msep" role="separator" key=${'s' + i}></span>` : null}
+        <button type="button" key=${i} role="menuitem" class=${'att-mi' + (it.danger ? ' att-mi-danger' : '')} aria-disabled=${it.why ? 'true' : null} title=${it.why ? it.why.text : null}
+          onClick=${() => { setOpen(false); if (it.why) ctx.explain(it.why); else it.run(); }}>${it.label}</button>`)}</span>` : null}</span>`;
+  }
+  /* LIST-PAGE-01 (owner 2026-12-08): a list longer than ten rows is paged. Number buttons; 「이전」·「다음」 at the ends
+     are plain words, not buttons with a box. `page` is 0-based. Nothing is drawn for a single page. */
+  const PAGE_ROWS = 10;
+  function Pager(p) {
+    const pages = p.pages, page = p.page;
+    if (pages <= 1) return null;
+    const from = Math.max(0, Math.min(page - 3, pages - 7)), nums = [];
+    for (let i = from; i < Math.min(pages, from + 7); i++) nums.push(i);
+    const word = (label, to) => html`<button type="button" class="att-pgt" aria-disabled=${to < 0 || to >= pages ? 'true' : null} onClick=${() => { if (to >= 0 && to < pages) p.set(to); }}>${label}</button>`;
+    return html`<nav class="cap-pages att-pages" aria-label=${p.label}>${word('이전', page - 1)}
+      ${nums.map(i => html`<button type="button" key=${i} class=${'att-pgn' + (i === page ? ' current' : '')} aria-current=${i === page ? 'page' : null} aria-label=${(i + 1) + '쪽'} onClick=${() => p.set(i)}>${i + 1}</button>`)}
+      ${word('다음', page + 1)}</nav>`;
+  }
   // The notice slot. Sticky, because a press in a scrolled table must still show its reason (C11). It keeps
   // its place in the flow; the table bar and header sit under it through --noteh.
   function NoticeSlot(p) {
@@ -652,7 +697,9 @@
       s4all: false, s4rows: {}, miAll: false, short: false,
       setEdit: null, setBusy: false, holiday: { year: '', kind: '', q: '' },
       aiText: memo.aiText, aiNoKey: false,
-      aiq: memo.aiq, reportDup: memo.reportDup
+      aiq: memo.aiq, reportDup: memo.reportDup,
+      // REPORT-LIST-01: the ticked reports, the one open at the right and the corrections not yet put in (this mount only).
+      rep: { picked: new Set(), focus: '', forms: {}, running: false }
     };
   }
 
@@ -702,6 +749,10 @@
     reason: String(x.reason || ''), period: String(x.period || ''), g: String(x.reportStatus || ''), h: String(x.attachmentStatus || '') });
 
   /* ---------- actions: created once per mount, they read the latest state through ref ---------- */
+  // HINT-TOAST-01 (owner 2026-12-08): a press that only lacks its first step (nothing picked, nothing typed) answers
+  // with the toast, not a bar in the window body. A failure, an unknown result or a state is never a hint.
+  const hint = text => ({ text, tone: 'muted', hint: true });
+
   function createActions(opts, setS, ref, alive, bodyRef, sheetRef) {
     const st = () => ref.current.S;
     const data = () => ref.current.D;
@@ -742,6 +793,8 @@
     }
     function explain(why) {
       if (!why) return;
+      // HINT-TOAST-01: a hint is the toast. Inside a dialog it stays the dialog's line, and it never replaces a live undo.
+      if (why.hint && !st().dialog && !(st().toast && st().toast.act)) { toast(why.text); return; }
       if (st().dialog) set({ dlgNotice: why }); else set({ notice: why });
       announce(why.text);
     }
@@ -752,7 +805,8 @@
     const queueActive = () => memo.aiq.some(e => e.state === 'waiting' || e.state === 'running');
     // A link closes this window and opens the target; the next mount returns to this tab, scroll and filters, without the selection (Q27 default).
     async function link(target, confirmed) {
-      if (target.kind !== 'external') {
+      // WIN-TOOL-01: the 출결관리 window stays open behind the card a link opens on Home, so nothing is left here.
+      if (target.kind !== 'external' && !framed(opts)) {
         if (confirmed !== true && queueActive()) { openDialog({ kind: 'closeq', then: () => link(target, true) }); return; }
         if (activeKey) { const k = activeKey; activeKey = null; leaveRow(k); }
         if (saves.size) {
@@ -1098,7 +1152,7 @@
     function setTab(k) {
       const S = st();
       // A tab of the other window: that window opens on it (WIN-SPLIT-01).
-      if (WINDOWS[winOf(opts)].tabs.indexOf(k) < 0) { link({ kind: windowOfTab(k) === 'chat' ? 'chat-window' : 'attendance-window', tab: k }); return; }
+      if (WINDOWS[winOf(opts)].tabs.indexOf(k) < 0) { link({ kind: windowOfTab(k) === 'note' ? 'note-window' : 'attendance-window', tab: k }); return; }
       if (S.tab !== k) {
         s4.list = null;
         set({ tab: k, sel: new Set(), anchor: null, notice: null, setEdit: null, s4all: false, s4rows: {}, miAll: false, lb: null, pop: null });
@@ -1552,7 +1606,7 @@
     function patchQ(id, patch) { updateQ(list => list.map(e => (e.id === id ? Object.assign({}, e, patch) : e))); }
     function setAiText(text) { memo.aiText = text; set({ aiText: text }); }
     function aiFix(kind, year) {
-      if (kind === 'gemini-key') return { label: '연결 → AI 연결 열기', run: () => link({ kind: 'brity' }) };
+      if (kind === 'gemini-key') return { label: '기본 설정 → AI 연결 열기', run: () => link({ kind: 'brity' }) };
       if (kind === 'roster') return { label: '학생·학부모 명단 고치기', run: () => link({ kind: 'roster' }) };
       if (kind === 'holidays') return { label: '휴일·학사일정 열기', run: () => link({ kind: 'holidays' }) };
       if (kind === 'sign-in') return { label: '다시 로그인', run: relogin };
@@ -1576,10 +1630,21 @@
       if (ro) return ro;
       const c = aiCause();
       if (c && !c.soft) return c;
-      const text = String(memo.aiText || '').trim();
-      if (!text) return { text: '문장을 먼저 적어 주세요.', tone: 'muted' };
+      return aiTextBlock(memo.aiText);
+    }
+    function aiTextBlock(value) {
+      const text = String(value || '').trim();
+      if (!text) return hint('문장을 먼저 적어 주세요.');
       if (memo.aiq.some(e => e.state === 'uncertain' && e.text === text)) return { text: T.AI_LOCKED };
       return null;
+    }
+    // REPORT-CARD-01: the same checks for the sentence of a student note row (its own box, not the entry bar's).
+    function aiNoteBlock(value) {
+      const ro = roWhy();
+      if (ro) return ro;
+      const c = aiCause();
+      if (c && !c.soft) return c;
+      return aiTextBlock(value);
     }
     // One line per corrected row, naming the changed fields. A replayed answer has no changes (attendance_ai.py).
     function aiChangeLine(x, was) {
@@ -1601,6 +1666,13 @@
         const ids = out.rows.map(x => x.recordId).filter(Boolean);
         const lines = out.updated ? out.rows.map(x => aiChangeLine(x, before.get(x.recordId))) : out.rows.map(aiRowDisplay).map(recLine);
         result({ state: 'applied', head: out.message, lines });
+        // REPORT-CARD-01 (owner 2026-12-08): the sentence came from a student note row and the AI input wrote its row(s),
+        // so the note is closed the way a typed row closes it (afterCreate): resolve `entered`, asked once. An answer
+        // other than 200 leaves the note in the list; nothing is asked again by itself (C7).
+        if (entry.intakeItemId) call('/v1/data/intake/resolve', { itemId: entry.intakeItemId, action: 'entered' }).then(r => {
+          if (!alive.current) return;
+          if (r.status === 200) readSoon(); else toast('출결 기록에는 입력했어요. 이 쪽지는 목록에 남아 있어요. ✕를 눌러 빼 주세요.');
+        });
         // 입력함 shows for a few seconds and clears; nothing about it is kept.
         setTimeout(() => dismissAi(entry.id), Math.max(0, (entry.doneAt || Date.now()) + AI_DONE_MS - Date.now()));
         read().then(() => { if (alive.current) flash(ids); });
@@ -1676,7 +1748,24 @@
       uiEvent(opts, 'submit', { queueId: entry.id, stage: 'submit' });
       set({ aiText: '', notice: null, aiNoKey: false });
       // 확인 필요 lines stay until the next sentence goes in; a sentence still open (대기, 처리 중, 결과 확인 못 함) never leaves, and 입력함 leaves by its own timer.
-      updateQ(list => list.filter(e => ['blocked', 'check', 'not-entered', 'unavailable'].indexOf(e.state) < 0).concat(entry));
+      updateQ(list => list.filter(e => e.intakeItemId || ['blocked', 'check', 'not-entered', 'unavailable'].indexOf(e.state) < 0).concat(entry));
+      uiEvent(opts, 'queued', { queueId: entry.id, stage: 'queued', state: 'queued' });
+      pumpAcceptedAi();
+      return true;
+    }
+    // REPORT-CARD-01: [AI로 입력] of a student note row. The same queue, worker and answer handling as the entry bar; the
+    // entry carries the note's id so that an applied answer closes the note. An earlier 확인 필요 line of this note leaves.
+    function queueAiNote(value, it) {
+      const text = String(value || '').trim();
+      if (!data() || !text || !it || !it.id) return false;
+      if (memo.aiq.some(e => e.intakeItemId === it.id && ['waiting', 'running', 'completed', 'settling', 'uncertain'].indexOf(e.state) >= 0)) return false;
+      dropUndo();
+      memo.seq += 1;
+      const month = (it.date && it.date.slice(0, 7)) || (st().rec && st().rec.ym) || (data().cal && data().cal.thisYm) || kst(new Date().toISOString()).slice(0, 7);
+      const entry = { id: memo.seq, text, year: data().year, month, run: opts.aiInput, owner: opts, intakeItemId: it.id, state: 'waiting', msg: '', fix: null, head: '', lines: [], retry: false, replay: null };
+      uiEvent(opts, 'submit', { queueId: entry.id, stage: 'submit' });
+      set({ notice: null, aiNoKey: false });
+      updateQ(list => list.filter(e => !(e.intakeItemId === it.id && ['blocked', 'check', 'not-entered', 'unavailable', 'applied'].indexOf(e.state) >= 0)).concat(entry));
       uiEvent(opts, 'queued', { queueId: entry.id, stage: 'queued', state: 'queued' });
       pumpAcceptedAi();
       return true;
@@ -1857,7 +1946,7 @@
       runWrite, whyOf, patchSnap, patchRows, moveRows, manualRefresh, closeWindow, openDialog, closeDialog, closeDialogNow, setTab, setView, setPeriod,
       toggleRow, selectRange, clearSel, chooseMonth, setRecSort, markDirty, openLB, openCellList, closeLB, pickLB,
       editCell, commitDate, commitStudent, moveCell, escapeCell, revertRow, enterRow, rowFocus, openStudentPop, openReasonPop, closePop, movePop, pickPop, followPop,
-      setAiText, aiCause, aiBlock, queueAi, putBackAi, dismissAi, focusCell,
+      setAiText, aiCause, aiBlock, aiNoteBlock, queueAi, queueAiNote, putBackAi, dismissAi, focusCell,
       openHolidayAdd, saveSetting, bindLive, primaryFromKeyboard, escapeInDialog, s4Groups, isBusy, adoptInitial,
       attachQueue, detachQueue, calendarStart, calendarEnd, calendarRelease, calendarBlur
     };
@@ -1880,6 +1969,11 @@
     const ctx = Object.assign({ S, D, W, opts, dialogBox, sheetRef }, A.current);
     if (opts.controller) opts.controller.current = {
       read: () => A.current.manualRefresh(),
+      // WIN-TOOL-01: the window's own close button goes through the same door as ✕; a jump names a screen of this window.
+      close: () => A.current.closeWindow(true),
+      jump: tab => { if (WINDOWS[winOf(opts)].tabs.indexOf(tab) >= 0) A.current.setTab(tab); },
+      // Home's 「환영 인사 보내면서 …」 opens 출결관리 on the welcome dialog when the window is already open.
+      welcome: () => { if (ref.current.D && !ref.current.S.dialog) A.current.openDialog({ kind: 'welcome' }); },
       hasDialog: () => !!ref.current.S.dialog,
       canLeave: () => {
         const current = ref.current.S;
@@ -1902,7 +1996,7 @@
       window.addEventListener('blur', onBlur);
       window.addEventListener('focus', onFocus);
       const every = setInterval(() => A.current.check(), CHECK_EVERY_MS);
-      const onKey = ev => { if (opts.card && !ref.current.S.dialog && !ev.target.closest?.('.att-card-embed')) return; onDocumentKey(ev, ref, A.current, dialogBox); };
+      const onKey = ev => { if (opts.card && !ref.current.S.dialog && !ev.target.closest?.('.att-card-embed')) return; onDocumentKey(ev, ref, A.current, dialogBox, framed(opts)); };
       document.addEventListener('keydown', onKey);
       // Which row of the sheet the teacher is in. Leaving it saves it, whether by focus or by a press on anything that takes no focus. Switching to another program leaves nothing.
       const keyOfTarget = t => {
@@ -1967,6 +2061,18 @@
       return () => window.removeEventListener('resize', measure);
     }, []);
 
+    // MENU-LEFT-01: wide, the menu is open and pushes the content; under NARROW_BELOW it starts folded (a 56px rail)
+    // and opens over the content. Crossing the width puts the menu back to that width's start.
+    const [menu, setMenu] = useState(() => { const narrow = window.innerWidth < NARROW_BELOW; return { narrow, open: !narrow }; });
+    useEffect(() => {
+      if (!framed(opts)) return undefined;
+      const measure = () => { const narrow = window.innerWidth < NARROW_BELOW; setMenu(m => (m.narrow === narrow ? m : { narrow, open: !narrow })); };
+      const onEsc = ev => { if (ev.key === 'Escape' && !ref.current.S.dialog) setMenu(m => (m.narrow && m.open ? Object.assign({}, m, { open: false }) : m)); };
+      window.addEventListener('resize', measure);
+      document.addEventListener('keydown', onEsc);
+      return () => { window.removeEventListener('resize', measure); document.removeEventListener('keydown', onEsc); };
+    }, []);
+
     // The window's place, restored after a linked window closes.
     const restored = useRef(false);
     useLayoutEffect(() => {
@@ -2000,6 +2106,30 @@
     </div>`;
     const onBackdrop = ev => { if (ev.target === ev.currentTarget && !S.dialog) A.current.closeWindow(); };
     const sheetMode = S.tab === 'rec' && !S.stateNote && !(S.readError && !D);
+    const noteView = NOTE_VIEWS.indexOf(S.tab) >= 0;
+    // WIN-TOOL-01 · MENU-LEFT-01: the same screens in a top-level window. The menu is at the left, the screen's full name
+    // is the title, and there is no tab row, no class line and no ✕ (the window has its own close button).
+    if (framed(opts)) return html`
+      <div class=${'att att-overlay att-win' + (S.short ? ' att-short' : '')}>
+        <div class=${'att-modal att-win-shell' + (menu.narrow ? ' att-win-narrow' : '')} inert=${S.dialog ? true : null}>
+          <${LeftMenu} ctx=${ctx} menu=${menu} setMenu=${setMenu} />
+          ${menu.narrow && menu.open ? html`<div class="att-win-scrim" onClick=${() => setMenu(m => Object.assign({}, m, { open: false }))}></div>` : null}
+          <div class="att-win-main">
+            ${noteView ? null : html`<${Head} ctx=${ctx} />
+            <${Bands} ctx=${ctx} />
+            <div class=${'att-body' + (sheetMode ? ' att-body-rec' : '')} ref=${bodyRef} onScroll=${S.lb ? () => A.current.closeLB() : null}>
+              ${D ? html`<${DraftRecovery} ctx=${ctx} />` : null}
+              <${Boundary} opts=${opts}><${Body} ctx=${ctx} /></${Boundary}>
+            </div>`}
+            ${winOf(opts) === 'note' ? html`<${NotesPane} on=${noteView} tab=${S.tab} opts=${opts} />` : null}
+          </div>
+        </div>
+        ${S.dialog ? html`<${DialogHost} ctx=${ctx} />` : null}
+        ${S.lb ? html`<${ValueList} ctx=${ctx} />` : null}
+        ${S.pop ? html`<${CellPop} ctx=${ctx} />` : null}
+        ${S.toast ? html`<div key=${S.toast.id} class=${'att-toast' + (S.toast.fade ? ' att-toast-fade' : '')} role="status"><span>${S.toast.text}</span>${S.toast.act ? html`<button type="button" onClick=${S.toast.act.run}>${S.toast.act.label}</button>` : null}</div>` : null}
+        <div class="att-sr" aria-live="polite" ref=${el => A.current.bindLive(el)}></div>
+      </div>`;
     return html`
       <div class=${'att att-overlay' + (S.short ? ' att-short' : '')} onClick=${onBackdrop}>
         <div class="att-modal" role="dialog" aria-labelledby="att-title" inert=${S.dialog ? true : null}>
@@ -2019,6 +2149,15 @@
       </div>`;
   }
 
+  // WIN-TOOL-01 (stage 3): the chosen note and the list of the 도우미 window. notes.js (opts.notes) draws into this box;
+  // the box stays while another screen is shown, so the list's page, the ticks and the chosen note are kept.
+  function NotesPane(p) {
+    const box = useRef(null), notes = p.opts.notes;
+    useLayoutEffect(() => { if (notes) notes.attach(box.current); }, []);
+    useEffect(() => { if (p.on && notes) notes.view(p.tab); }, [p.on, p.tab]);
+    return html`<div class="nt-host" ref=${box} hidden=${p.on ? null : true}></div>`;
+  }
+
   // A paint failure must not leave a blank window or hide itself (OBS-09).
   function Boundary(p) {
     const pair = useErrorBoundary(err => { console.error(err); uiEvent(p.opts, 'page_exception', { errorType: err && err.name || 'Unknown', script: 'attendance.js' }); });
@@ -2035,7 +2174,7 @@
       <div class="att-body"><div class="att-notice att-warn">${T.PAINT_FAILED}</div></div></div></div>`;
   }
 
-  function onDocumentKey(ev, ref, A, dialogBox) {
+  function onDocumentKey(ev, ref, A, dialogBox, inFrame) {
     if (ev.isComposing || ev.keyCode === 229) return;
     const S = ref.current.S;
     if (ev.key === 'Escape') {
@@ -2045,7 +2184,8 @@
       const t = ev.target;
       if (t && t.closest && t.closest('input,select,textarea')) return;
       if (S.sel.size) { A.clearSel(); return; }
-      A.closeWindow();
+      // WIN-TOOL-01: a top-level window is closed with its own close button, not with Esc.
+      if (!inFrame) A.closeWindow();
       return;
     }
     if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
@@ -2057,18 +2197,68 @@
     const ctx = p.ctx, S = ctx.S, D = ctx.D;
     const spin = S.reading || (!D && !S.readError && !S.stateNote && S.net !== 'session');
     const read = S.readError ? '' : !D && spin ? '읽는 중…' : S.readAt ? readStamp(S.readAt) + '에 읽음' : '';
+    const inFrame = framed(ctx.opts);
     return html`<div class="att-head">
-      <h2 class="att-title" id="att-title">${D ? titleOf(D, ctx.opts) : WINDOWS[winOf(ctx.opts)].name}</h2>
+      <h2 class="att-title" id="att-title">${inFrame ? (TABS.find(t => t[0] === S.tab) || TABS[0])[1] : D ? titleOf(D, ctx.opts) : WINDOWS[winOf(ctx.opts)].name}${inFrame && AI_TABS.has(S.tab) ? html` <${AiMark} />` : null}</h2>
       <span class="att-save">${read}</span>
       <${Btn} ctx=${ctx} cls=${'att-refresh' + (spin ? ' att-checking' : '')} title="새로 읽기" label="새로 읽기" why=${spin ? { text: T.REFRESHING, tone: 'muted' } : null} onClick=${ctx.manualRefresh}><${RefreshIcon} /></${Btn}>
-      <button type="button" class="att-x" aria-label="닫기" onClick=${() => ctx.closeWindow(true)}>✕</button>
+      ${S.tab === 'rep' && D && ctx.W && !S.stateNote ? html`<${RepActions} ctx=${ctx} />` : null}
+      ${inFrame ? null : html`<button type="button" class="att-x" aria-label="닫기" onClick=${() => ctx.closeWindow(true)}>✕</button>`}
     </div>`;
+  }
+
+  // MENU-LEFT-01: the icons of the left menu (24 grid, drawn as lines like the app's other icons).
+  const MENU_ICONS = {
+    menu: html`<line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/>`,
+    table: html`<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/>`,
+    phone: html`<rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="10.5" y1="18" x2="13.5" y2="18"/>`,
+    chart: html`<line x1="4" y1="20" x2="20" y2="20"/><line x1="7" y1="16" x2="7" y2="11"/><line x1="12" y1="16" x2="12" y2="5"/><line x1="17" y1="16" x2="17" y2="8"/>`,
+    bell: html`<path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9"/><path d="M10 20a2 2 0 0 0 4 0"/>`,
+    send: html`<path d="M21 3 10 14"/><path d="M21 3 14 21l-4-7-7-4Z"/>`,
+    history: html`<path d="M3 12a9 9 0 1 0 2.64-6.36L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>`,
+    list: html`<line x1="9" y1="6" x2="20" y2="6"/><line x1="9" y1="12" x2="20" y2="12"/><line x1="9" y1="18" x2="20" y2="18"/><line x1="4.5" y1="6" x2="4.51" y2="6"/><line x1="4.5" y1="12" x2="4.51" y2="12"/><line x1="4.5" y1="18" x2="4.51" y2="18"/>`,
+    file: html`<path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7Z"/><path d="M14 2v5h5"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/>`,
+    summary: html`<rect x="4" y="3" width="16" height="18" rx="2"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="8" y1="16" x2="12" y2="16"/>`,
+    calplus: html`<rect x="3" y="4" width="18" height="17" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="12" y1="13" x2="12" y2="18"/><line x1="9.5" y1="15.5" x2="14.5" y2="15.5"/>`,
+    users: html`<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>`,
+    calendar: html`<rect x="3" y="4" width="18" height="17" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="16" y1="2" x2="16" y2="6"/>`,
+    chat: html`<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>`,
+    grid: html`<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="9" x2="9" y2="21"/><line x1="15" y1="9" x2="15" y2="21"/>`
+  };
+  const MenuIcon = p => html`<svg class="att-menu-ic" viewBox="0 0 24 24" aria-hidden="true">${MENU_ICONS[p.name]}</svg>`;
+  // What a row's count counts, for its tooltip. The counts are the product's own (workItems); none while the year is not read whole.
+  function menuCount(W, tab, D, daily) {
+    if (!W || W.partial) return null;
+    // The 안내 row counts today's notices that can be sent now, as the 안내 screen counts them (NOTICE-TAB-01).
+    if (tab === 'msg') { const n = ncOpenCount(D, daily); return n ? { n, tip: '오늘 보낼 수 있는 안내 ' + n + '건' } : null; }
+    if (tab === 'rep' && W.repCount) return { n: W.repCount, tip: [W.s10.length ? '기록할 신고 ' + W.s10.length + '건' : '', W.s9.length ? '확인이 필요한 학생 쪽지 ' + W.s9.length + '건' : ''].filter(Boolean).join(' · ') };
+    if (tab === 'miss' && W.missCount) return { n: W.missCount, tip: [W.s4.length ? '서류를 안 낸 학생 ' + W.s4.length + '명' : '', W.s3r.length ? '보내지 못한 독려 ' + W.s3r.length + '건' : ''].filter(Boolean).join(' · ') };
+    return null;
+  }
+  function LeftMenu(p) {
+    const ctx = p.ctx, S = ctx.S, W = ctx.W, menu = p.menu, rail = !menu.open, note = winOf(ctx.opts) === 'note';
+    const daily = useDaily(ctx, note);
+    const toggle = () => p.setMenu(m => Object.assign({}, m, { open: !m.open }));
+    // 「쪽지 목록」 (parent) shows 메시지 원문.
+    const pick = tab => { ctx.setTab(tab === 'notes' ? 'original' : tab); if (menu.narrow) p.setMenu(m => Object.assign({}, m, { open: false })); };
+    return html`<nav class=${'att-menu' + (note ? ' att-menu-note' : '') + (rail ? ' att-menu-rail' : '') + (menu.narrow && menu.open ? ' att-menu-drawer' : '')} aria-label=${WINDOWS[winOf(ctx.opts)].name + ' 화면'}>
+      <button type="button" class="att-menu-ham" aria-label=${menu.open ? '메뉴 접기' : '메뉴 펼치기'} title=${menu.open ? '메뉴 접기' : '메뉴 펼치기'} aria-expanded=${menu.open ? 'true' : 'false'} onClick=${toggle}><${MenuIcon} name="menu" /></button>
+      ${(note ? NOTE_MENU : MENU).map(group => html`${group[1].map(row => {
+          // LEFT-MENU-02: a group name is a label, not a button.
+          if (row[3] === 'group') return html`<div key=${row[0]} class="att-menu-row att-menu-grp" aria-hidden=${rail ? 'true' : null}><${MenuIcon} name=${row[2]} /><span class="att-menu-nm"><span class="att-menu-t">${row[1]}</span></span></div>`;
+          const on = S.tab === row[0], count = menuCount(W, row[0], ctx.D, daily), parent = row[3] === 'parent' && NOTE_VIEWS.indexOf(S.tab) >= 0;
+          return html`<button type="button" key=${row[0]} data-tab=${row[0]} class=${'att-menu-row' + (row[3] === 'sub' ? ' att-menu-sub' : '') + (row[3] === 'parent' ? ' att-menu-parent' : '') + (parent ? ' att-menu-par' : '') + (on ? ' att-on' : '')} aria-current=${on ? 'page' : null}
+            title=${count ? row[1] + ' · ' + count.tip : rail ? row[1] : null} onClick=${() => pick(row[0])}>
+            <${MenuIcon} name=${row[2]} /><span class="att-menu-nm"><span class="att-menu-t">${row[1]}</span><span class="att-menu-b" aria-hidden="true">${row[1]}</span></span>
+            ${row[4] ? html`<${AiMark} />` : null}${count ? html`<span class="att-cnt" aria-label=${count.tip}>${count.n}</span>` : null}</button>`;
+        })}`)}
+    </nav>`;
   }
 
   function Tabs(p) {
     const ctx = p.ctx, S = ctx.S, W = ctx.W, tabs = tabsOf(ctx.opts);
     // The 안내 tab counts the notices of today that can be sent now (this PC's records, NOTICE-TAB-01).
-    const daily = useDaily(ctx, winOf(ctx.opts) === 'chat');
+    const daily = useDaily(ctx, winOf(ctx.opts) === 'note');
     const keyNav = ev => {
       if (ev.key !== 'ArrowRight' && ev.key !== 'ArrowLeft') return;
       ev.preventDefault();
@@ -2108,7 +2298,7 @@
     if (ctx.card === 'holidays') return html`<${HolidaysTab} ctx=${ctx} />`;
     // 2026-11-17 (owner): 학생 결석 신고 링크 lives only in its attendance-window tab, not in 연결 → 출결 or the wizard.
     if (ctx.card === 'connect') return D ? html`<${NoticeSlot} ctx=${ctx} /><${ClassChatRow} ctx=${ctx} /><${ConnectWork} ctx=${ctx} />` : chatRows(CHAT_ROWS_READING);
-    const View = { rep: ReportsTab, miss: MissingTab, lnk: LinksTab, rec: RecordsTab, msg: MessagesTab, sum: SummaryTab }[S.tab] || RecordsTab;
+    const View = { rep: ReportsTab, miss: MissingTab, lnk: LinksTab, rec: RecordsTab, msg: MessagesTab, sum: SummaryTab, log: SendLogTab, neis: NeisTab, mkrep: MakeReportTab }[S.tab] || RecordsTab;
     return html`<${View} ctx=${ctx} />`;
   }
 
@@ -2170,7 +2360,7 @@
   // A space of two lines that is always there, so nothing below it moves: 처리 중… and the count waiting, 입력함 for a few seconds, then empty.
   // Amber lines (확인 필요, 결과 확인 못 함) stay until the next sentence or ↻ and may make the space taller.
   function AiQueue(p) {
-    const ctx = p.ctx, q = ctx.S.aiq.filter(e => !e.hidden);
+    const ctx = p.ctx, q = ctx.S.aiq.filter(e => !e.hidden && !e.intakeItemId);
     const boxRef = useRef(null);
     useLayoutEffect(() => { if (boxRef.current) boxRef.current.scrollTop = boxRef.current.scrollHeight; }, [q.length]);
     const waiting = q.filter(e => e.state === 'waiting');
@@ -2183,7 +2373,8 @@
   function AiLine(p) {
     const ctx = p.ctx, e = p.e;
     const said = html`<span class="att-q-said" title=${e.text}>${'“' + e.text + '”'}</span>`;
-    const again = e.retry ? html`<button type="button" class="att-btn-quiet att-btn-sm" onClick=${() => ctx.putBackAi(e)}>다시 입력</button>` : null;
+    // A line of a student note row has no 다시 입력: the sentence is still in that row's box.
+    const again = e.retry && !e.intakeItemId ? html`<button type="button" class="att-btn-quiet att-btn-sm" onClick=${() => ctx.putBackAi(e)}>다시 입력</button>` : null;
     const dismiss = html`<button type="button" class="att-ic-btn" aria-label="안내 닫기" onClick=${() => ctx.dismissAi(e.id)}>✕</button>`;
     if (e.state === 'running' || e.state === 'completed' || e.state === 'settling') return html`<div class="att-resl"><${Chip} tone="muted">처리 중…</${Chip}><span class="att-resl-tx">${e.ai ? html`<span class="att-q-ai">${e.ai}</span>` : null}${said}</span></div>`;
     if (e.state === 'uncertain') return html`<div class="att-resl"><${Chip} tone="warn">결과 확인 못 함</${Chip}><span class="att-resl-tx">${e.msg} ${said}</span>${dismiss}</div>`;
@@ -2225,7 +2416,7 @@
   // Column widths. No stacking at any width: below the sum the table scrolls sideways with the first three columns pinned.
   // 2026-11-27 (owner, WIN-SPLIT-01): no Google Chat column and no reminder button here; reminders are sent and
   // followed in the Google Chat 보내기 window. The row-action column keeps its fixed width (저장 중…, 취소).
-  const sheetCols = () => [28, 100, 88, 78, 62, null, 58, 80, 80, 28, 84];
+  const sheetCols = () => [28, 100, 88, 78, 62, null, 58, 80, 80, 48, 64];
   const REASON_MIN = 90;
   const SHEET_ROW_H = 34;
   const SHORT_HEIGHT = 480;
@@ -2249,13 +2440,13 @@
   function barCheck(ctx, k, rows, pick) {
     const ro = ctx.roWhy();
     if (ro) return ro;
-    if (!rows.length) return { text: pick || T.PICK, tone: 'muted' };
+    if (!rows.length) return hint(pick || T.PICK);
     if (rows.length > LIMIT_TICKED) return { text: '한 번에 ' + LIMIT_TICKED + '줄까지 할 수 있어요. 줄을 줄여 다시 골라 주세요.', tone: 'muted' };
     if (rows.some(r => ctx.lockedRow(r.id))) return { text: T.LOST_WRITE };
     if (k === 'docs') return rows.some(r => !r.deletedAt) ? null : { text: '선택한 줄에는 서류 상태를 바꿀 줄이 없어요.', tone: 'muted' };
     if (k === 'reports') return rows.some(r => !r.deletedAt && r.date && /결석|지각|조퇴|결과/.test(r.kind || '')) ? null : { text: '선택한 줄에는 신고서를 만들 줄이 없어요.', tone: 'muted' };
     if (k === 'tasks') {
-      if (!ctx.D.doc.taskListId) return { text: 'Tasks 목록을 아직 고르지 않았어요. 연결 → 출결의 Tasks에서 골라 주세요.' };
+      if (!ctx.D.doc.taskListId) return { text: 'Tasks 목록을 아직 고르지 않았어요. 기본 설정 → Calendar · Tasks에서 조종례 전달 Tasks 목록을 골라 주세요.' };
       return rows.some(r => !r.deletedAt && (r.g === '미제출' || r.h === '미제출')) ? null : { text: '선택한 줄에는 미제출 서류가 없어요.', tone: 'muted' };
     }
     if (k === 'del') {
@@ -2393,38 +2584,122 @@
         <span class="att-neis-l">종류</span>${cells(NEIS_KINDS, x.kind)}
         <span class="att-neis-l">구분</span>${cells(NEIS_CATS, x.r.cat)}
         <span class="att-neis-l">사유</span><span class="att-neis-r">${neisReason(x)}</span></div>`)}</section>`);
+    const body = html`<div class="att-neis-body">${!m.rows.length ? html`<p class="att-muted">이 달에는 출결 기록이 없어요.</p>` : mode === 'day' ? days : boxes}</div>
+      ${ask ? html`<${NeisSaveAsk} ask=${ask} run=${run} close=${() => setAsk(null)} openFolder=${openFolder} />` : null}`;
+    // LEFT-MENU-02 (owner 2026-12-09): the same view as the 월별 출결 나이스 자동 입력 screen. The month is the sheet's month
+    // (its strip at the top); [저장]·[인쇄] sit on the bar; the 「곧 서비스」 notice stands above it, no button.
+    if (p.screen) return html`<div class="att-neis-soon" role="note"><b>나이스 자동 입력은 곧 서비스됩니다.</b><span>지금은 나이스 모양으로 보고, 저장하고, 인쇄할 수 있어요.</span></div>
+      <div class="att-card att-neis-screen"><div class="att-recbar"><${MonthStrip} ctx=${ctx} /></div>
+      <div class="att-neis-bar"><span class="att-seg" role="group" aria-label="보기">${seg('day', '표')}${seg('box', '입력 상자')}</span><span class="att-faint">${m.rows.length + '건'}</span>
+        <span class="att-neis-acts"><button type="button" class="att-btn-quiet" disabled=${!m.rows.length || !save} onClick=${() => setAsk('choose')}>저장</button><button type="button" class="att-btn" disabled=${!m.rows.length} onClick=${() => printNeis(m, mode)}>인쇄</button></span></div>
+      ${body}</div>`;
     return html`<h4 id="att-dlg-title">${m.title}</h4>
       <div class="att-neis-bar"><span class="att-seg" role="group" aria-label="보기">${seg('day', '표')}${seg('box', '입력 상자')}</span><span class="att-faint">${m.rows.length + '건'}</span></div>
       <div class="att-neis-body">${!m.rows.length ? html`<p class="att-muted">이 달에는 출결 기록이 없어요.</p>` : mode === 'day' ? days : boxes}</div>
       <${Foot}><${CancelBtn} ctx=${ctx} label="닫기" /><button type="button" class="att-btn-quiet" disabled=${!m.rows.length || !save} onClick=${() => setAsk('choose')}>저장</button><button type="button" class="att-btn" disabled=${!m.rows.length} onClick=${() => printNeis(m, mode)}>인쇄</button></${Foot}>
       ${ask ? html`<${NeisSaveAsk} ask=${ask} run=${run} close=${() => setAsk(null)} openFolder=${openFolder} />` : null}`;
   }
-  function SheetBar(p) {
-    const ctx = p.ctx, S = ctx.S, D = ctx.D, rec = S.rec;
+  // The month strip of the sheet (3월 … 2월). The NEIS screen uses the same strip and so the same month.
+  function MonthStrip(p) {
+    const ctx = p.ctx, D = ctx.D, rec = ctx.S.rec;
     const months = MONTHS.map(m => {
       const ym = D ? monthYm(D.cal, m) : '', on = !!D && rec.ym === ym;
       return html`<button type="button" key=${m} class=${on ? 'att-on' : ''} aria-pressed=${on ? 'true' : 'false'} onClick=${() => { if (D) ctx.chooseMonth(ym); }}>${m + '월'}</button>`;
     });
-    const strip = html`<span class="att-seg att-months" role="group" aria-label="달">${months}</span>`;
+    return html`<span class="att-seg att-months" role="group" aria-label="달">${months}</span>`;
+  }
+  /* LEFT-MENU-02 (owner 2026-12-09): 출결 신고서 만들기. Right: the month's rows a report is made from (결석·지각·조퇴·결과),
+     grouped as the server groups them (one 결석 report per student and reason in the month; a row that has a report is
+     grouped with the rows of the same document). Middle: before a report exists, what goes into it (미리보기, not the
+     school form itself); once it exists, the Google Docs editor of that document, whole (the owner's 「구글 독스 화면 자체를
+     그냥 가운데로」, measured 2026-12-09: the frame opens after one Google sign-in inside the window). [신고서 만들기] is
+     the existing confirm dialog (ReportsDialog: same route, same C7 guards); [인쇄] puts the focus in the frame and the
+     program sends Ctrl+P, so Google Docs prints itself. */
+  const REPORT_KIND = /결석|지각|조퇴|결과/;
+  function reportGroups(D, ym) {
+    const rows = D.rows.filter(r => !r.deletedAt && r.date && r.date.slice(0, 7) === ym && REPORT_KIND.test(r.kind || ''))
+      .sort((a, b) => a.date.localeCompare(b.date) || a.n - b.n);
+    const groups = [], byKey = new Map();
+    for (const r of rows) {
+      const key = r.docId ? 'doc:' + r.docId : /결석/.test(r.kind) ? 'abs:' + (r.studentId || r.label) + '|' + r.reason.trim() : 'row:' + r.id;
+      let g = byKey.get(key);
+      if (!g) { g = { key, rows: [] }; byKey.set(key, g); groups.push(g); }
+      g.rows.push(r);
+    }
+    return groups.map(g => {
+      const first = g.rows[0], last = g.rows[g.rows.length - 1], abs = /결석/.test(first.kind);
+      return Object.assign(g, { first, docId: (g.rows.find(r => r.docId) || {}).docId || '',
+        when: first.date === last.date ? md(first.date) : md(first.date) + '~' + md(last.date),
+        what: first.cat + first.kind.replace(/^(질병|미인정|기타|인정)/, '') + ' · ' + (abs ? g.rows.length + '일' : (first.period || '')) });
+    });
+  }
+  function MakeReportTab(p) {
+    const ctx = p.ctx, S = ctx.S, D = ctx.D, frame = useRef(null);
+    const [pick, setPick] = useState('');
+    if (!D) return null;
+    const ym = S.rec.ym, groups = reportGroups(D, ym);
+    const g = groups.find(x => x.key === pick) || groups[0] || null;
+    const docUrl = g && g.docId ? 'https://docs.google.com/document/d/' + encodeURIComponent(g.docId) + '/edit' : '';
+    const print = async () => {
+      const el = frame.current;
+      if (el) el.focus();
+      let out = null;
+      try { out = await ctx.opts.reportPrint(); } catch (e) { out = { sent: false, why: (e && e.message) || '인쇄를 시작하지 못했어요.' }; }
+      if (!out || !out.sent) ctx.toast((out && out.why) || '인쇄를 시작하지 못했어요. 문서를 누른 뒤 키보드에서 Ctrl과 P를 함께 눌러 주세요.');
+    };
+    const items = [
+      { label: 'Google 문서로 열기', why: docUrl ? null : { text: '아직 만든 신고서가 없어요.', tone: 'muted' }, run: () => ctx.link({ kind: 'external', url: docUrl }) },
+      { label: '출결 증빙 폴더 열기', why: D.doc.reportFolderId ? null : { text: '아직 ‘출결 증빙’ 폴더가 없어요. 신고서를 처음 만들 때 만들어져요.', tone: 'muted' },
+        run: () => ctx.link({ kind: 'external', url: 'https://drive.google.com/drive/folders/' + encodeURIComponent(D.doc.reportFolderId) }) }];
+    const f = g && g.first, st = f && f.st;
+    const preview = g ? html`<div class="att-mk-paper"><div class="att-mk-a4"><h3>출결 신고서</h3>
+        <table><tr><th>학년 반</th><td>${[D.doc.grade ? D.doc.grade + '학년' : '', D.doc.classNumber ? D.doc.classNumber + '반' : '', st ? st.n + '번' : ''].filter(Boolean).join(' ')}</td><th>성명</th><td>${st ? st.name : f.label}</td></tr></table>
+        <table><tr><th>구분</th><td>${f.cat || '—'}</td></tr>
+          <tr><th>${f.kind.replace(/^(질병|미인정|기타|인정)/, '') || f.kind}</th><td>${g.when}${/결석/.test(f.kind) ? ' (' + g.rows.length + '일간)' : f.period ? ' · ' + f.period : ''}</td></tr>
+          <tr><th>사유</th><td class="att-mk-reason">${f.reason || '—'}</td></tr></table>
+        <p class="att-mk-note">학교의 출결 신고서 양식에 이 내용이 들어가요. 만든 뒤에는 이 자리에서 Google 문서로 바로 고칠 수 있어요.</p></div></div>` : null;
+    const list = html`<div class="att-card att-mk-list"><div class="att-mk-lhead"><b>${monOf(ym + '-01') + '월'}</b><span class="att-faint">${'신고서 ' + groups.length + '건'}</span></div>
+      <div class="att-mk-rows">${groups.length ? groups.map(x => html`<button type="button" key=${x.key} class=${'att-mk-row' + (g && x.key === g.key ? ' att-on' : '')} aria-current=${g && x.key === g.key ? 'true' : null} onClick=${() => setPick(x.key)}>
+          <span class="att-mk-d">${x.when}</span><span class="att-mk-nm"><b>${x.first.label}</b><small>${x.what}</small></span>
+          <${Chip} tone=${x.docId ? 'ok' : 'muted'}>${x.docId ? '만듦' : '아직 없음'}</${Chip}></button>`)
+        : html`<p class="att-muted att-mk-empty">이 달에는 신고서를 만들 결석·지각·조퇴·결과 기록이 없어요.</p>`}</div>
+      <p class="att-faint att-mk-foot">월별 출결 현황 기록 시트의 결석·지각·조퇴·결과 줄이에요. 같은 학생·같은 사유의 결석은 신고서 하나로 묶여요.</p></div>`;
+    return html`<div class="att-recbar att-mk-months"><${MonthStrip} ctx=${ctx} /></div>
+      <div class="att-mk">
+        <div class="att-card att-mk-main">
+          <div class="att-mk-bar">${g ? html`<${Chip} tone=${g.docId ? 'blue' : 'muted'}>${g.docId ? '만듦' : '미리보기'}</${Chip}>
+            <span class="att-mk-what">${g.first.label + ' · ' + g.when + ' ' + g.what}</span>` : html`<span class="att-mk-what"></span>`}
+            <span class="att-mk-acts">${g && !g.docId ? html`<${Btn} ctx=${ctx} cls="att-btn" why=${ctx.roWhy()} onClick=${() => ctx.openDialog({ kind: 'reports', ids: g.rows.map(r => r.id) })}>신고서 만들기</${Btn}>`
+              : html`<${Btn} ctx=${ctx} cls="att-btn" why=${docUrl ? null : { text: '먼저 신고서를 만들어 주세요.', tone: 'muted' }} onClick=${print}>인쇄</${Btn}>`}<${MoreMenu} ctx=${ctx} label="신고서 더보기" items=${items} /></span></div>
+          ${docUrl ? html`<iframe key=${docUrl} ref=${frame} class="att-mk-doc" src=${docUrl} title=${g.first.label + ' 출결 신고서'}></iframe>` : preview || html`<div class="fill-center"><p class="att-muted">왼쪽 달을 바꾸거나 기록을 먼저 넣어 주세요.</p></div>`}
+        </div>
+        ${list}
+      </div>`;
+  }
+  function NeisTab(p) {
+    const ctx = p.ctx;
+    if (!ctx.D) return null;
+    return html`<${NeisDialog} ctx=${ctx} d=${{ ym: ctx.S.rec.ym }} screen=${true} />`;
+  }
+  function SheetBar(p) {
+    const ctx = p.ctx, S = ctx.S, D = ctx.D, rec = S.rec;
+    const strip = html`<${MonthStrip} ctx=${ctx} />`;
     if (!D) return html`<div class="att-sheetbar att-recbar"><div class="att-recrow">${strip}</div></div>`;
     const rows = Array.from(S.sel).map(id => D.rowById.get(id)).filter(Boolean), n = S.sel.size;
     const count = sheetRows(D, rec).length + sheetUndated(D).length;
     // 2026-11-16 (owner): the NEIS button stays while rows are selected.
     // NEIS-SAVE-01 (owner 2026-12-01): 보기·저장·인쇄, on the action row left of the bulk-status button; the width of
     // its longest month (12월) is kept so nothing on the row moves when the month changes.
-    const neis = html`<button type="button" class="att-btn-quiet att-btn-sm att-wide-label" onClick=${() => ctx.openDialog({ kind: 'neis', ym: rec.ym })}><span>${monOf(rec.ym + '-01') + '월 나이스 모양으로 보기·저장·인쇄'}</span><span class="att-wide-ghost" aria-hidden="true">12월 나이스 모양으로 보기·저장·인쇄</span></button>`;
-    // 2026-11-16 (owner): the selection (or the count) sits on the action row. 2026-12-01 (owner): the months fill the
-    // first row from edge to edge; the NEIS button moved down to the action row.
-    // 2026-11-17 (owner): no 선택 해제 button; the header checkbox (모두 선택) clears the selection.
-    const left = html`<span class="att-tl">${n ? html`<b>${n + '줄 선택'}</b>` : html`<span class="att-tbar-cnt">${count + '건'}</span>`}</span>`;
-    const lab = (base, cnt, unit) => (n && cnt ? base + ' ' + cnt + unit : base);
-    const acts = html`${neis}<${Btn} ctx=${ctx} cls="att-btn-quiet att-btn-sm" why=${barCheck(ctx, 'docs', rows)} onClick=${() => ctx.openDialog({ kind: 'docs', ids: rows.map(r => r.id) })}>${lab('신고서 및 첨부서류 제출상태 한 번에 변경', rows.length, '줄')}</${Btn}>
-        <${Btn} ctx=${ctx} cls="att-btn-quiet att-btn-sm" why=${barCheck(ctx, 'reports', rows)} onClick=${() => ctx.openDialog({ kind: 'reports', ids: rows.map(r => r.id) })}>신고서 만들기</${Btn}>
-        <${Btn} ctx=${ctx} cls="att-btn-quiet att-btn-sm" why=${barCheck(ctx, 'tasks', rows)} onClick=${() => ctx.openDialog({ kind: 'tasks', ids: rows.map(r => r.id) })}>Tasks에 추가</${Btn}>
-        <span class="att-vsep" aria-hidden="true"></span>
-        <${Btn} ctx=${ctx} cls="att-btn-quiet att-btn-sm att-btn-danger" why=${barCheck(ctx, 'del', rows)} onClick=${() => ctx.openDialog({ kind: 'del', ids: rows.map(r => r.id) })}>${lab('삭제', rows.filter(E.canDelete).length, '줄')}</${Btn}>`;
+    // MORE-MENU-01 (owner 2026-12-08): the action row has no buttons. The count and the selection are at the left and
+    // one [더보기] at the right holds every action, each calling the handler its button called; 삭제 is under a line.
+    const left = html`<span class="att-tl"><span class="att-tbar-cnt">${count + '건'}</span>${n ? html`<b class="att-selcnt">${n + '줄 선택'}</b>` : null}</span>`;
+    const ids = () => rows.map(r => r.id);
+    const items = [
+      { label: '신고서 및 첨부서류 제출상태 한 번에 변경', why: barCheck(ctx, 'docs', rows), run: () => ctx.openDialog({ kind: 'docs', ids: ids() }) },
+      { label: 'Tasks에 추가', why: barCheck(ctx, 'tasks', rows), run: () => ctx.openDialog({ kind: 'tasks', ids: ids() }) },
+      { label: '삭제', danger: true, line: true, why: barCheck(ctx, 'del', rows), run: () => ctx.openDialog({ kind: 'del', ids: ids() }) }];
     return html`<div class="att-sheetbar att-recbar"><div class="att-recrow">${strip}</div>
-      <div class="att-recrow">${left}<span class="att-ta">${acts}</span></div></div>`;
+      <div class="att-recrow">${left}<span class="att-ta"><${MoreMenu} ctx=${ctx} items=${items} /></span></div></div>`;
   }
 
   function SortHead(p) {
@@ -2491,7 +2766,7 @@
           <th aria-sort=${aria('name')}><${SortHead} ctx=${ctx} k="name" label="번호+이름" /></th>
           <th aria-sort=${aria('cat')}><${SortHead} ctx=${ctx} k="cat" label="구분" /></th>
           <th aria-sort=${aria('kind')}><${SortHead} ctx=${ctx} k="kind" label="종류" /></th>
-          <th>사유</th><th>교시</th><th>신고서</th><th>첨부</th><th>AI</th><th><span class="att-sr">작업</span></th>
+          <th>사유</th><th>교시</th><th>신고서</th><th>첨부</th><th>등록</th><th><span class="att-sr">작업</span></th>
         </tr></thead>
         <tbody>
           ${undated.length ? html`<tr class="att-pinh" key="pin"><td colspan=${cols.length}><span class="att-pin-tx">${'날짜 확인 필요 ' + undated.length + '줄'}</span></td></tr>` : null}
@@ -2695,7 +2970,7 @@
         <td class="att-ck">${r.date ? html`<label class="att-ckl"><input type="checkbox" data-cell="ck" checked=${sel} tabindex="-1" aria-label=${r.label + ' ' + mdw(r.date) + ' 선택'} onClick=${ev => ctx.toggleRow(r.id, ev.target.checked, ev.shiftKey)} onKeyDown=${ev => cellKeys(ev, ctx, k, 'ck')} /></label>` : null}</td>
         <td><span class="att-plain att-dt">${r.date ? mdw(r.date) : r.dateRaw}</span></td><td><span class="att-plain att-nm" title=${r.label}>${r.label}</span></td>
         <td><span class="att-plain">${r.cat}</span></td><td><span class="att-plain">${r.kind}</span></td><td class="att-whyc"><span class="att-plain att-why" title=${r.reason}>${r.reason || '—'}</span></td><td><span class="att-plain">${r.period || '—'}</span></td>
-        <td><span class="att-plain">${plainDoc(r.g)}</span></td><td><span class="att-plain">${plainDoc(r.h)}</span></td><td>${sourceMark(r)}</td>
+        <td><span class="att-plain">${plainDoc(r.g)}</span></td><td><span class="att-plain">${plainDoc(r.h)}</span></td><td>${sourceMark(r, D)}</td>
         <td class="att-acts"></td></tr>${noteRow}`;
     }
     const name = isNew ? (o.input ? '입력할 줄' : '저장 전 줄') : r.label + ' ' + (r.date ? md(r.date) : r.dateRaw);
@@ -2712,7 +2987,7 @@
       <td>${list('period', '교시', !!r && !touched('period') && E.periodBad(r), r ? rawOf(r, 'period') || r.period : '')}</td>
       <td>${list('g', '신고서', !!r && !touched('g') && E.docBad(r, 'g'), r ? rawOf(r, 'reportStatus') || r.g : '')}</td>
       <td>${list('h', '첨부', !!r && !touched('h') && E.docBad(r, 'h'), r ? rawOf(r, 'attachmentStatus') || r.h : '')}</td>
-      <td>${sourceMark(r)}</td>
+      <td>${sourceMark(r, D)}</td>
       <td class="att-acts">${saving ? html`<span class="att-faint att-small">저장 중…</span>`
         : entry && entry.state === 'failed' ? html`<button type="button" class="att-link" tabindex="-1" onClick=${() => ctx.revertRow(k)}>취소</button>` : null}</td></tr>${noteRow}`;
   }
@@ -2843,25 +3118,33 @@
   }
 
   // 학생 출결신고 (2026-11-12): what students sent through their links, recorded here only.
+  /* REPORT-LIST-01 (owner 2026-12-08, design C 「목록과 자세히」): 「목록도 한꺼번에 보이고 … 하나하나 클릭해서 내용을 바로바로
+     수정할 수도 있고 … 한꺼번에 선택해서 한 번에 그냥 수정 없이 출결 입력할 수도」. The new reports are a list at the left
+     (a check box each, one at the head); the pressed report is open at the right: what was sent, its fields to correct
+     before it goes in, and the rows it will make. The blue 「월별 출결현황에 입력하기」 of the title row (RepActions) puts in
+     the ticked reports, each with its own corrections. The student notes and the reports of the last two weeks are below. */
   function ReportsTab(p) {
     const ctx = p.ctx, D = ctx.D, W = ctx.W;
     if (!D || !W) return html`<div class="att-wgrid">${[65, 50].map(w => html`<div class="att-card"><span class="att-phb" style=${'width:' + w + '%'}></span></div>`)}</div>`;
-    const quiet = (label, run) => html`<button type="button" class="att-btn-quiet att-btn-sm" onClick=${run}>${label}</button>`;
     const since = addDays(D.today, -14);
     const when = x => x.decidedAt || x.at;
     const done = D.reports.filter(x => x.state !== 'submitted' && when(x).slice(0, 10) >= since)
       .sort((a, b) => when(b).localeCompare(when(a))).slice(0, 20);
     const doneLabel = st => st === 'recorded' ? '기록함' : st === 'withdrawn' ? '취소됨' : st === 'not-recorded' ? '기록 안 함' : '처리함';
+    const M = repModel(ctx);
     return html`
       <${NoticeSlot} ctx=${ctx} />
-      <div class="att-wgrid">
-        ${W.s10.length ? html`<${ReportCard} ctx=${ctx} items=${W.s10} />`
-          : html`<section class="att-card att-wcard att-wfull"><div class="att-card-h att-wcard-h"><h3>기록할 학생 출결신고</h3></div>
-              <p class="att-empty-msg">대시보드에 기록할 학생·학부모 직접 신고 출결 내역이 없어요.</p></section>`}
-        ${W.s9.length ? html`<${WorkCard} title="확인이 필요한 학생 쪽지" n=${W.s9.length} wide=${true}>${W.s9.map(it => html`<${Line} key=${it.k} btns=${html`${quiet('출결 직접 입력', () => intakeEnter(ctx, it))}${quiet('처리하기', () => intakeResolve(ctx, it))}`}><span>${it.label + ' · ' + (it.date ? md(it.date) : '') + ' · “' + it.text + '”'}</span>${INTAKE_WHY[it.code] ? html`<span class="att-why-note">${INTAKE_WHY[it.code]}</span>` : null}</${Line}>`)}</${WorkCard}>` : null}
+      ${M.items.length ? html`<div class="att-rl">
+        <${ReportList} ctx=${ctx} M=${M} />
+        <${ReportDetail} ctx=${ctx} M=${M} key=${M.focus.id} />
+      </div>` : html`<section class="att-card att-rl-empty"><span class="att-rl-emic"><${MenuIcon} name="phone" /></span><h3>새 신고가 없어요</h3>
+        <p>학생·학부모가 휴대폰 앱으로 신고하면 여기에 나타나요.</p>
+        <p>앱이 없는 학생은 <button type="button" class="att-link" onClick=${() => ctx.setTab('lnk')}>학생·학부모 출결 신고 앱 링크 발송</button>에서 링크를 보내 주세요.</p></section>`}
+      ${W.s9.length || done.length ? html`<div class="att-wgrid att-rl-below">
+        ${W.s9.length ? html`<${WorkCard} title="확인이 필요한 학생 쪽지" n=${W.s9.length} wide=${true}>${W.s9.map(it => html`<${NoteRow} key=${it.k} ctx=${ctx} it=${it} />`)}</${WorkCard}>` : null}
         ${done.length ? html`<${WorkCard} title="최근 2주 처리한 신고" n=${done.length} tone="muted" wide=${true}>
           ${done.map(rep => html`<${Line} key=${rep.id}><span>${reportLine(rep, D.today)}</span><span class="att-chips"><${Chip} tone=${rep.state === 'recorded' ? 'ok' : 'muted'}>${doneLabel(rep.state)}</${Chip}></span></${Line}>`)}</${WorkCard}>` : null}
-      </div>`;
+      </div>` : null}`;
   }
 
   // 결석 신고 링크 (owner 2026-11-27, WIN-SPLIT-01): the link card is a tab of the Google Chat 보내기 window; its sends,
@@ -2897,36 +3180,234 @@
   }
 
   // AL10 학생 결석 신고 (2026-11-11 design §6.3, §13.1): amber, it needs the teacher. No 반려 (Q-L8).
-  function ReportCard(p) {
-    const ctx = p.ctx, D = ctx.D, S = ctx.S, items = p.items;
-    const quiet = (label, run, why) => html`<${Btn} ctx=${ctx} cls="att-btn-quiet att-btn-sm" why=${why || ctx.roWhy()} onClick=${run}>${label}</${Btn}>`;
-    return html`<${WorkCard} title="기록할 학생 출결신고" n=${items.length} wide=${true}>
-      ${pairRivals(items, D).map(rep => {
-        const key = 'report:' + rep.id, held = !!S.locks[key], busy = !!S.busy[key], dup = S.reportDup && S.reportDup[rep.id];
-        const link = (rep.reporter === 'guardian' ? D.glinks : D.links).get(rep.studentId), old = rep.olderLink || (!!link && Number(link.generation) > rep.generation && rep.generation > 0);
-        const rivals = reportRivals(rep, D);
-        // 이전 주소로 보냄 is a fact about this report; a new link is made and sent in the Google Chat 보내기 window.
-        const chips = [html`<${Chip} tone="muted">${rep.reporter === 'guardian' ? '학부모 등록' : '학생 등록'}</${Chip}>`];
-        if (rivals.length) chips.push(html`<${Chip} tone="warn">학생·학부모가 같은 날짜를 신고함 · 하나를 골라 기록</${Chip}>`);
-        if (!rep.cat) chips.push(html`<${Chip} tone="warn">구분 선택 필요</${Chip}>`);
-        if (dup) chips.push(html`<${Chip} tone="warn">${'같은 줄이 이미 있어요' + (dup.date ? ' · ' + md(dup.date) : '')}</${Chip}>`);
-        if (held) chips.push(html`<${Chip} tone="muted">기록 결과 확인 중</${Chip}>`);
-        if (old) chips.push(html`<${Chip} tone="muted">이전 주소로 보냄</${Chip}>`);
-        const wait = held ? { text: T.LOST_WRITE } : busy ? { text: '기록하는 중이에요.', tone: 'muted' } : null;
-        const btns = html`<${Btn} ctx=${ctx} cls="att-btn-tonal att-btn-sm" why=${wait || ctx.roWhy()} onClick=${() => ctx.recordReport(rep)}>${busy ? '기록하는 중…' : rivals.length ? '이 신고로 기록' : '기록하기'}</${Btn}>
-          ${quiet('수정해서 기록', () => ctx.openDialog({ kind: 'report-edit', rep }), wait)}`;
-        return html`<${Line} key=${rep.id} btns=${btns}><span>${reportLine(rep, D.today)}</span>${chips.length ? html`<span class="att-chips">${chips}</span>` : null}</${Line}>`;
-      })}</${WorkCard}>`;
+  /* REPORT-CARD-01 · REPORT-LIST-01 (owner 2026-12-08): the reports wait in the list of this screen. 「월별 출결현황에
+     입력하기」 (the title row's blue button) calls ctx.recordReport once per ticked report, as the card's [더보기] did; the
+     fields at the right are the report-edit dialog's fields (수정해서 월별 출결현황에 입력), kept per report until it goes in,
+     and go as that report's `edits` of the same record route. A report that came without a category waits for the amber
+     「질병·미인정 등 고르기」; the choice goes as the `category` edit. The word 「구분」 is not used on this screen. */
+  const REP_CAT = '질병·미인정 등';
+  // The fields of a report as the teacher may correct them before it goes in.
+  const repForm = rep => ({ start: rep.start, end: rep.end || rep.start, kind: KINDS.indexOf(rep.kind) >= 0 ? rep.kind : '결석함',
+    periods: rep.periods.slice(), cat: rep.cat, reason: rep.note });
+  // What a report becomes with these fields: its school days, category, periods and rows, and why it cannot go in so.
+  // keep: the dates were not touched, so they stay the report's own dates (the server's list) and are not checked again.
+  function reportPlan(rep, f, D, keep) {
+    const dates = [];
+    if (keep) rep.dates.forEach(d => dates.push(d));
+    else if (isDateKey(f.start) && isDateKey(f.end) && f.start <= f.end && span(f.start, f.end) <= 60) {
+      const off = new Set(D.holidays.map(x => x.d));
+      for (let d = f.start; d <= f.end; d = addDays(d, 1)) if (dow(d) !== 0 && dow(d) !== 6 && !off.has(d)) dates.push(d);
+    }
+    const menses = isMenses(f.reason), cat = menses ? '출석인정' : f.cat;
+    const one = f.kind === '지각함' || f.kind === '조퇴함', many = f.kind === '결과함';
+    const periods = f.kind === '결석함' ? [] : one ? f.periods.slice(0, 1) : f.periods;
+    const why = keep ? '' : !dates.length ? '학교 가는 날이 없어요. 날짜를 다시 골라 주세요.' : dates.length > 10 ? '한 번에 10일까지 기록할 수 있어요.'
+      : dates.some(d => !dateInYear(d, D)) ? '날짜는 이번 학년도 안에서 골라 주세요.' : '';
+    const rest = why || (!cat ? REP_CAT + '을 골라 주세요.' : one && periods.length !== 1 ? '교시를 하나 골라 주세요.' : many && !periods.length ? '빠진 교시를 골라 주세요.'
+      : !String(f.reason).trim() ? '사유를 입력해 주세요.' : '');
+    return { dates, menses, cat, one, many, periods, why: rest, rows: dates.length * (many ? Math.max(1, periods.length) : 1) };
+  }
+  // One report as it would go in now: its fields, plan and the edits that differ from what was sent (only the fields the
+  // teacher changed, so a report left alone goes in exactly as before, with no edits).
+  function repDraft(rep, form, D) {
+    const base = repForm(rep), f = form || base;
+    const moved = f.start !== base.start || f.end !== base.end;
+    const plan = reportPlan(rep, f, D, !moved), edits = {};
+    if (moved && plan.dates.join() !== rep.dates.join()) edits.dates = plan.dates;
+    if (f.kind !== base.kind) edits.kind = f.kind;
+    if (f.kind !== base.kind || f.periods.join() !== base.periods.join()) edits.periods = plan.periods;
+    if (plan.cat !== base.cat) edits.category = plan.cat;
+    if (f.reason !== base.reason) edits.reason = String(f.reason).trim();
+    // Choosing the missing category is not a correction; anything else is (「고침」).
+    const changed = Object.keys(edits).some(k => k !== 'category' || !!rep.cat);
+    return { f, plan, edits, changed, cat: plan.cat, why: changed ? plan.why : '', rows: plan.rows };
+  }
+  const repOld = (rep, D) => { const link = (rep.reporter === 'guardian' ? D.glinks : D.links).get(rep.studentId); return rep.olderLink || (!!link && Number(link.generation) > rep.generation && rep.generation > 0); };
+  const repWho = rep => (rep.reporter === 'guardian' ? '학부모' : '학생');
+  const repAt = (rep, today) => { const k = kst(rep.at); return !k ? '' : k.slice(0, 10) === today ? k.slice(11) : md(k.slice(0, 10)) + ' ' + k.slice(11); };
+  const repRange = dates => (dates.length > 1 ? mdw(dates[0]) + '~' + mdw(dates[dates.length - 1]) + ' ' + dates.length + '일' : dates.length ? mdw(dates[0]) : '날짜 없음');
+  const repSummary = (rep, dr) => (dr.changed ? [kindWord(dr.f.kind), repRange(dr.plan.dates), dr.plan.periods.join('·')] : [kindWord(rep.kind) || '—', reportRange(rep), rep.periods.join('·')]).filter(Boolean).join(' · ');
+  const repSet = (ctx, fn) => ctx.set(prev => ({ rep: Object.assign({}, prev.rep, fn(prev.rep)) }));
+  const repTick = (ctx, ids, on) => repSet(ctx, R => { const picked = new Set(R.picked); ids.forEach(id => { if (on) picked.add(id); else picked.delete(id); }); return { picked }; });
+  const repRun = { on: false };
+  const PhoneIc = () => html`<svg class="att-rl-ic" viewBox="0 0 24 24" aria-hidden="true">${MENU_ICONS.phone}</svg>`;
+  const PenIc = () => html`<svg class="att-rl-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+  // The list, the chosen reports, their drafts and the one press, read by the list, the detail and the title row alike.
+  function repModel(ctx) {
+    const D = ctx.D, S = ctx.S, R = S.rep, items = pairRivals(ctx.W.s10, D);
+    const drafts = new Map(items.map(rep => [rep.id, repDraft(rep, R.forms[rep.id], D)]));
+    const chosen = items.filter(x => R.picked.has(x.id)), n = chosen.length;
+    const held = chosen.some(x => S.locks['report:' + x.id]), busy = R.running || chosen.some(x => S.busy['report:' + x.id]);
+    const wait = held ? { text: T.LOST_WRITE } : busy ? { text: '기록하는 중이에요.', tone: 'muted' } : null;
+    const rival = chosen.some(x => chosen.some(y => y !== x && y.studentId === x.studentId && y.dates.some(d => x.dates.indexOf(d) >= 0)));
+    const ready = chosen.filter(x => drafts.get(x.id).cat), lacking = n - ready.length;
+    const broken = ready.find(x => drafts.get(x.id).why);
+    const why = ctx.roWhy() || (!items.length ? hint('입력할 새 신고가 없어요.') : !n ? hint('먼저 목록에서 신고를 골라 주세요.') : wait
+      || (rival ? hint('같은 학생의 같은 날짜 신고는 하나만 골라 주세요.') : broken ? hint(broken.label + ' 신고: ' + drafts.get(broken.id).why)
+        : !ready.length && n === 1 ? hint('이 신고는 ' + REP_CAT + '을 먼저 골라 주세요.') : !ready.length ? hint('고른 신고는 ' + REP_CAT + '을 먼저 골라 주세요.') : null));
+    // One press puts in each chosen report that has its category, in the order shown: one record request per report
+    // with that report's own edits, each asked once with its own requestId and lock (C7). A report without a category
+    // is left and said in the toast.
+    const record = async () => {
+      if (repRun.on) return;
+      repRun.on = true;
+      repSet(ctx, () => ({ running: true }));
+      try {
+        for (const rep of ready) {
+          const dr = drafts.get(rep.id), edits = Object.keys(dr.edits).length ? dr.edits : undefined;
+          const out = await ctx.recordReport(rep, edits);
+          if (out && out.kind === 'ok') repSet(ctx, X => { const picked = new Set(X.picked), forms = Object.assign({}, X.forms); picked.delete(rep.id); delete forms[rep.id]; return { picked, forms }; });
+          // recordReport leaves a refusal of an edited record to its dialog; here there is none, so it is said.
+          else if (edits && out && out.kind === 'refused' && ['ATTENDANCE_DUPLICATE', 'REPORT_CHOICE_REQUIRED', 'REPORT_CHOICE_CHANGED', 'REPORT_DECIDED', 'REPORT_NOT_FOUND'].indexOf(out.code) < 0) ctx.explain(ctx.whyOf(out));
+        }
+        if (lacking) ctx.toast('신고 ' + lacking + '건은 ' + REP_CAT + '을 먼저 골라 주세요.');
+      } finally { repRun.on = false; repSet(ctx, () => ({ running: false })); }
+    };
+    const focus = items.find(x => x.id === R.focus) || items[0] || null;
+    const edited = Object.keys(R.forms).some(id => drafts.has(id));
+    return { items, drafts, picked: R.picked, n, rows: chosen.reduce((a, x) => a + drafts.get(x.id).rows, 0), why, record, focus, edited };
+  }
+  // The title row of this screen (owner 2026-12-08, design C): the one blue button and its [더보기].
+  function RepActions(p) {
+    const ctx = p.ctx, M = repModel(ctx);
+    const menu = [{ label: '고친 내용 모두 원래대로', why: M.edited ? null : hint('고친 신고가 없어요.'), run: () => repSet(ctx, () => ({ forms: {} })) }];
+    return html`<span class="att-rl-acts"><${Btn} ctx=${ctx} cls="att-btn" why=${M.why} onClick=${M.record}>월별 출결현황에 입력하기</${Btn}><${MoreMenu} ctx=${ctx} label="신고 더보기" items=${menu} /></span>`;
+  }
+  // The state chips of a report: who sent it (the report's own reporter, REC-SOURCE-01) and what holds it.
+  function repChips(ctx, rep, dr, pane) {
+    const S = ctx.S, key = 'report:' + rep.id, dup = S.reportDup && S.reportDup[rep.id], chips = [];
+    if (!pane) chips.push(html`<${Chip} tone="muted"><${PhoneIc} />${repWho(rep)}</${Chip}>`);
+    if (!pane && reportRivals(rep, ctx.D).length) chips.push(html`<${Chip} tone="warn">같은 날 두 신고</${Chip}>`);
+    if (!dr.cat) chips.push(html`<${Chip} tone="warn">${REP_CAT + ' 고르기'}</${Chip}>`);
+    if (dup) chips.push(html`<${Chip} tone="warn">${'같은 줄이 이미 있어요' + (dup.date ? ' · ' + md(dup.date) : '')}</${Chip}>`);
+    if (S.locks[key]) chips.push(html`<${Chip} tone="muted">기록 결과 확인 중</${Chip}>`);
+    else if (S.busy[key]) chips.push(html`<${Chip} tone="muted">기록하는 중…</${Chip}>`);
+    if (!pane && repOld(rep, ctx.D)) chips.push(html`<${Chip} tone="muted">이전 주소로 보냄</${Chip}>`);
+    if (dr.changed) chips.push(html`<${Chip} tone="blue"><${PenIc} />고침</${Chip}>`);
+    return chips;
+  }
+  function ReportList(p) {
+    const ctx = p.ctx, M = p.M, items = M.items, n = M.n, all = items.length > 0 && n === items.length;
+    return html`<section class="att-card att-rl-list" aria-label="새 신고 목록">
+      <div class="att-rl-h"><label class="att-ckl att-pick-ck"><input type="checkbox" checked=${all} ref=${el => { if (el) el.indeterminate = !all && n > 0; }} aria-label="새 신고 모두 고르기" onChange=${ev => repTick(ctx, items.map(x => x.id), ev.target.checked)} /></label>
+        <h3>새 신고</h3><span class="att-sn att-warn">${items.length}</span><span class="att-spacer"></span>${n ? html`<span class="att-rl-cnt">${n + '건 고름 → ' + M.rows + '줄'}</span>` : null}</div>
+      ${items.map(rep => {
+        const dr = M.drafts.get(rep.id), on = M.picked.has(rep.id), foc = M.focus.id === rep.id;
+        return html`<div key=${rep.id} class=${'att-rl-row' + (foc ? ' att-rl-foc' : '') + (on ? ' att-rl-on' : '')}>
+          <label class="att-ckl att-pick-ck"><input type="checkbox" checked=${on} aria-label=${rep.label + ' ' + reportRange(rep) + ' 신고 고르기'} onChange=${ev => repTick(ctx, [rep.id], ev.target.checked)} /></label>
+          <button type="button" class="att-rl-btn" aria-current=${foc ? 'true' : null} onClick=${() => repSet(ctx, () => ({ focus: rep.id }))}>
+            <span class="att-rl-l1"><b>${rep.label}</b><span class="att-rl-t">${repAt(rep, ctx.D.today)}</span></span>
+            <span class="att-rl-l2">${repSummary(rep, dr)}</span>
+            <span class="att-rl-l3">${repChips(ctx, rep, dr, false)}</span></button></div>`;
+      })}
+      <div class="att-rl-foot"><${PhoneIc} /><span>학생·학부모가 앱으로 보내면 여기에 쌓여요 · <button type="button" class="att-link" onClick=${() => ctx.setTab('lnk')}>링크 보내기</button></span></div>
+    </section>`;
+  }
+  // The pressed report: what was sent, the fields to correct before it goes in, the rows it will make.
+  function ReportDetail(p) {
+    const ctx = p.ctx, D = ctx.D, M = p.M, rep = M.focus, dr = M.drafts.get(rep.id), f = dr.f, plan = dr.plan, who = repWho(rep);
+    const put = (k, v) => repSet(ctx, R => ({ forms: Object.assign({}, R.forms, { [rep.id]: Object.assign({}, R.forms[rep.id] || repForm(rep), { [k]: v }) }) }));
+    const reset = () => repSet(ctx, R => { const forms = Object.assign({}, R.forms); delete forms[rep.id]; return { forms }; });
+    const togglePeriod = v => put('periods', plan.one ? [v] : f.periods.indexOf(v) >= 0 ? f.periods.filter(x => x !== v) : PERIODS.filter(x => x && (f.periods.indexOf(x) >= 0 || x === v)));
+    const sent = [kindWord(rep.kind) || '—', reportRange(rep), rep.periods.join('·'), rep.rawCat || REP_CAT + ' 안 고름', rep.note || '—'].filter(Boolean).join(' · ');
+    const lines = [];
+    plan.dates.forEach(d => (plan.many ? (plan.periods.length ? plan.periods : ['']) : [plan.one ? plan.periods[0] || '' : '']).forEach(per => lines.push([d, per])));
+    const reason = String(f.reason).trim() || '—';
+    const rivals = reportRivals(rep, D);
+    // A value that differs between the two reports is amber in both boxes (this one is set beside the first other).
+    const cell = (a, b) => (a !== b ? 'att-rl-diff' : null);
+    const box = (x, mine) => { const y = mine ? rivals[0] : rep; return html`<div class=${'att-rl-cmp' + (mine ? ' att-rl-cmp-me' : '')} key=${x.id}>
+      <div class="att-rl-cmph"><b>${repWho(x) + (repWho(x) === '학생' ? '이' : '가') + ' 보낸 신고'}</b><span class="att-rl-t">${repAt(x, D.today)}</span>
+        ${mine ? html`<span class="att-rl-t">지금 보는 신고</span>` : html`<button type="button" class="att-link" onClick=${() => repSet(ctx, () => ({ focus: x.id }))}>이 신고 보기</button>`}</div>
+      <dl><dt>종류</dt><dd class=${cell(x.kind + x.periods.join(), y.kind + y.periods.join())}>${kindWord(x.kind) || '—'}${x.periods.length ? ' · ' + x.periods.join('·') : ''}</dd>
+        <dt>날짜</dt><dd class=${cell(reportRange(x), reportRange(y))}>${reportRange(x)}</dd>
+        <dt>${REP_CAT}</dt><dd class=${cell(x.rawCat, y.rawCat)}>${x.rawCat || '안 고름'}</dd>
+        <dt>사유</dt><dd class=${cell(x.note, y.note)}>${x.note || '—'}</dd></dl></div>`; };
+    return html`<section class="att-card att-rl-det" aria-label=${rep.label + ' 신고 자세히'}>
+      <div class="att-rl-dh"><h3>${rep.label}</h3><${Chip} tone="muted"><${PhoneIc} />${who + ' 신고'}</${Chip}>${repChips(ctx, rep, dr, true)}<span class="att-spacer"></span>
+        <label class="att-rl-pick"><input type="checkbox" checked=${M.picked.has(rep.id)} onChange=${ev => repTick(ctx, [rep.id], ev.target.checked)} /><span>입력할 신고로 고르기</span></label></div>
+      <div class="att-rl-sec"><h4>보낸 내용</h4>
+        <div class="att-rl-sent"><span class="att-rl-sic"><${PhoneIc} /></span><span><b>${sent}</b>
+          <small>${'출결신고 앱 · ' + readStamp(rep.at) + ' · ' + who + (who === '학생' ? '이' : '가') + ' 보냄' + (repOld(rep, D) ? ' · 이전 주소로 보냄' : '')}</small></span></div></div>
+      ${rivals.length ? html`<div class="att-rl-sec"><h4>${'같은 날짜를 ' + (who === '학생' ? '학부모' : '학생') + '도 신고했어요. 하나만 골라 입력해요. 다른 곳은 주황 바탕이에요.'}</h4>
+        <div class="att-rl-cmps">${box(rep, true)}${rivals.map(x => box(x, false))}</div></div>` : null}
+      <div class="att-rl-sec"><h4><${PenIc} />입력 전에 고치기</h4>
+        <div class="att-rl-grid">
+          <div class="att-fld att-rl-wide">날짜<span class="att-rl-dates"><input type="date" aria-label="시작 날짜" value=${f.start} onInput=${e => put('start', e.target.value)} /><span>~</span><input type="date" aria-label="끝 날짜" value=${f.end} onInput=${e => put('end', e.target.value)} /></span></div>
+          <label class="att-fld">종류<select value=${f.kind} onChange=${e => put('kind', e.target.value)}>${KINDS.map(k => html`<option value=${k} selected=${f.kind === k}>${kindWord(k)}</option>`)}</select></label>
+          <label class="att-fld">${REP_CAT}<select class=${dr.cat ? null : 'att-rl-need'} value=${plan.cat} disabled=${plan.menses ? true : null} onChange=${e => put('cat', e.target.value)}>
+            <option value="">${REP_CAT + ' 고르기'}</option>${CATS.map(c => html`<option value=${c} selected=${plan.cat === c}>${c}</option>`)}</select></label>
+          <label class="att-fld att-rl-wide">사유<input type="text" maxlength="200" value=${f.reason} onInput=${e => put('reason', e.target.value)} /></label>
+          ${f.kind !== '결석함' ? html`<div class="att-fld att-rl-wide" role="group" aria-label="교시">교시<span class="att-chips">${PERIODS.filter(Boolean).map(v => html`<label class="att-ckl" key=${v}><input type=${plan.one ? 'radio' : 'checkbox'} name=${'rep-period-' + rep.id} checked=${plan.periods.indexOf(v) >= 0} onChange=${() => togglePeriod(v)} />${v}</label>`)}</span></div>` : null}
+        </div>
+        ${!dr.cat ? html`<p class="att-rl-warn">${(rep.cat ? '' : REP_CAT + '을 고르지 않고 온 신고예요. ') + '골라야 입력할 수 있어요.'}</p>` : dr.why ? html`<p class="att-rl-warn">${dr.why}</p>` : null}
+        ${plan.menses ? html`<p class="att-rl-note">생리 사유는 출석인정으로 기록돼요.</p>` : null}
+        ${dr.changed ? html`<p class="att-rl-note">고친 내용은 [월별 출결현황에 입력하기]를 누를 때 함께 들어가요. · <button type="button" class="att-link" onClick=${reset}>원래대로</button></p>` : null}</div>
+      <div class="att-rl-sec"><h4>${'월별 출결현황에 들어갈 줄 · ' + lines.length + '줄'}</h4>
+        <div class="att-rl-rows">${lines.map((x, i) => html`<div class="att-rl-line" key=${i}><span>${mdw(x[0])}</span><span>${rep.label}</span>
+          <span class=${dr.cat ? null : 'att-rl-diff'}>${dr.cat || '고르기 전'}</span><span>${kindWord(f.kind)}</span><span class="att-rl-why" title=${reason}>${reason}</span><span>${x[1] || '—'}</span><span class="att-faint">${who}</span></div>`)}</div></div>
+    </section>`;
   }
 
-  const INTAKE_WHY = { OTHER_YEAR: '지난 학년도 날짜', AMBIGUOUS_EDITED_OR_CORRECTED: '날짜·취소·대신 전한 말 등이 있어 확인이 필요해요', CORRECTION_REQUIRES_REVIEW: '취소나 정정 쪽지',
-    ATTENDANCE_DUPLICATE: '그날 이미 출결 줄이 있어요', MESSAGE_CHANGED: '쪽지가 바뀌었거나 지워졌어요', ROSTER_CHANGED: '학생·학부모 명단이 바뀌었어요', GEMINI_FAILED: 'AI가 답하지 않았어요', INTAKE_OFF: '쪽지 자동 읽기를 끄기 전에 받은 쪽지예요' };
-  // `출결 직접 입력`: the new-row line of that month, with the student and the date set.
-  function intakeEnter(ctx, it) {
-    ctx.setTab('rec');
-    if (it.date) ctx.chooseMonth(it.date.slice(0, 7));
-    ctx.editCell('new', { date: it.date || '', studentId: it.studentId || '', intakeItemId: it.id });
-    ctx.toast('나머지 칸을 채워 저장하면 이 쪽지도 처리돼요.');
+  /* REPORT-CARD-01 (owner 2026-12-08): why a student note was not entered by itself, and what the teacher can do.
+     The owner's sentence is for the codes that say the note's own words were unclear or lacking. A code whose cause
+     is something else keeps that cause (C11). INTAKE_DO follows where a better sentence and [AI로 입력] is a real way
+     forward; it is left out where AI input would be refused for the same reason (a past school year, a row already there). */
+  const INTAKE_DO = '문장을 고치거나 빠진 정보를 더 적고 [AI로 입력]을 눌러 주세요.';
+  const INTAKE_UNCLEAR = '내용이 정확하지 않거나 정보가 부족해 그대로 입력하지 못했어요. ' + INTAKE_DO;
+  const INTAKE_WHY = {
+    AMBIGUOUS_EDITED_OR_CORRECTED: INTAKE_UNCLEAR,
+    CORRECTION_REQUIRES_REVIEW: '취소하거나 고치는 쪽지라 그대로 입력하지 못했어요. ' + INTAKE_DO,
+    OTHER_YEAR: '지난 학년도 날짜라 입력하지 못했어요.',
+    ATTENDANCE_DUPLICATE: '그날 이미 출결 줄이 있어 입력하지 못했어요.',
+    MESSAGE_CHANGED: '쪽지가 바뀌었거나 지워져 입력하지 못했어요. ' + INTAKE_DO,
+    ROSTER_CHANGED: '학생·학부모 명단이 바뀌어 입력하지 못했어요. ' + INTAKE_DO,
+    GEMINI_FAILED: 'AI가 답하지 않아 입력하지 못했어요. ' + INTAKE_DO,
+    INTAKE_OFF: '쪽지 자동 읽기를 끄기 전에 받은 쪽지라 입력하지 않았어요. ' + INTAKE_DO };
+  const INTAKE_UNKNOWN = '그대로 입력하지 못했어요. 원인은 확인하지 못했어요. ' + INTAKE_DO;
+  // The sentence a teacher is editing in a note row, kept while the account generation lasts (a tab change keeps it).
+  const noteDrafts = { gen: 0, by: {} };
+  const noteDraftsNow = () => { if (noteDrafts.gen !== memo.gen) { noteDrafts.gen = memo.gen; noteDrafts.by = {}; } return noteDrafts.by; };
+  // One student note: the sentence in a box the teacher can edit, [AI로 입력] (the entry bar's queue and answer
+  // handling, no microphone) and a bare ✕ that takes the note off the list without recording (resolve `dismissed`).
+  function NoteRow(p) {
+    const ctx = p.ctx, it = p.it, drafts = noteDraftsNow(), [, bump] = useState(0), [leaving, setLeaving] = useState(false);
+    const text = it.id in drafts ? drafts[it.id] : it.text, boxRef = useRef(null);
+    useLayoutEffect(() => { const t = boxRef.current; if (!t) return; t.style.height = '34px'; t.style.height = Math.min(78, Math.max(34, t.scrollHeight + 2)) + 'px'; });
+    const mine = ctx.S.aiq.filter(e => e.intakeItemId === it.id && !e.hidden);
+    const open = mine.some(e => ['waiting', 'running', 'completed', 'settling'].indexOf(e.state) >= 0), unsure = mine.some(e => e.state === 'uncertain');
+    // The note's words do not name the student, so the sentence goes to the AI input with the student's label in front
+    // (the line under the box shows exactly what was sent). An empty box sends nothing.
+    const full = v => (String(v || '').trim() ? it.label + ' ' + String(v).trim() : '');
+    const blockOf = v => (open ? { text: '처리하는 중이에요.', tone: 'muted' } : unsure ? { text: T.AI_LOCKED } : ctx.aiNoteBlock(full(v)));
+    const why = blockOf(text);
+    const send = () => { if (boxRef.current) drafts[it.id] = boxRef.current.value; ctx.queueAiNote(full(drafts[it.id] === undefined ? it.text : drafts[it.id]), it); };
+    const drop = async () => {
+      if (leaving) return;
+      if (open || unsure) { ctx.explain(open ? { text: '처리하는 중이에요.', tone: 'muted' } : { text: T.AI_LOCKED }); return; }
+      setLeaving(true);
+      try { await intakeResolve(ctx, it); } finally { setLeaving(false); }
+    };
+    const onKey = ev => {
+      if (ev.isComposing || ev.keyCode === 229 || ev.key !== 'Enter' || ev.shiftKey || ev.altKey) return;
+      ev.preventDefault();
+      if (ev.repeat) return;
+      drafts[it.id] = ev.currentTarget.value;
+      const block = blockOf(drafts[it.id]);
+      if (block) ctx.explain(block); else send();
+    };
+    const sent = it.sentAt ? md(kst(it.sentAt).slice(0, 10)) + '에 보낸 쪽지' : '';
+    return html`<div class="att-note">
+      <div class="att-note-h"><b class="att-rname">${it.label}</b>${sent ? html`<span>${sent}</span>` : null}
+        <button type="button" class="att-note-x" title="기록하지 않고 목록에서 빼기" aria-label=${it.label + ' 쪽지를 기록하지 않고 목록에서 빼기'} aria-disabled=${leaving ? 'true' : null} onClick=${drop}>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+        <span class="att-why-note">${INTAKE_WHY[it.code] || (it.code ? INTAKE_UNKNOWN : INTAKE_UNCLEAR)}</span></div>
+      <div class="att-note-e"><textarea class="att-entry-box" ref=${boxRef} rows="1" aria-label=${it.label + '의 쪽지. 고치거나 더 적을 수 있어요.'} value=${text}
+          onInput=${ev => { drafts[it.id] = ev.target.value; bump(v => v + 1); }} onKeyDown=${onKey}></textarea>
+        <${Btn} ctx=${ctx} cls="att-btn-tonal" title="Enter" why=${why} onClick=${send}>AI로 입력</${Btn}></div>
+      <p class="att-note-tip">예: 12/6 병원 진료로 1교시 지각</p>
+      ${mine.length ? html`<div class="att-note-q" role="status">${mine.map(e => (e.state === 'waiting' ? html`<div class="att-resl" key=${e.id}><${Chip} tone="muted">대기</${Chip}></div>` : html`<${AiLine} key=${e.id} ctx=${ctx} e=${e} />`))}</div>` : null}
+    </div>`;
   }
   // MAIN §8: an old send of the workbook whose result nobody knows. This only records that the teacher looked.
   async function legacyResolve(ctx, it) {
@@ -2989,13 +3470,12 @@
         const all = pick.length > 0 && pick.every(r => S.sel.has(r.id)), some = pick.some(r => S.sel.has(r.id));
         // A reminder whose delivery is unknown is decided here (C7): one button per send, since the rows of one message share it.
         const undecided = Array.from(new Set(miss.filter(r => r.remUnknown && r.reminder && r.reminder.effectId && D.effects.some(x => x.id === r.reminder.effectId)).map(r => r.reminder.effectId)));
-        const decide = undecided.map(id => html`<button type="button" key=${id} class="att-btn-quiet att-btn-sm" onClick=${() => ctx.openDialog({ kind: 'chat-decide', effectId: id })}>확인하기</button>`);
-        // REMIND-LOG-ROW-01: a send that failed is sent again from here, one button per failed send of this student.
-        const again = W.s3r.filter(it => it.effectId && (it.ids || [it.id]).some(id => rows.some(r => r.id === id)))
-          .map(it => html`<${Btn} key=${it.effectId} ctx=${ctx} cls="att-btn-quiet att-btn-sm" why=${ctx.roWhy()} onClick=${() => ctx.openDialog({ kind: 'chat-send', mode: 'reminders', resendOf: it.effectId, ids: it.ids || [it.id] })}>다시 보내기</${Btn}>`);
+        // MORE-MENU-01 (owner 2026-12-08): 확인하기 is in this student's own [더보기] (one item per undecided send); a card
+        // with nothing to decide has no menu. A failed send is sent again from the bar's [더보기] → 다시 보내기.
+        const decide = undecided.length ? html`<${MoreMenu} ctx=${ctx} label=${g.label + ' 더보기'} items=${undecided.map(id => ({ label: '확인하기', run: () => ctx.openDialog({ kind: 'chat-decide', effectId: id }) }))} />` : null;
         return html`<div class="att-card att-scard" key=${g.id}>
           <div class="att-scard-h">${pick.length ? html`<label class="att-ckl att-scard-ck"><input type="checkbox" checked=${all} ref=${el => { if (el) el.indeterminate = !all && some; }} aria-label=${g.label + ' 미제출 줄 모두 선택'} onChange=${ev => tick(pick.map(r => r.id), ev.target.checked)} /></label>` : null}<b class="att-nm">${g.label}</b>
-            ${miss.length ? html`<span class="att-subtle">${'미제출 ' + miss.length + '줄'}</span>${again}${decide}` : html`<${Chip} tone=${S.net === 'ok' ? 'ok' : 'muted'}>처리함</${Chip}>`}</div>
+            ${miss.length ? html`<span class="att-subtle">${'미제출 ' + miss.length + '줄'}</span>${decide}` : html`<${Chip} tone=${S.net === 'ok' ? 'ok' : 'muted'}>처리함</${Chip}>`}</div>
           <${MiniTable} ctx=${ctx} rows=${rows} tick=${tick} />
         </div>`;
       })}
@@ -3004,7 +3484,7 @@
   // Why a ticked row gets no reminder now. A student with a 발송중 or unknown-result reminder is left out whole (C7).
   function remSkip(r, held) {
     if (held) return held;
-    if (r.reminder && r.reminder.state === '실패') return '보내지 못한 독려가 있어요. 그 학생 이름 옆 [다시 보내기]로 보내 주세요';
+    if (r.reminder && r.reminder.state === '실패') return '보내지 못한 독려가 있어요. [더보기]의 [다시 보내기]로 보내 주세요';
     if (!r.date) return '날짜가 없어요';
     if (!E.inRoster(r)) return '학생·학부모 명단에 없는 학생이에요';
     if (r.st && !r.st.hasEmail) return '학생·학부모 명단에 이메일이 없어요';
@@ -3021,16 +3501,23 @@
       const mine = rows.filter(r => g.rows.indexOf(r) >= 0);
       if (!mine.length) return;
       const live = g.rows.filter(r => !r.deletedAt);
-      const held = live.some(r => r.remUnknown) ? '보낸 결과를 확인하지 못한 독려가 있어 빼요. 그 학생 칸의 [확인하기]로 먼저 확인해 주세요'
+      const held = live.some(r => r.remUnknown) ? '보낸 결과를 확인하지 못한 독려가 있어 빼요. 그 학생 칸 [더보기]의 [확인하기]로 먼저 확인해 주세요'
         : live.some(r => r.reminder && r.reminder.state === '발송중') ? '독려를 보내는 중이라 빼요' : '';
       mine.forEach(r => { if (!held && E.remSendable(r)) send.push(r); else skipped.push({ target: r.label + ' ' + (r.date ? mdw(r.date) : ''), why: remSkip(r, held) }); });
     });
-    const remSel = !n ? { text: T.PICK_ABOVE, tone: 'muted' } : !send.length ? (remWhy(rows) || { text: '보낼 독려가 없어요.', tone: 'muted' }) : null;
+    const remSel = !n ? hint(T.PICK_ABOVE) : !send.length ? (remWhy(rows) || { text: '보낼 독려가 없어요.', tone: 'muted' }) : null;
+    // MORE-MENU-01 (owner 2026-12-08): 다시 보내기 is on only when a chosen row's last reminder failed. It opens the same
+    // resend dialog the button by the student's name opened (resendOf: that failed send, with all of its rows). A resend
+    // is one failed send a time, so rows of two failed sends are told to be chosen one student at a time.
+    const failed = (ctx.W ? ctx.W.s3r : []).filter(it => it.effectId && (it.ids || [it.id]).some(id => S.sel.has(id)));
+    const againWhy = ctx.roWhy() || (!n ? hint(T.PICK_ABOVE) : !failed.length ? hint('고른 줄 가운데 독려를 보내지 못한 줄이 없어요.')
+      : failed.length > 1 ? hint('보내지 못한 독려가 ' + failed.length + '건이에요. 한 학생의 줄만 골라 주세요.') : null);
     return html`<div class="att-missbar">
       <span class="att-tl"><label class="att-ckl att-lck"><input type="checkbox" checked=${all} disabled=${!pickable.length} ref=${el => { if (el) el.indeterminate = !all && n > 0; }} onChange=${ev => p.tick(pickable.map(r => r.id), ev.target.checked)} /><span>모두 선택</span></label>
         <b>${n + '줄 선택' + (n ? ' (학생 ' + people + '명)' : '')}</b></span>
-      <span class="att-ta"><${Btn} ctx=${ctx} cls="att-btn-quiet att-btn-sm" why=${barCheck(ctx, 'docs', rows, T.PICK_ABOVE)} onClick=${() => ctx.openDialog({ kind: 'docs', ids: rows.map(r => r.id), from: 'missing' })}>신고서 및 첨부서류 제출상태 한 번에 변경</${Btn}>
-        <${Btn} ctx=${ctx} cls="att-btn att-btn-sm" why=${ctx.roWhy() || remSel} onClick=${() => ctx.openDialog({ kind: 'chat-send', mode: 'reminders', ids: send.map(r => r.id), skipped, fromSel: true })}><span class="att-wide-label"><span class="att-wide-ghost" aria-hidden="true">모든 학생에게 독려문자 보내기</span><span>${all ? '모든 학생에게 독려문자 보내기' : '독려문자 보내기'}</span></span></${Btn}></span>
+      <span class="att-ta"><${Btn} ctx=${ctx} cls="att-btn att-btn-sm" why=${ctx.roWhy() || remSel} onClick=${() => ctx.openDialog({ kind: 'chat-send', mode: 'reminders', ids: send.map(r => r.id), skipped, fromSel: true })}><span class="att-wide-label"><span class="att-wide-ghost" aria-hidden="true">모든 학생에게 독려문자 보내기</span><span>${all ? '모든 학생에게 독려문자 보내기' : '독려문자 보내기'}</span></span></${Btn}>
+        <${MoreMenu} ctx=${ctx} items=${[{ label: '다시 보내기', why: againWhy, run: () => ctx.openDialog({ kind: 'chat-send', mode: 'reminders', resendOf: failed[0].effectId, ids: failed[0].ids || [failed[0].id] }) },
+          { label: '신고서 및 첨부서류 제출상태 한 번에 변경', why: barCheck(ctx, 'docs', rows, T.PICK_ABOVE), run: () => ctx.openDialog({ kind: 'docs', ids: rows.map(r => r.id), from: 'missing' }) }]} /></span>
     </div>`;
   }
 
@@ -3070,15 +3557,16 @@
 
   /* ---------- 종합 ---------- */
   // 모든 학년도 출결 기록 엑셀로 내보내기 (owner 2026-11-17, moved here from 내 정보): one xlsx of every school year.
-  function exportButton(ctx) {
+  // MORE-MENU-01 (owner 2026-12-08): the export is the one item of the filter row's [더보기].
+  function exportItem(ctx) {
     const S = ctx.S;
     const why = !ctx.opts.exportAll ? { text: '이 화면에서는 내보낼 수 없어요.', tone: 'muted' } : S.setBusy ? { text: '저장하는 중이에요.', tone: 'muted' } : null;
-    return html`<${Btn} ctx=${ctx} cls="att-btn-quiet att-btn-sm" why=${why} onClick=${async () => {
+    return { label: '엑셀로 내보내기', why, run: async () => {
       ctx.set({ setBusy: true });
       try { const result = await ctx.opts.exportAll(); if (result?.saved) ctx.toast('전체 자료를 저장했어요.'); }
       catch (e) { ctx.explain({ text: e.message || '전체 자료를 저장하지 못했어요.' }); }
       finally { ctx.set({ setBusy: false }); }
-    }}>엑셀로 내보내기</${Btn}>`;
+    } };
   }
   function SummaryTab(p) {
     const ctx = p.ctx, S = ctx.S, D = ctx.D;
@@ -3102,7 +3590,7 @@
     return html`
       <div class="att-sumcard">
       <div class="att-pbar" style="margin-top:0"><${PeriodSeg} ctx=${ctx} /></div>
-      <div class="att-fbar">${studentFilter(ctx)}${catFilter(ctx)}${kindFilter(ctx)}<span class="att-spacer"></span>${searchBox(ctx)}${exportButton(ctx)}</div>
+      <div class="att-fbar">${studentFilter(ctx)}${catFilter(ctx)}${kindFilter(ctx)}<span class="att-spacer"></span>${searchBox(ctx)}<${MoreMenu} ctx=${ctx} items=${[exportItem(ctx)]} /></div>
       <${NoticeSlot} ctx=${ctx} />
       <div class="att-kgrid">
         <div class="att-kg att-kg-a">지금 해야 할 일<span>전체 기간</span></div>
@@ -3111,7 +3599,7 @@
           <div class="att-kpi-top"><span class="att-kpi-l">신고서·첨부 미제출</span>${!D.complete ? unread : miss.length ? html`<${Chip} tone="warn">조치 필요</${Chip}>` : blank.length ? html`<${Chip} tone="muted">${'빈 칸 ' + blank.length + '줄'}</${Chip}>` : okChip('모두 제출')}</div>
           <div class="att-kpi-v">${D.complete ? miss.length : '—'}<small>건</small></div>
           <div class="att-kpi-s">${D.complete ? '신고서 ' + miss.filter(r => r.g === '미제출').length + ' · 첨부 ' + miss.filter(r => r.h === '미제출').length + (blank.length ? ' · 빈 칸 ' + blank.length + '줄' : '') : ''}</div>
-          <div class="att-kpi-a"><button type="button" class="att-btn-tonal att-btn-sm" onClick=${() => ctx.setTab('miss')}>미제출 보기</button></div>
+          <div class="att-kpi-a"><button type="button" class="att-link" onClick=${() => ctx.setTab('miss')}>미제출 보기</button></div>
         </div>
         <div class="att-kpi">
           <div class="att-kpi-top"><span class="att-kpi-l">출결 변동</span></div>
@@ -3259,7 +3747,10 @@
     const ctx = p.ctx, S = ctx.S, D = ctx.D;
     if (!D) return html`<p class="att-faint fill-center">읽는 중…</p>`;
     const hs = S.holiday, ro = ctx.roWhy();
-    const years = holidayYears(D);
+    // SETUP-WIN-01 (owner 2026-12-08 「휴일 학사 일정 2026~2030 미리 … 세그먼트 버튼으로 해」): the year buttons show
+    // 2026-2030 ahead of time, plus the school year's own years when they fall outside. The warning lines below still
+    // count only the school year's years (holidaysMissing), so an empty later year is not a problem to fix now.
+    const years = Array.from(new Set(holidayYears(D).concat(HOLIDAY_SHOWN_YEARS))).sort((a, b) => a - b);
     const year = hs.year && years.indexOf(Number(hs.year)) >= 0 ? Number(hs.year) : (D.cal.inYear ? Number(D.today.slice(0, 4)) : D.cal.sy);
     const q = hs.q.trim();
     const list = D.holidays.filter(x => x.d.slice(0, 4) === String(year) && (!hs.kind || x.type === hs.kind) && (!q || (x.name + x.d + md(x.d)).indexOf(q) >= 0));
@@ -3572,25 +4063,14 @@
 
   // 수정해서 기록 (2026-11-11 design §6.3, §13.1 Q-L9): the student's values, changed by the teacher, recorded in one
   // press. Only what changed goes as edits; the server plans the rows and keeps 출석인정 for a 생리 reason (Q-L5).
+  // REPORT-LIST-01: the report screen corrects in its right pane; this dialog stays for recordReport's own fallbacks.
   function ReportEditDialog(p) {
     const ctx = p.ctx, D = ctx.D, rep = p.d.rep;
-    const [f, setF] = useState(() => ({ start: rep.start, end: rep.end || rep.start, kind: KINDS.indexOf(rep.kind) >= 0 ? rep.kind : '결석함',
-      periods: rep.periods.slice(), cat: rep.cat, reason: rep.note }));
+    const [f, setF] = useState(() => repForm(rep));
     const [running, setRunning] = useState(false);
     const put = (k, v) => setF(old => Object.assign({}, old, { [k]: v }));
-    const off = new Set(D.holidays.map(x => x.d));
-    const dates = [];
-    if (isDateKey(f.start) && isDateKey(f.end) && f.start <= f.end && span(f.start, f.end) <= 60) {
-      for (let d = f.start; d <= f.end; d = addDays(d, 1)) if (dow(d) !== 0 && dow(d) !== 6 && !off.has(d)) dates.push(d);
-    }
-    const menses = isMenses(f.reason), cat = menses ? '출석인정' : f.cat;
-    const one = f.kind === '지각함' || f.kind === '조퇴함', many = f.kind === '결과함';
-    const periods = f.kind === '결석함' ? [] : one ? f.periods.slice(0, 1) : f.periods;
-    const why = !dates.length ? '학교 가는 날이 없어요. 날짜를 다시 골라 주세요.' : dates.length > 10 ? '한 번에 10일까지 기록할 수 있어요.'
-      : dates.some(d => !dateInYear(d, D)) ? '날짜는 이번 학년도 안에서 골라 주세요.' : !cat ? '구분을 골라 주세요.'
-      : one && periods.length !== 1 ? '교시를 하나 골라 주세요.' : many && !periods.length ? '빠진 교시를 골라 주세요.'
-      : !String(f.reason).trim() ? '사유를 입력해 주세요.' : '';
-    const rows = dates.length * (many ? Math.max(1, periods.length) : 1);
+    const plan = reportPlan(rep, f, D, false), dates = plan.dates, menses = plan.menses, cat = plan.cat, one = plan.one, periods = plan.periods;
+    const why = plan.why, rows = plan.rows;
     const save = async () => {
       if (running) return;
       if (why) { ctx.set({ dlgNotice: { text: why } }); return; }
@@ -3615,7 +4095,7 @@
         <label class="att-fld">시작 날짜<input type="date" value=${f.start} onInput=${e => put('start', e.target.value)} /></label>
         <label class="att-fld">끝 날짜<input type="date" value=${f.end} onInput=${e => put('end', e.target.value)} /></label>
         <label class="att-fld">종류<select value=${f.kind} onChange=${e => put('kind', e.target.value)}>${KINDS.map(k => html`<option value=${k}>${kindWord(k)}</option>`)}</select></label>
-        <label class="att-fld">구분<select value=${cat} disabled=${menses ? true : null} onChange=${e => put('cat', e.target.value)}><option value="">골라 주세요</option>${CATS.map(c => html`<option value=${c}>${c}</option>`)}</select></label>
+        <label class="att-fld">${REP_CAT}<select value=${cat} disabled=${menses ? true : null} onChange=${e => put('cat', e.target.value)}><option value="">골라 주세요</option>${CATS.map(c => html`<option value=${c}>${c}</option>`)}</select></label>
       </div>
       ${menses ? html`<p class="att-faint">생리 사유는 출석인정으로 기록돼요.</p>` : null}
       ${f.kind !== '결석함' ? html`<div class="att-fld" role="group" aria-label="교시">교시<span class="att-chips">${PERIODS.filter(Boolean).map(v => html`<label class="att-ckl"><input type=${one ? 'radio' : 'checkbox'} name="report-period" checked=${periods.indexOf(v) >= 0} onChange=${() => togglePeriod(v)} />${v}</label>`)}</span></div>` : null}
@@ -3887,7 +4367,7 @@
       ${p.problemsOnly && connected === true ? null : html`<${Chip} tone=${connected === true ? 'ok' : connected === false ? 'warn' : 'muted'}>${value === undefined ? 'Google Chat 확인 중…' : connected === true ? 'Google Chat 연결됨' : connected === false ? 'Google Chat 연결 필요' : 'Google Chat 확인하지 못했어요'}</${Chip}>`}
       ${connected === false ? html`<button class="att-link" onClick=${ctx.reapprove}>권한 다시 승인</button>` : null}
       ${group === 'ready' && space && !p.problemsOnly ? html`<${Chip} tone="ok" title=${space}>${'학급 단체톡 · ' + space}</${Chip}>` : null}
-      ${(!p.problemsOnly || p.classSend) && (group === 'not-selected' || group === 'missing') ? html`<${Chip} tone="warn">학급 단체톡 연결 필요</${Chip}>${ctx.opts.card === 'connect' ? null : html`<button class="att-link" onClick=${() => { ctx.closeDialog(); ctx.link({ kind: 'attendance-connect' }); }}>연결 → 출결 열기</button>`}` : null}
+      ${(!p.problemsOnly || p.classSend) && (group === 'not-selected' || group === 'missing') ? html`<${Chip} tone="warn">학급 단체톡 연결 필요</${Chip}>${ctx.opts.card === 'connect' ? null : html`<button class="att-link" onClick=${() => { ctx.closeDialog(); ctx.link({ kind: 'attendance-connect' }); }}>기본 설정 → 출결 업무에 필요한 Google 항목 열기</button>`}` : null}
       ${(!p.problemsOnly || p.classSend) && (group === 'denied' || group === 'unverified') ? html`<${Chip} tone="muted">학급 단체톡 확인하지 못했어요</${Chip}><button class="att-link" onClick=${ctx.read}>다시 확인</button>` : null}
     </div>`;
   }
@@ -3975,16 +4455,15 @@
     return Promise.resolve(legacy());
   }
   function StudentLinkRow(p) {
-    const ctx = p.ctx, D = ctx.D, [open, setOpen] = useState(true), [picked, setPicked] = useState([]);
+    const ctx = p.ctx, D = ctx.D, [picked, setPicked] = useState([]);
     const [working, setWorking] = useState('');
     const active = D.students.filter(s => s.status === '재적');
     const rows = active.map(st => linkStateOf(D, st, 'student'));
     const grows = new Map(active.map(st => [st.id, linkStateOf(D, st, 'guardian')]));
-    const n = k => rows.filter(x => x.state === k).length;
-    const sent = n('sent'), sending = n('sending'), unknown = n('unknown'), rejected = n('rejected') + n('blocked');
+    const count = k => rows.filter(x => x.state === k).length;
+    const sent = count('sent'), sending = count('sending'), unknown = count('unknown'), rejected = count('rejected') + count('blocked');
     const gsent = [...grows.values()].filter(x => x.state === 'sent').length;
     const gknown = active.filter(st => st.guardian).length;
-    const toSend = rows.filter(x => (x.state === 'none' || x.state === 'copied') && x.st.hasEmail).map(x => x.st.id);
     const known = 'studentLinks' in D.raw;
     // Links made ahead (owner 2026-11-17): a roster saved before then has students without a stored link. The card
     // asks the server once to make what is missing (never a rotation, never a send), then reads again.
@@ -4009,7 +4488,7 @@
     // it. One read for the whole card (current-all); a student with no link that can be shown shows nothing. Read-only:
     // this never makes or ends a link. The plaintext stays in this component's state only (LINK-02).
     const [urls, setUrls] = useState(null);
-    const linkSig = open && known ? D.year + '|' + rows.map(x => { const g = grows.get(x.st.id); return x.st.id + ':' + (x.link ? x.link.version || x.link.generation || '' : '') + ':' + (g && g.link ? g.link.version || g.link.generation || '' : ''); }).join(',') : '';
+    const linkSig = known ? D.year + '|' + rows.map(x => { const g = grows.get(x.st.id); return x.st.id + ':' + (x.link ? x.link.version || x.link.generation || '' : '') + ':' + (g && g.link ? g.link.version || g.link.generation || '' : ''); }).join(',') : '';
     useEffect(() => {
       if (!linkSig) return undefined;
       let ended = false;
@@ -4023,12 +4502,8 @@
       });
       return () => { ended = true; };
     }, [linkSig]);
-    // 2026-11-17 (owner): each grid cell shows its own link (shortened) from the same read; copy is in the bar.
+    // 2026-11-17 (owner): each grid cell shows its own link (shortened) from the same read.
     const ro = ctx.roWhy();
-    // BTN-SURFACE-01 시안 F (owner 2026-12-01): [링크 보내기] is the one blue main button of the link card.
-    const btn = (label, run, why, send) => html`<${Btn} ctx=${ctx} cls=${send ? 'att-btn' : 'btn-tonal'} why=${why || ro} onClick=${run}>${label}</${Btn}>`;
-    const small = (label, run, why) => html`<${Btn} ctx=${ctx} cls="att-btn-quiet att-btn-sm" why=${why || ro} onClick=${run}>${label}</${Btn}>`;
-    const send = (ids, rotate, label, role) => ctx.openDialog({ kind: 'chat-send', mode: 'links', studentIds: ids, rotate: rotate === true, label: label || '', role: role || 'student' });
     const show = x => ctx.openDialog({ kind: 'link-show', studentId: x.st.id, label: x.st.label, role: x.role, had: x.state !== 'none', version: x.link && x.link.version });
     const when = x => {
       // 2026-11-17 (owner): each time says what it is. lastViewAt is kept per student and role across new links, so an
@@ -4044,91 +4519,133 @@
       if (!x.email) parts.push('Google 이메일 없음');
       return parts.join(' · ');
     };
-    // 모두 복사 (owner 2026-11-16): name, role and link of every link that can still be shown. An older link that
-    // was never sealed cannot be shown; it is skipped and counted, never remade by itself.
-    const copyAll = async () => {
+    /* LINK-CELL-01 (owner 2026-12-08). The card head has [링크 보내기] and [더보기] only; the grid is always open.
+       Cells: rows are students, the 학생 and 학부모 columns hold each link (picked holds "role:studentId"). A cell with
+       no link cannot be chosen. A press toggles a cell (Ctrl the same) and makes it the anchor; Shift chooses the block
+       from the anchor to the pressed cell (its column, or both columns when the two cells are in different ones); a
+       drag from a pressed cell chooses the block to the cell under the pointer. 전체, 학생, 학부모 and a name cell
+       choose all of their cells, or clear them when all are chosen; each shows empty / dash / check, the first three
+       with a count. Every action acts on exactly the chosen cells.
+       [링크 보내기] sends the stored link to the chosen cells, including a cell already sent: this is the send the bar's
+       「링크 Google Chat으로 다시 보내기」 made (chat-send, mode links, rotate false). The server takes a link slot again
+       unless its last send is in progress or unknown (chat-routes.js `available`), gives the new send its own attempt,
+       effect and preview token, and the dialog asks once (C7). A cell without an email, a blocked cell and a link in
+       progress or unknown are left out of the request and listed with the reason; nothing is widened to other cells. */
+    const keyOf = x => x.role + ':' + x.st.id;
+    const grid = rows.map(x => [x, grows.get(x.st.id)]), cells = grid.flat();
+    const can = x => x.state !== 'none';
+    const live = new Set(cells.filter(can).map(keyOf));
+    const on = k => live.has(k) && picked.indexOf(k) >= 0;
+    const chosen = cells.filter(x => on(keyOf(x)));
+    const n = chosen.length, ns = chosen.filter(x => x.role === 'student').length, ng = n - ns;
+    const at = k => { for (let r = 0; r < grid.length; r++) for (let c = 0; c < 2; c++) if (keyOf(grid[r][c]) === k) return [r, c]; return null; };
+    const block = (a, b) => {
+      const A = at(a), B = at(b), out = [];
+      if (!A || !B) return out;
+      const cols = A[1] === B[1] ? [A[1]] : [0, 1];
+      for (let r = Math.min(A[0], B[0]); r <= Math.max(A[0], B[0]); r++) cols.forEach(c => { if (can(grid[r][c])) out.push(keyOf(grid[r][c])); });
+      return out;
+    };
+    const anchor = useRef(''), drag = useRef(null), skipClick = useRef(false);
+    useEffect(() => {
+      const up = () => { if (drag.current && drag.current.moved) { skipClick.current = true; setTimeout(() => { skipClick.current = false; }, 0); } drag.current = null; };
+      document.addEventListener('mouseup', up);
+      return () => document.removeEventListener('mouseup', up);
+    }, []);
+    const offHint = () => ctx.explain(hint('링크가 없는 칸은 고를 수 없어요.'));
+    const press = (x, ev) => {
+      if (skipClick.current) return;
+      const k = keyOf(x);
+      if (!can(x)) { offHint(); return; }
+      if (ev.shiftKey && anchor.current && live.has(anchor.current)) { const add = block(anchor.current, k); setPicked(prev => prev.filter(v => add.indexOf(v) < 0).concat(add)); return; }
+      anchor.current = k;
+      setPicked(prev => (prev.indexOf(k) >= 0 ? prev.filter(v => v !== k) : prev.concat([k])));
+    };
+    const down = (x, ev) => { if (ev.button !== 0 || ev.shiftKey || !can(x)) return; drag.current = { from: keyOf(x), base: picked.slice(), moved: false }; };
+    const over = x => {
+      const d = drag.current;
+      if (!d || !can(x) || (!d.moved && keyOf(x) === d.from)) return;
+      d.moved = true; anchor.current = d.from;
+      const add = block(d.from, keyOf(x));
+      setPicked(d.base.filter(v => add.indexOf(v) < 0).concat(add));
+    };
+    const group = keys => { const mine = keys.filter(k => live.has(k)), hit = mine.filter(on).length; return { mine, hit, all: mine.length > 0 && hit === mine.length }; };
+    const toggle = keys => { const g = group(keys); if (!g.mine.length) { offHint(); return; } setPicked(prev => { const rest = prev.filter(k => g.mine.indexOf(k) < 0); return g.all ? rest : rest.concat(g.mine); }); };
+    const box = g => html`<span class=${'att-cb' + (g.all ? ' att-cb-on' : g.hit ? ' att-cb-mid' : '')} aria-hidden="true"></span>`;
+    const pressed = g => (g.all ? 'true' : g.hit ? 'mixed' : 'false');
+
+    const canChat = x => x.email && !['blocked', 'sending', 'unknown'].includes(x.state) && !(x.role === 'guardian' && x.state === 'rejected');
+    const skipWhy = x => (!x.email ? (x.role === 'guardian' ? '학생·학부모 명단에 학부모 Google 이메일이 없어 보내지 않아요' : '학생·학부모 명단에 이메일이 없어 보내지 않아요')
+      : ['sending', 'unknown'].includes(x.state) ? '보내는 중이거나 결과를 확인하지 못한 링크라 보내지 않아요'
+      : x.role === 'guardian' ? 'Google이 받지 않았던 학부모라 Chat으로 보내지 않아요. [더보기]의 [링크 복사]나 [QR 코드]로 보내 주세요'
+      : '첫 인사를 받지 못한 학생이라 Chat으로 보내지 않아요');
+    const sendable = chosen.filter(canChat);
+    const parts = ['student', 'guardian'].map(role => ({ role, studentIds: sendable.filter(x => x.role === role).map(x => x.st.id) })).filter(x => x.studentIds.length);
+    const skipped = chosen.filter(x => !canChat(x)).map(x => ({ target: x.st.label + ' ' + ROLE_WORD[x.role], why: skipWhy(x) }));
+    const none = !known ? { text: '링크 상태를 읽는 중이에요.', tone: 'muted' } : n ? null : hint('학생이나 학부모 칸을 먼저 골라 주세요.');
+    const noSend = n && !sendable.length ? { text: chosen.some(x => ['sending', 'unknown'].includes(x.state)) ? '보내는 중이거나 결과를 확인하지 못한 링크는 먼저 그 결과를 정해 주세요.'
+      : '고른 칸에는 Google Chat으로 보낼 수 없어요. [더보기]의 [링크 복사]나 [QR 코드]로 보내 주세요.', tone: 'muted' } : null;
+    const toChat = () => ctx.openDialog(parts.length === 1
+      ? { kind: 'chat-send', mode: 'links', studentIds: parts[0].studentIds, rotate: false, label: sendable.length === 1 ? sendable[0].st.label : '', role: parts[0].role, skipped }
+      : { kind: 'chat-send', mode: 'links', parts, rotate: false, label: '', role: 'student', skipped });
+    // 링크 다시 만들기 (링크만 새로 만들기, owner 2026-12-01): ends the chosen cells' current links and makes new ones,
+    // sending nothing. A link being sent or not yet confirmed is skipped (the server refuses it, C7).
+    const renewable = chosen.filter(x => !['sending', 'unknown'].includes(x.state));
+    const renewWhy = n && !renewable.length ? { text: '보내는 중이거나 결과를 확인하지 못한 링크는 먼저 그 결과를 정해 주세요.', tone: 'muted' } : null;
+    const renew = () => ctx.openDialog({ kind: 'link-renew', cells: renewable.map(x => ({ studentId: x.st.id, role: x.role, label: x.st.label })),
+      skipped: chosen.filter(x => renewable.indexOf(x) < 0).map(x => ({ target: x.st.label + ' ' + ROLE_WORD[x.role], why: '보내는 중이거나 결과를 확인하지 못한 링크라 새로 만들지 않아요' })) });
+    // 링크 복사: name, role and link of each chosen cell (all of them when all are chosen), from one read. An older
+    // link that was never sealed cannot be shown; it is skipped and counted, never remade by itself (LINK-02).
+    const copyPicked = async () => {
       if (working) return;
       setWorking('copy');
       try {
         const out = await ctx.call('/v1/data/student-links/current-all', { year: D.year });
         if (memo.gen !== ctx.opts.generation) return;
         if (out.status !== 200 || !out.body || !Array.isArray(out.body.links)) { ctx.explain(out.unknown ? { text: '링크를 읽지 못했어요. 잠시 뒤 다시 눌러 주세요.' } : ctx.whyOf({ kind: 'refused', status: out.status, code: out.body && out.body.error })); return; }
-        const byId = new Map(active.map(st => [st.id, st]));
-        const shown = out.body.links.filter(x => byId.has(x.studentId) && SAFE_URL.test(String(x.url || '')))
+        const byId = new Map(active.map(st => [st.id, st])), want = new Set(chosen.map(keyOf));
+        const mine = out.body.links.filter(x => byId.has(x.studentId) && want.has((x.role === 'guardian' ? 'guardian' : 'student') + ':' + x.studentId));
+        const shown = mine.filter(x => SAFE_URL.test(String(x.url || '')))
           .sort((a, b) => byId.get(a.studentId).n - byId.get(b.studentId).n || (a.role === 'student' ? -1 : 1));
-        const skipped = out.body.links.filter(x => byId.has(x.studentId)).length - shown.length;
-        if (!shown.length) { ctx.explain({ text: skipped ? '볼 수 있는 링크가 없어요. 예전 링크 ' + skipped + '개는 다시 볼 수 없어요.' : '아직 만든 링크가 없어요.', tone: 'muted' }); return; }
+        const left = want.size - shown.length;
+        if (!shown.length) { ctx.explain({ text: '고른 칸에는 볼 수 있는 링크가 없어요. 예전 링크는 다시 볼 수 없어요.', tone: 'muted' }); return; }
         const text = shown.map(x => byId.get(x.studentId).label + ' ' + ROLE_WORD[x.role === 'guardian' ? 'guardian' : 'student'] + ': ' + x.url).join('\n');
         const ok = await copyText(text);
-        ctx.toast(ok ? '링크 ' + shown.length + '개를 복사했어요.' + (skipped ? ' 예전 링크 ' + skipped + '개는 다시 볼 수 없어 뺐어요.' : '') : '복사하지 못했어요. 링크 복사·QR 코드에서 하나씩 복사해 주세요.');
+        ctx.toast(ok ? '링크 ' + shown.length + '개를 복사했어요.' + (left > 0 ? ' 볼 수 없는 링크 ' + left + '개는 뺐어요.' : '') : '복사하지 못했어요. [QR 코드]에서 하나씩 복사해 주세요.');
       } finally { if (memo.gen === ctx.opts.generation) setWorking(''); }
     };
-    return html`<div class="svc-group att-connect-chat att-links" data-service="student-link"><div class="svc-subrow">
-        <span class="nameblock"><span class="att-lt"><b>학생 결석 신고 링크</b><span class=${'svc-status ' + tabStatus[0]}>${tabStatus[1]}</span>${known && gknown ? html`<span class="svc-status muted">${'학부모 ' + gsent + '/' + gknown + '명'}</span>` : null}</span><small>학생과 학부모가 결석·지각·조퇴·결과를 선생님께 알리는 주소예요</small></span>
-        <span class="svc-acts">${known ? html`<span class="att-chips">${sending ? html`<${Chip} tone="muted">${'보내는 중 ' + sending + '명'}</${Chip}>` : null}${unknown ? html`<${Chip} tone="warn">${'결과 확인 필요 ' + unknown + '명'}</${Chip}>` : null}${rejected ? html`<${Chip} tone="warn">${'받지 못함 ' + rejected + '명'}</${Chip}>` : null}</span>` : null}
-          ${btn('링크 보내기', () => send(toSend, false), known && toSend.length ? null : { text: known ? '링크를 아직 받지 않은 학생이 없어요.' : '링크 상태를 읽는 중이에요.', tone: 'muted' }, true)}
-          ${small(working === 'copy' ? '복사하는 중…' : '모두 복사', copyAll, !known || !active.length ? { text: known ? '복사할 학생이 없어요.' : '링크 상태를 읽는 중이에요.', tone: 'muted' } : working ? { text: '복사하는 중이에요.', tone: 'muted' } : null)}
-          <button type="button" class="att-btn-quiet att-btn-sm" disabled=${!(known && active.length)} aria-expanded=${open ? 'true' : 'false'} onClick=${() => setOpen(!open)}>${open ? '접기' : '학생별 보기'}</button></span></div>
-      ${open ? tabList() : null}
+    const menu = [
+      { label: '링크 다시 만들기', why: ro || none || renewWhy, run: renew },
+      { label: working === 'copy' ? '복사하는 중…' : '링크 복사', why: none || (working ? { text: '복사하는 중이에요.', tone: 'muted' } : null), run: copyPicked },
+      { label: 'QR 코드', why: none || (n === 1 ? null : hint('QR 코드는 칸을 하나만 골랐을 때 볼 수 있어요.')), run: () => show(chosen[0]) }];
+    const gAll = group(cells.map(keyOf)), gCol = role => group(rows.map(x => role + ':' + x.st.id));
+    const head = (g, word, keys, cls) => html`<button type="button" class=${cls + (g.all ? ' att-on' : '')} aria-pressed=${pressed(g)}
+      aria-label=${word + ' 칸 모두 ' + (g.all ? '선택 해제' : '선택')} onClick=${() => { if (!skipClick.current) toggle(keys); }}>${box(g)}<span>${word}</span><span class="att-hn">${g.hit + '/' + g.mine.length}</span></button>`;
+    const cell = x => {
+      const k = keyOf(x), sel = on(k), chip = chipOf(x), tail = when(x);
+      const url = urls && urls.get(k);
+      const who = x.role === 'guardian' ? '학부모' + (x.st.guardian && x.st.guardian.relation ? '(' + x.st.guardian.relation + ')' : '') : '학생';
+      return html`<button type="button" key=${k} class=${'att-lg-c' + (sel ? ' att-on' : '') + (can(x) ? '' : ' att-lg-off')} aria-pressed=${sel ? 'true' : 'false'} aria-disabled=${can(x) ? null : 'true'}
+        aria-label=${x.st.label + ' ' + who + ' 링크 ' + (can(x) ? (sel ? '선택 해제' : '선택') : '없음')} title=${url || null}
+        onMouseDown=${ev => down(x, ev)} onMouseOver=${() => over(x)} onClick=${ev => press(x, ev)}>
+        <span class="att-lg-url">${url || '—'}</span>
+        <span class="att-lg-t"><${Chip} tone=${chip[0]}>${chip[1]}</${Chip}><span class="att-lg-tail">${tail}</span></span></button>`;
+    };
+    return html`<div class="att-links att-lcard" data-service="student-link">
+      <div class="att-lhead">
+        <div class="att-lrow"><b class="att-ltitle">학생 결석 신고 링크</b><small class="att-ldesc">학생과 학부모가 결석·지각·조퇴·결과를 선생님께 알리는 앱을 설치하는 주소예요</small>
+          <span class="att-ta"><${Btn} ctx=${ctx} cls="att-btn" title="고른 칸에 링크를 보내요. 이미 보낸 칸에도 다시 보내요." why=${ro || none || noSend} onClick=${toChat}>링크 보내기</${Btn}>
+            <${MoreMenu} ctx=${ctx} items=${menu} /></span></div>
+        <div class="att-lrow"><span class=${'svc-status ' + tabStatus[0]}>${tabStatus[1]}</span>${known && gknown ? html`<span class="svc-status muted">${'학부모 ' + gsent + '/' + gknown + '명'}</span>` : null}
+          ${known ? html`<span class="att-chips">${sending ? html`<${Chip} tone="muted">${'보내는 중 ' + sending + '명'}</${Chip}>` : null}${unknown ? html`<${Chip} tone="warn">${'결과 확인 필요 ' + unknown + '명'}</${Chip}>` : null}${rejected ? html`<${Chip} tone="warn">${'받지 못함 ' + rejected + '명'}</${Chip}>` : null}</span>` : null}
+          <b class="att-lcnt">${'학생 ' + ns + '명 · 학부모 ' + ng + '명 선택'}</b></div>
+      </div>
+      ${known && active.length ? html`<div class="att-lgrid att-lfull" role="group" aria-label="학생 결석 신고 링크">
+        ${head(gAll, '전체', cells.map(keyOf), 'att-lg-h att-lg-all')}${head(gCol('student'), '학생', rows.map(x => 'student:' + x.st.id), 'att-lg-h')}${head(gCol('guardian'), '학부모', rows.map(x => 'guardian:' + x.st.id), 'att-lg-h')}
+        ${grid.map(pair => { const keys = pair.map(keyOf), g = group(keys);
+          return [html`<button type="button" key=${'n' + pair[0].st.id} class=${'att-lg-n' + (g.all ? ' att-on' : '')} aria-pressed=${pressed(g)}
+            aria-label=${pair[0].st.label + ' 학생·학부모 칸 ' + (g.all ? '선택 해제' : '선택')} onClick=${() => { if (!skipClick.current) toggle(keys); }}>${box(g)}<span>${pair[0].st.label}</span></button>`, cell(pair[0]), cell(pair[1])]; })}</div>` : null}
     </div>`;
-    // 2026-11-16 (owner): in its tab the list has one action bar. 2026-11-17 (owner): the list is a grid like a timetable:
-    // rows are students, the 학생 and 학부모 columns hold each link (picked holds "role:studentId"). A column header
-    // selects or clears its whole column, a name cell selects or clears both cells of that student, a cell toggles itself.
-    // Every action acts on exactly the selected cells. A Chat send skips a cell without an email, a blocked cell and a
-    // link in progress or unknown (C7), each listed with its reason. The server takes one role per call, so a send splits
-    // into one call for the 학생 cells and one for the 학부모 cells, asked once; nothing is widened to unselected cells.
-    function tabList() {
-      const keyOf = x => x.role + ':' + x.st.id;
-      const all = rows.flatMap(x => [x, grows.get(x.st.id)]), chosen = all.filter(x => picked.indexOf(keyOf(x)) >= 0);
-      const n = chosen.length, ns = chosen.filter(x => x.role === 'student').length, ng = n - ns;
-      const toggle = keys => setPicked(prev => { const on = keys.every(k => prev.indexOf(k) >= 0), rest = prev.filter(k => keys.indexOf(k) < 0); return on ? rest : rest.concat(keys); });
-      const canChat = x => x.email && !['blocked', 'sending', 'unknown'].includes(x.state) && !(x.role === 'guardian' && x.state === 'rejected');
-      const skipWhy = x => (!x.email ? (x.role === 'guardian' ? '학생·학부모 명단에 학부모 Google 이메일이 없어 보내지 않아요' : '학생·학부모 명단에 이메일이 없어 보내지 않아요')
-        : ['sending', 'unknown'].includes(x.state) ? '보내는 중이거나 결과를 확인하지 못한 링크라 보내지 않아요'
-        : x.role === 'guardian' ? 'Google이 받지 않았던 학부모라 Chat으로 보내지 않아요. [링크 복사·QR 코드]로 보내 주세요'
-        : '첫 인사를 받지 못한 학생이라 Chat으로 보내지 않아요');
-      const sendable = chosen.filter(canChat);
-      const parts = ['student', 'guardian'].map(role => ({ role, studentIds: sendable.filter(x => x.role === role).map(x => x.st.id) })).filter(x => x.studentIds.length);
-      const skipped = chosen.filter(x => !canChat(x)).map(x => ({ target: x.st.label + ' ' + ROLE_WORD[x.role], why: skipWhy(x) }));
-      const noSend = n && !sendable.length ? { text: chosen.some(x => ['sending', 'unknown'].includes(x.state)) ? '보내는 중이거나 결과를 확인하지 못한 링크는 먼저 그 결과를 정해 주세요.'
-        : '고른 칸에는 Google Chat으로 보낼 수 없어요. [링크 복사·QR 코드]로 보내 주세요.', tone: 'muted' } : null;
-      const label = sendable.length === 1 ? sendable[0].st.label : '';
-      const toChat = rotate => ctx.openDialog(parts.length === 1
-        ? { kind: 'chat-send', mode: 'links', studentIds: parts[0].studentIds, rotate, label, role: parts[0].role, skipped }
-        : { kind: 'chat-send', mode: 'links', parts, rotate, label: '', role: 'student', skipped });
-      // 링크만 새로 만들기 (owner 2026-12-01): ends the chosen cells' current links and makes new ones, sending nothing.
-      // A link being sent or not yet confirmed is skipped (the server refuses it, C7).
-      const renewable = chosen.filter(x => !['sending', 'unknown'].includes(x.state));
-      const renewWhy = n && !renewable.length ? { text: '보내는 중이거나 결과를 확인하지 못한 링크는 먼저 그 결과를 정해 주세요.', tone: 'muted' } : null;
-      const renew = () => ctx.openDialog({ kind: 'link-renew', cells: renewable.map(x => ({ studentId: x.st.id, role: x.role, label: x.st.label })),
-        skipped: chosen.filter(x => renewable.indexOf(x) < 0).map(x => ({ target: x.st.label + ' ' + ROLE_WORD[x.role], why: '보내는 중이거나 결과를 확인하지 못한 링크라 새로 만들지 않아요' })) });
-      const single = n === 1 ? chosen[0] : null;
-      const oneWhy = single ? null : { text: '학생 또는 학부모 칸 하나만 골라 주세요.', tone: 'muted' };
-      // 2026-11-17 (owner): the bar and its buttons stay in place; with nothing selected they are disabled.
-      const none = n ? null : { text: '학생이나 학부모 칸을 먼저 골라 주세요.', tone: 'muted' };
-      const bar = html`<div class="att-sheetbar att-linkbar"><span class="att-tl"><b>${'학생 ' + ns + ' · 학부모 ' + ng + ' 선택'}</b></span>
-        <span class="att-ta"><${Btn} ctx=${ctx} cls="att-btn-quiet att-btn-sm" why=${none || noSend || ro} onClick=${() => toChat(false)}>링크 Google Chat으로 다시 보내기</${Btn}>
-          ${small('링크 새로 만들어서 Google Chat으로 보내기', () => toChat(true), none || noSend)}
-          ${small('링크만 새로 만들기', renew, none || renewWhy)}
-          ${small('링크 복사·QR 코드', () => show(single), none || oneWhy)}</span></div>`;
-      const colOn = role => rows.length > 0 && rows.every(x => picked.indexOf(role + ':' + x.st.id) >= 0);
-      const head = (role, word) => html`<button type="button" class=${'att-lg-h' + (colOn(role) ? ' att-on' : '')} aria-pressed=${colOn(role) ? 'true' : 'false'}
-        aria-label=${word + ' 칸 모두 ' + (colOn(role) ? '선택 해제' : '선택')} onClick=${() => toggle(rows.map(x => role + ':' + x.st.id))}>${word}</button>`;
-      const cell = x => {
-        const k = keyOf(x), on = picked.indexOf(k) >= 0, chip = chipOf(x), tail = when(x);
-        const url = urls && urls.get(x.role + ':' + x.st.id);
-        const who = x.role === 'guardian' ? '학부모' + (x.st.guardian && x.st.guardian.relation ? '(' + x.st.guardian.relation + ')' : '') : '학생';
-        return html`<button type="button" key=${k} class=${'att-lg-c' + (on ? ' att-on' : '') + (x.email ? '' : ' att-lg-off')} aria-pressed=${on ? 'true' : 'false'}
-          aria-label=${x.st.label + ' ' + who + ' 링크 ' + (on ? '선택 해제' : '선택')} title=${url || null} onClick=${() => toggle([k])}>
-          <span class="att-lg-url">${url || '—'}</span>
-          <span class="att-lg-t"><${Chip} tone=${chip[0]}>${chip[1]}</${Chip}><span class="att-lg-tail">${tail}</span></span></button>`;
-      };
-      return html`${bar}<div class="att-lgrid" role="group" aria-label="학생 결석 신고 링크">
-        <span class="att-lg-corner"></span>${head('student', '학생')}${head('guardian', '학부모')}
-        ${rows.map(x => { const g = grows.get(x.st.id), keys = [keyOf(x), keyOf(g)], both = keys.every(k => picked.indexOf(k) >= 0);
-          return [html`<button type="button" key=${'n' + x.st.id} class=${'att-lg-n' + (both ? ' att-on' : '')} aria-pressed=${both ? 'true' : 'false'}
-            aria-label=${x.st.label + ' 학생·학부모 칸 ' + (both ? '선택 해제' : '선택')} onClick=${() => toggle(keys)}>${x.st.label}</button>`, cell(x), cell(g)]; })}</div>`;
-    }
   }
   // 링크만 새로 만들기 (owner 2026-12-01): one `issue` per chosen cell, in order, each asked once. issue ends that cell's
   // current links at once and sends nothing; the new address is seen in 링크 복사·QR. A reply that did not come back is
@@ -4394,7 +4911,6 @@
         <${NoticeCard} ctx=${ctx} kind="parents" title="학부모에게" send="학부모에게 모두 보내기" summary=${parentSummary} rows=${B.parents} why=${G.why.parents} line=${G.line.parents} again=${G.again.parents} empty=${G.empty.parents} pageOf=${pageOf}
           warn=${daily && daily.homeroom && daily.switches['학부모'] && B.people.none ? '학부모 이메일이 없는 학생 ' + B.people.none + '명은 받지 못해요.' : ''} />
       </div>
-      <${SendLogCard} ctx=${ctx} />
     </div>`;
   }
   // The checked rows of one list. Checks on rows that left the list are ignored.
@@ -4434,16 +4950,17 @@
   // picks it for [삭제].
   function NoticeCard(p) {
     const ctx = p.ctx, rows = p.rows, wide = p.kind === 'parents', pick = usePicked(rows.filter(ncPickable)), n = pick.picked.length;
-    const delWhy = ctx.roWhy() || (typeof ctx.opts.noticeSkip !== 'function' ? { text: '이 화면에서는 안내를 뺄 수 없어요.', tone: 'muted' } : n ? null : { text: '목록에서 뺄 안내를 먼저 골라 주세요.', tone: 'muted' });
+    const delWhy = ctx.roWhy() || (typeof ctx.opts.noticeSkip !== 'function' ? { text: '이 화면에서는 안내를 뺄 수 없어요.', tone: 'muted' } : n ? null : hint('목록에서 뺄 안내를 먼저 골라 주세요.'));
     // PICK-SEND-01 (owner 2026-11-30): ticked rows that can go now. A column's own send takes them when there are
     // any, else every row; 학부모에게 has [고른 것만 보내기] for them and its main button always sends every row.
     const only = pick.picked.filter(ncReady).map(row => row.id);
     const send = ids => ctx.openDialog({ kind: 'notice-send', what: p.kind, only: ids && ids.length ? ids : null });
-    const pickWhy = p.why || (only.length ? null : { text: '보낼 안내를 먼저 골라 주세요.', tone: 'muted' });
-    const acts = html`<${Btn} ctx=${ctx} cls=${'att-btn-quiet att-btn-danger' + (wide ? '' : ' att-btn-sm')} why=${delWhy}
-        onClick=${() => ctx.openDialog({ kind: 'notice-skip', rows: pick.picked.map(row => ({ row, pages: p.pageOf(row) })), done: pick.clear })}>삭제</${Btn}>
-      ${wide ? html`<${Btn} ctx=${ctx} cls="att-btn-tonal" why=${pickWhy} onClick=${() => send(only)}>고른 것만 보내기</${Btn}>` : null}
-      <${Btn} ctx=${ctx} cls=${wide ? 'att-btn' : 'att-btn-tonal att-btn-sm'} why=${p.why} onClick=${() => send(wide ? null : only)}>${p.send}</${Btn}>`;
+    const pickWhy = p.why || (only.length ? null : hint('보낼 안내를 먼저 골라 주세요.'));
+    // MORE-MENU-01 (stage 3): [삭제] does not send, so it is the item of the card's [더보기]; the sends stay on screen.
+    const acts = html`${wide ? html`<${Btn} ctx=${ctx} cls="att-btn-tonal" why=${pickWhy} onClick=${() => send(only)}>고른 것만 보내기</${Btn}>` : null}
+      <${Btn} ctx=${ctx} cls=${wide ? 'att-btn' : 'att-btn-tonal att-btn-sm'} why=${p.why} onClick=${() => send(wide ? null : only)}>${p.send}</${Btn}>
+      <${MoreMenu} ctx=${ctx} label=${p.title + ' 더보기'} items=${[{ label: '삭제', danger: true, why: delWhy,
+        run: () => ctx.openDialog({ kind: 'notice-skip', rows: pick.picked.map(row => ({ row, pages: p.pageOf(row) })), done: pick.clear }) }]} />`;
     // One checkbox at the left of the title ticks every row or none. It is always there, so the title does not move.
     const pickable = rows.filter(ncPickable).length, box = useRef(null);
     useEffect(() => { if (box.current) box.current.indeterminate = pick.some; }, [pick.some]);
@@ -4543,11 +5060,22 @@
     const pic = logPic(x), line = String(pic ? pic[2] : logText(x)).split('\n')[0].replace(/예요\.$/, '').trim();
     return { kind: '', title: line || (pic ? '안내' : '—'), more: 0, all: [] };
   }
+  // WIN-TOOL-01 (owner 2026-12-08): the log is drawn in two places and a row is in exactly one of them. A row of a
+  // Brity notice (the 안내 tab sent it: it carries `notice`, or its kind is the class room's or a notice's) is in the
+  // 안내 tab's card; every other row (a link, a greeting, a reminder, an older 개인톡 without a mark) is 출결관리's
+  // Google Chat 발송기록. A row is never told apart by its time or text.
+  const logOfNotice = x => !!x.notice || ['chat-class', 'chat-guardian-notice', 'chat-student-notice', '단체방'].indexOf(String(x.kind || '').trim()) >= 0;
+  function SendLogTab(p) {
+    const ctx = p.ctx;
+    if (!ctx.D || !ctx.W) return null;
+    return html`<${NoticeSlot} ctx=${ctx} /><div class="att-mtab"><${SendLogCard} ctx=${ctx} scope=${winOf(ctx.opts) === 'note' ? 'note' : 'tool'} /></div>`;
+  }
   function SendLogCard(p) {
-    // REMIND-LOG-ROW-01 (owner 2026-12-04): a paper reminder is no row here; it is on its own row of the 미제출 독려 tab.
-    // Only a row the server marked as a reminder press (batch.kind) is left out. An older reminder row has no mark and
-    // cannot be told from other 개인톡, so it stays. `full` is the whole log, for the pictures' clean-up below.
-    const ctx = p.ctx, D = ctx.D, full = D.raw.sendLog || [], log = full.filter(x => { const b = logBatch(x); return !(b && b.kind === 'reminder'); }), groups = sendLogGroups(log), [, bump] = useState(0);
+    // scope "tool": 출결관리's own screen (no card title: the screen's title says it); "note": the 도우미 window's own
+    // screen, the notices only (stage 3). `full` is the whole log, for the pictures' clean-up below.
+    const tool = p.scope === 'tool', own = tool || p.scope === 'note';
+    const ctx = p.ctx, D = ctx.D, full = D.raw.sendLog || [], log = full.filter(x => logOfNotice(x) !== tool), groups = sendLogGroups(log), [, bump] = useState(0), [pageAt, setPageAt] = useState(0);
+    const cut = Number(D.raw.sendLogCount) > full.length ? '최근 ' + full.length + '건 가운데 ' : '';
     const ids = [...new Set(groups.map(g => g.requestId).filter(Boolean))], want = ids.join('\n');
     useEffect(() => {
       let ended = false;
@@ -4586,8 +5114,11 @@
     };
     // LOG-VIEW-01 (owner 2026-11-30): a row opens what was sent. The cell that holds [다시 보내기] does not.
     const view = g => ctx.openDialog({ kind: 'log-view', rows: g.rows, requestId: g.requestId, batchName: g.batchName });
-    return html`<section class="att-card"><div class="att-card-h"><h3>Google Chat 발송기록</h3><span class="att-faint">${log.length === full.length ? '최근 300건 · 전체 ' + (D.raw.sendLogCount || 0) + '건' : '최근 300건'}</span></div>
-      ${groups.length ? html`<div class="att-slog">${groups.map(g => {
+    // LIST-PAGE-01 (owner 2026-12-08): 출결관리's log is not a low scrolling box; over ten rows it is paged.
+    const pages = own ? Math.max(1, Math.ceil(groups.length / PAGE_ROWS)) : 1, page = Math.min(pageAt, pages - 1);
+    const shown = own ? groups.slice(page * PAGE_ROWS, (page + 1) * PAGE_ROWS) : groups;
+    return html`<section class=${'att-card' + (own ? ' att-slog-own' : '')}><div class="att-card-h">${own ? null : html`<h3>Google Chat 발송기록</h3>`}<span class="att-faint">${cut + (tool ? '출결관리에서 보낸 것 ' + groups.length : own ? '도우미에서 보낸 것 ' + groups.length : 'Brity Messenger 안내 ' + log.length) + '건'}</span></div>
+      ${groups.length ? html`<div class="att-slog">${shown.map(g => {
         const x = g.head, name = logName(g), pic = logPic(x), who = logWho(g), act = g.rows.length === 1 ? acts(x) : null;
         const errs = [...new Set(g.rows.map(r => sendErrorText(r.error, logGuardian(r))).filter(Boolean))];
         return html`<div key=${g.key} class="att-slog-row" role="button" tabindex="0" aria-label=${[name.kind, name.title].filter(Boolean).join(' ') + ' · ' + who + ' 보낸 내용 보기'} onClick=${() => view(g)} onKeyDown=${ev => { if (ev.target === ev.currentTarget && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); view(g); } }}>
@@ -4600,6 +5131,7 @@
           <div class="att-slog-res">${logChips(g)}${act ? html`<span class="att-slog-a" onClick=${ev => ev.stopPropagation()} onKeyDown=${ev => ev.stopPropagation()}>${act}</span>` : null}</div>
         </div>`; })}</div>`
         : html`<p class="att-mempty">발송기록이 없어요.</p>`}
+      ${own ? html`<${Pager} page=${page} pages=${pages} set=${setPageAt} label="발송기록 쪽" />` : null}
     </section>`;
   }
   // What one row of the send log sent, as far as the record says. The server never keeps a picture (R17); a notice's row is
@@ -4782,7 +5314,7 @@
   const NC_CHANGED = '보낼 안내가 그사이 바뀌었어요. 아무것도 보내지 않았어요. 창을 닫고 다시 열어 주세요.';
   // One sentence a card: shown only where that card has nothing to send.
   const NC_EMPTY = { personal: '오늘 보낼 개인톡이 없어요.', class: '오늘 보낼 학급 단체톡이 없어요.', parents: '오늘 학부모에게 보낼 안내가 없어요.', both: '오늘 보낼 개인톡·학급 단체톡이 없어요.' };
-  const NC_OFF = 'Google Chat 안내를 꺼 두었어요 (연결 → Brity 메신저)';
+  const NC_OFF = 'Google Chat 안내를 꺼 두었어요 (기본 설정 → 메신저 내 단축키 입력 후 생성)';
   // The card's one stylesheet: the preview, the capture and the drawn fallback all use this text. Colours are
   // app.css tokens only, with the meanings of the 종합 정리 card (SUMMARY-COLOR-01): red is a date, a time or a
   // deadline, navy a key word and the card's own head, orange a 주의.
@@ -5320,7 +5852,7 @@
   // A row that can go out now, and a row [삭제] can take off the list.
   const ncReady = row => !row.sending && !row.unknown && !row.unread && !row.empty && (row.kind !== 'personal' || row.students.length > 0);
   const ncPickable = row => !row.sending && !row.unknown && !row.unread && !row.empty && !row.resume;
-  // The tab's count and the Home tile's "+1": the notices the teacher can send now. A 개인톡 row counts only when the
+  // The tab's count: the notices the teacher can send now. A 개인톡 row counts only when the
   // server can send it, a 학부모 row only when a guardian has an address, and a resume row never (nothing is asked).
   function ncOpenCount(D, daily) {
     if (!daily || daily.failed) return 0;
@@ -5380,7 +5912,7 @@
       if (rows.some(r => r.empty)) return no('안내에 적힌 이름을 이 반 명단에서 찾지 못해 보낼 학생이 없어요.');
       if (daily.failed) return { text: '이 PC의 안내 기록을 읽지 못했어요.' };
       if (daily.making) return no('내용 요약정리를 만드는 중이에요.');
-      if (!daily.autoOutline && !daily.notes.length) return no('내용 요약정리를 꺼 두어 안내가 만들어지지 않아요 (연결 → Brity 메신저)');
+      if (!daily.autoOutline && !daily.notes.length) return no('내용 요약정리를 꺼 두어 안내가 만들어지지 않아요 (기본 설정 → 메신저 내 단축키 입력 후 생성)');
       return no(none, true);
     };
     const st = { personal: state('학생', B.personal, NC_EMPTY.personal), cls: state('학생', B.cls, NC_EMPTY.class), parents: state('학부모', B.parents, NC_EMPTY.parents) };
@@ -5399,7 +5931,7 @@
       both: ro || (!why.cls || !why.personal ? null : st.cls && st.cls.empty && st.personal && st.personal.empty ? no(NC_EMPTY.both, true) : st.cls && st.cls.empty ? why.personal : why.cls) };
   }
   const ncRoomWhy = chat => (chat !== undefined && chat?.groupState !== 'ready'
-    ? { text: ['not-selected', 'missing'].indexOf(chat?.groupState) >= 0 ? '학급 단체톡이 연결되지 않았어요. 연결 → 출결에서 연결해 주세요.' : '학급 단체톡을 확인하지 못했어요. 창 위쪽 [새로 읽기] 버튼(↻)을 눌러 주세요.' } : null);
+    ? { text: ['not-selected', 'missing'].indexOf(chat?.groupState) >= 0 ? '학급 단체톡이 연결되지 않았어요. 기본 설정 → 출결 업무에 필요한 Google 항목에서 연결해 주세요.' : '학급 단체톡을 확인하지 못했어요. 창 위쪽 [새로 읽기] 버튼(↻)을 눌러 주세요.' } : null);
   // This PC's notices of today, read again whenever the server data was read again, whenever a dialog changed this
   // PC's record (ncTouch), and every few seconds while a 내용정리 is being made or a notice is being sent.
   const ncWatch = new Set();
@@ -5756,7 +6288,7 @@
     if (n('notAttempted') || n('rejected')) more.push('[' + again + ']를 다시 누르면 아직 받지 못한 ' + who + '에게만 보내요.');
     if (n('rejected')) more.push('받지 않은 ' + who + '는 Google Chat이 그 주소를 받지 않은 경우예요. 학생·학부모 명단의 ' + mail + '을 확인해 주세요.');
     if (n('partly')) more.push('이미지 일부만 받은 ' + who + '에게는 다시 보내지 않아요. 나머지는 직접 전해 주세요.');
-    if (n('unknown')) more.push('확인 못 한 ' + who + '에게는 다시 보내지 않아요. 받았는지 홈의 [연결] → 출결에서 정해 주세요.');
+    if (n('unknown')) more.push('확인 못 한 ' + who + '에게는 다시 보내지 않아요. 받았는지 홈의 [기본 설정 → 출결 업무에 필요한 Google 항목]에서 정해 주세요.');
     const results = (Array.isArray(body.results) ? body.results : []).filter(x => x && NC_GUARD_CHIP[x.status]);
     return { tone: n('recipients') && n('sent') === n('recipients') ? 'ok' : 'warn', text, more, outcome: reached ? 'sent' : 'none', results,
       // One who already had it counts as reached in this PC's record: the next press does not go to them.
@@ -5971,7 +6503,7 @@
       <div class=${'att-notice att-nc-line att-' + V.tone} role="status">${V.head}</div>
       ${V.lines.length ? html`<div class="att-results att-nc-res">${V.lines.map((l, k) => html`<div class="att-result att-ns-prob" key=${k}><span class="att-result-who">${l.who || '—'}</span>
           <span class="att-ns-why">${l.why}</span><span class="att-result-st"><${Chip} tone=${l.chip[0]}>${l.chip[1]}</${Chip}></span></div>`)}</div>` : null}
-      ${V.unsure ? html`<p class="att-faint att-nc-warn">결과를 확인하지 못한 사람은 받았는지 홈의 [연결] → 출결에서 정해 주세요.</p>` : null}
+      ${V.unsure ? html`<p class="att-faint att-nc-warn">결과를 확인하지 못한 사람은 받았는지 홈의 [기본 설정 → 출결 업무에 필요한 Google 항목]에서 정해 주세요.</p>` : null}
       ${(result || []).some(x => x.held) ? html`<p class="att-faint att-nc-warn">보내지 않은 안내는 목록에 그대로 있어요. 위 문제가 풀린 뒤 다시 보내 주세요.</p>` : null}
       <${Foot}><${CancelBtn} ctx=${ctx} label="닫기" /></${Foot}>`;
     }
@@ -6075,7 +6607,7 @@
     if (x.phase === 'CONFIRMED_REJECTED' && x.role === 'guardian') return ['warn', 'Chat 불가', 'Google이 받지 않았어요. [링크 복사·QR 코드]로 보내 주세요.'];
     if (x.phase === 'CONFIRMED_REJECTED') return ['warn', '보내지 못함', sendErrorText(x.code)];
     if (x.phase === 'released') return ['muted', '보내지 않음', '다시 보낼 수 있어요.'];
-    return ['warn', '결과 확인 필요', links ? '' : '학생이 받았는지 확인하지 못했어요. 홈의 [연결] → 출결에서 확인해 주세요.'];
+    return ['warn', '결과 확인 필요', links ? '' : '학생이 받았는지 확인하지 못했어요. 홈의 [기본 설정 → 출결 업무에 필요한 Google 항목]에서 확인해 주세요.'];
   }
   function SendResults(p) {
     const lines = p.results.map(x => ({ x, r: sendResultLine(x, p.greetings, p.links) }));
@@ -6131,9 +6663,9 @@
     uiEvent(opts, 'mount');
     container.textContent = '';
     render(html`<${TopBoundary} opts=${opts}><${App} opts=${opts} /></${TopBoundary}>`, container);
-    return { read() { opts.controller.current?.read?.(); }, canLeave() { return !opts.controller.current || opts.controller.current.canLeave(); }, hasDialog() { return !!opts.controller.current?.hasDialog(); }, unmount() { uiEvent(opts, 'unmount'); render(null, container); container.textContent = ''; } };
+    return { read() { opts.controller.current?.read?.(); }, close() { opts.controller.current?.close?.(); }, jump(tab) { opts.controller.current?.jump?.(tab); }, welcome() { opts.controller.current?.welcome?.(); }, canLeave() { return !opts.controller.current || opts.controller.current.canLeave(); }, hasDialog() { return !!opts.controller.current?.hasDialog(); }, unmount() { uiEvent(opts, 'unmount'); render(null, container); container.textContent = ''; } };
   }
-  return { mount, homeSummary, connectWork, forget };
+  return { mount, connectWork, forget };
  }
  const attendance = createAttendanceModule();
  const cards = {};

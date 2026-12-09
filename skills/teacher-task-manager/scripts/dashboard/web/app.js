@@ -39,18 +39,10 @@ const S = {
   progress: null,            // capture_progress 스냅샷 (active일 때만)
   lastLiveStep: null,        // 실패 시 어느 단계에서 멈췄는지 표시용
   doneShown: "",             // 결과 카드를 이미 보여준 run_id
-  caps: null,                // capture_board_page 목록 — 메시지 한 건이 한 줄 (null=미로딩)
-  capsPage: 1,
-  capsRestore: false,        // NOTE-SYNC-01: 다른 컴퓨터에서 처리한 쪽지를 가져오는 중 (board page의 restore.state === "running")
-  capPicks: new Set(),       // NOTE-MERGE-01: 통합하려고 고른 쪽지의 source_hash — 쪽을 넘겨도 남는다
-  mergeAsk: null,            // 통합 확인 창 {hashes, plan}
-  capsTotalPages: 0,
-  capsLoading: false,
-  capDetail: null,           // 열어 둔 메시지 창 {sourceHash, when, tab, phase, data}
-  freshWhen: "",             // "방금" 배지를 달 기록의 when
+  noteRestore: null,         // NOTE-SYNC-01: 다른 컴퓨터에서 처리한 쪽지를 가져오는 중인지 (board page의 restore.state, null=이 세션에서 아직 안 읽음)
   fieldIssues: {},           // target -> {key, target, message, tab}
   connectTab: "ai",          // ai | messenger | attendance (CONNECT-AI-TAB-01: the AI tab comes first)
-  classYear: null,           // 서버의 학년도 읽기 하나 — 홈 타일, 출결 탭, 출결 창과 Google Chat 보내기 창이 함께 쓴다
+  classYear: null,           // 서버의 학년도 읽기 하나 — 홈의 연결 점검, 출결 탭, 출결관리 창이 함께 쓴다
   classTaskSaving: false,    // Google Tasks 목록을 연결하는 중
   workspaceGuideOpen: false,   // 1단계 "화면에서 찾기"로 뜨는 구글 워크스페이스 위치 캡처
   chatStatus: null,          // attendance_chat_status 응답 (null=미조회, "loading"=질의 중)
@@ -82,36 +74,13 @@ function attendanceUiEnabled() {
   return S.info?.features?.attendance_ui_enabled === true;
 }
 
-// Structural diagnostics only. Recording must never interrupt the screen or create another rejection.
-function logAttendanceUiDiagnostic(event) {
-  try {
-    const api = window.pywebview?.api;
-    if (typeof api?.log_attendance_ui_event !== "function") return;
-    const result = api.log_attendance_ui_event(event);
-    if (result && typeof result.catch === "function") result.catch(() => {});
-  } catch (_) { /* Diagnostics are best effort and contain no user text. */ }
-}
-window.addEventListener("error", event => {
-  try {
-    logAttendanceUiDiagnostic({ event: "page_exception", stage: "error",
-      errorType: event.error?.name || "Unknown", script: String(event.filename || "").split(/[\\/]/).pop().split(/[?#]/)[0],
-      line: event.lineno, column: event.colno });
-  } catch (_) { /* Do not turn diagnostic extraction into a page error. */ }
-});
-window.addEventListener("unhandledrejection", event => {
-  try {
-    logAttendanceUiDiagnostic({ event: "page_exception", stage: "unhandledrejection",
-      errorType: event.reason instanceof Error ? event.reason.name : "Unknown" });
-  } catch (_) { /* Never inspect a rejection's text or stack. */ }
-});
+// WIN-TOOL-01: the request to the bridge, its error and the structural diagnostics are in tm-wire.js, which the
+// tool windows load too. Recording a diagnostic never interrupts the screen or creates another rejection.
+const logAttendanceUiDiagnostic = window.TMWire.diagnostic;
+window.TMWire.watchPageErrors();
 
 /* ---------- bridge ---------- */
-class AppIssueError extends Error {
-  constructor(issue) {
-    super(issue?.message || issue?.title || "작업을 마치지 못했어요.");
-    this.issue = issue || null;
-  }
-}
+const AppIssueError = window.TMWire.AppIssueError;
 let accountWireToken = null;
 let accountUiEpoch = 0;
 let accountProfileNeedsReload = false;
@@ -190,7 +159,6 @@ function callBridge(name, ...args) {
   const currentReadContext = () => ["attendance_status", "attendance_status_cached"].includes(name)
     ? googleListContext() : chatReadContext();
   const readContext = ATTENDANCE_READ_METHODS.has(name) ? currentReadContext() : null;
-  const api = window.pywebview.api;
   const expectedToken = accountWireToken ? [...accountWireToken] : null;
   const requestArgs = JSON.parse(JSON.stringify(args));
   const stillCurrent = () => {
@@ -200,16 +168,7 @@ function callBridge(name, ...args) {
   const send = async () => {
     for (let attempt = 0; attempt < attempts; attempt++) {
       stillCurrent();
-      const pending = typeof api.account_call === "function"
-        ? api.account_call(name, requestArgs, expectedToken) : api[name](...requestArgs);
-      let timer, response;
-      try {
-        response = await (ATTENDANCE_TIMED_READS.has(name) ? Promise.race([pending,
-          new Promise((_, reject) => {
-            timer = setTimeout(() => reject(new Error("목록 응답을 기다리는 시간이 지났어요.")), 120000);
-          }),
-        ]) : pending);
-      } finally { if (timer) clearTimeout(timer); }
+      const response = await window.TMWire.request(name, requestArgs, expectedToken, ATTENDANCE_TIMED_READS.has(name) ? 120000 : 0);
       stillCurrent();
       if (!pendingReadResponse(name, response) || attempt === attempts - 1) return response;
       if (expectedToken && Array.isArray(response.session)
@@ -236,9 +195,17 @@ function callBridge(name, ...args) {
       accountWireToken = res.session;
       if (previous && JSON.stringify(previous) !== JSON.stringify(res.session)) {
         accountUiEpoch += 1;
+        closeToolWindows();   // WIN-TOOL-01: what a tool window shows belongs to the session that ended (C6·C8)
         if (previous[0] !== res.session[0]) {
           accountProfileNeedsReload = true;
           clearAccountScreen();
+        } else {
+          // RELOGIN-PROFILE-01: the same account signed in again (new generation). Home read the
+          // profile while signed out and was answered {} (_signed_out_read); that is not this
+          // session's profile, so Home reads it again (name in the greeting, the homeroom tiles).
+          // The notes board was answered an empty page the same way, so it is read again too.
+          S.profileCache = null;
+          S.noteRestore = null;
         }
       }
     }
@@ -264,10 +231,7 @@ function clearAccountScreen() {
   clearGoogleDependentState();
   S.draft = { profile: {}, grid: null, bridge: {} };
   S.profileCache = null;
-  S.caps = null;
-  S.capPicks.clear(); S.mergeAsk = null;   // another account's rows are never merged
-  S.capDetail = null; capDetailRequest += 1;
-  if (S.mode === "message") S.mode = "home";
+  S.noteRestore = null;
   S.progress = null;
   S.doneShown = "";
   S.applyResults = null;
@@ -281,6 +245,7 @@ function clearAccountScreen() {
   forgetAccountSettingsScreen();  // ACCT-SYNC-01: the notice and the read status belong to one account
   // The window closes through this handling (SCREENS, `Account changed`).
   leaveAttendanceWindow();
+  closeToolWindows();
   attendanceSessionEnded = false;
 }
 
@@ -296,11 +261,11 @@ function reloadAccountProfile() {
     // before the saved screen is adopted. If it cannot close (a save failed, the roster is busy)
     // it stays with its reason and the reread waits: the next account check or closing the
     // window reads again.
-    if (["edit", "about", "message"].includes(S.mode)) {
+    if (["edit", "about"].includes(S.mode)) {
       let closed = false;
       try { closed = await closeWindow(true); } catch (error) { console.error(error); }
       if (epoch !== accountUiEpoch) return false;
-      if (closed !== true || ["edit", "about", "message"].includes(S.mode)) return false;
+      if (closed !== true || ["edit", "about"].includes(S.mode)) return false;
     }
     // ACCT-SYNC-01: after a sign-in the account's saved settings are being read. The wizard is not
     // drawn meanwhile; a restore answers Home (appInfoAfterSettingsCheck).
@@ -336,17 +301,10 @@ async function callWithLocalRecovery(action) {
 }
 
 /* ---------- 렌더 유틸 ---------- */
-function esc(text) {
-  return String(text == null ? "" : text)
-    .replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;").replaceAll("'", "&#39;");
-}
+// esc() and badge() are in tm-wire.js (the 도우미 window's notes.js draws with them too).
+const { esc, badge } = window.TMWire;
 function icon(name, cls) {
   return `<svg class="ic ${cls || ""}"><use href="#ic-${name}"/></svg>`;
-}
-function badge(kind, label) {
-  const mark = { g: "✓", y: "·", r: "✕", n: "·" }[kind] || "·";
-  return `<span class="badge ${kind}">${mark} ${esc(label)}</span>`;
 }
 function root() { return document.getElementById("app"); }
 
@@ -529,33 +487,62 @@ function handleCaughtError(error, request) {
    to close it (owner 2026-12-07 「나중에 버튼 빼」): no [나중에], no Esc, no backdrop click. It stays
    until a sign-in ends, so it must never be drawn on anything less than a confirmed logout. It is
    drawn on Home only: an open card window first closes through its own door
-   (reloadAccountProfile), so no typed input is lost under it. */
-let signinFromSignoutCard = false;
+   (reloadAccountProfile), so no typed input is lost under it.
+   SIGNIN-STANDALONE-01 (owner 2026-12-07 「그냥 구글 로그인 누르면 그냥 구글 로그인인 거야」): the card's
+   button starts the sign-in on Home; the 설정 window does not open. While that sign-in runs the
+   card stays and draws the same wait panel as 설정 (loginWaitHtml: address, code entry, [취소]),
+   and what the sign-in answered (cancelled, failed, server not reached) is drawn on the card. */
+let signinFromSignoutCard = false;   // the running sign-in was started on Home's card (set by startSignin only)
+function signinOnHomeCard() {
+  return S.mode === "home" && signinFromSignoutCard && Boolean(S.login) && !S.login.logging_out;
+}
 function signedOutConfirmed(g = S.google) {
   return Boolean(g && !g.logged_in && g.login_state === "logged_out" && !googleAuthCheckFailed(g) && !g.local_settings_error);
 }
 function signoutCardVisible() {
+  if (signinOnHomeCard()) return true;
   return S.mode === "home" && S.info?.signed_out === true && signedOutConfirmed()
     && !S.login && !bootIdentityPending && !googleLoginVerificationPending;
 }
+// The label is the caller's fixed Korean. BTN-GOOGLE-01: every button that starts a Google sign-in.
+function googleSigninButtonHtml(action, label) {
+  return `<button type="button" class="btn-google" data-action="${action}" data-busy-text="진행 중…">${label}</button>`;
+}
 function signoutCardHtml() {
   if (!signoutCardVisible()) return "";
-  return `<div class="mg-overlay signout-card"><section class="mg-dialog" role="dialog" aria-modal="true" aria-labelledby="signout-title">
-    <h2 id="signout-title">로그아웃되었어요</h2>
+  const dialog = inner => `<div class="mg-overlay signout-card"><section class="mg-dialog" role="dialog" aria-modal="true" aria-labelledby="signout-title">${inner}</section></div>`;
+  // The same titles and wait panel as the sign-in screen of 설정 and wizard step 2.
+  if (S.login) return dialog(`<h2 id="signout-title">Google 로그인을 확인하고 있어요</h2>
+    <p class="mg-say">브라우저에서 Google 로그인을 마치면 이 화면에 자동으로 반영돼요.</p>
+    ${bannerHtml(true)}${loginWaitHtml()}`);
+  // The server did not answer the start of a sign-in: nothing changed, here or there (grey, one retry).
+  const unreachable = S.loginUnreachable ? `<p class="mg-say signout-wait">${SERVER_UNREACHABLE_TEXT}</p>` : "";
+  // bannerHtml(true): what the last sign-in answered (cancelled, failed and why, browser not opened).
+  return dialog(`<h2 id="signout-title">로그아웃되었어요</h2>
     <p class="mg-say">Google로 로그인하면 다시 쓸 수 있어요.</p>
-    <div class="mg-btns"><button type="button" class="btn" data-action="signout-login" data-busy-text="진행 중…">Google로 로그인</button></div></section></div>`;
+    ${bannerHtml(true)}${unreachable}
+    <div class="mg-btns">${googleSigninButtonHtml("signout-login", S.loginUnreachable ? "다시 시도" : "Google로 로그인")}</div>`);
 }
 // A status answer that changes whether the card belongs on Home repaints Home (card and tiles).
 function paintSignoutCard() {
   if (S.mode === "home" && signoutCardVisible() !== Boolean(document.querySelector("#app .signout-card"))) render();
 }
-function bannerHtml() {
+function bannerHtml(onSignoutCard = false) {
+  // SIGNIN-STANDALONE-01: while Home's sign-out card is drawn, the card draws what a sign-in
+  // answered (banner, problem panel, link fallback), because Home's band is under the card. Home's
+  // band keeps only its own two lines about the logout, so nothing is drawn twice.
+  const cardDrawn = S.mode === "home" && signoutCardVisible();
+  if (onSignoutCard !== cardDrawn) {
+    if (onSignoutCard) return "";
+    return [SIGNED_OUT_HOME_TEXT, SIGNIN_AGAIN_HOME_TEXT].includes(S.banner?.text)
+      ? `<div class="banner ${S.banner.kind}"><span>${esc(S.banner.text)}</span></div>` : "";
+  }
   const localSettings = S.google?.local_settings_error
     ? `<div class="banner error"><span><b>이 컴퓨터의 설정을 확인해 주세요.</b> ${esc(S.google.local_settings_error)}</span>${inSettingsWindow() ? "" : settingsRecheckButtonHtml()}</div>`
     : "";
   // 기록 폴더를 여는 단추는 두지 않는다. 폴더만 열릴 뿐 거기서 뭘 하라는 안내가 없고,
   // 그 폴더에 보이는 파일은 Gemini API key가 든 settings.json이다 (2026-07-30 사용자 결정).
-  const banner = S.banner
+  const banner = S.banner && !(onSignoutCard && [SIGNED_OUT_HOME_TEXT, SIGNIN_AGAIN_HOME_TEXT].includes(S.banner.text))
     ? `<div class="banner ${S.banner.kind}"><span>${esc(S.banner.text)}</span></div>`
     : "";
   const fallback = S.externalLinkFallback
@@ -587,7 +574,7 @@ const FIELD_MESSAGES = {
   "gemini_api_key": "Gemini 연결 API 키가 입력되지 않았어요. 발급받은 값을 붙여넣어 주세요.",
   "openai_api_key": "OpenAI (GPT) API 키가 입력되지 않았어요. 발급받은 값을 붙여넣어 주세요.",
   "anthropic_api_key": "Anthropic (Claude) API 키가 입력되지 않았어요. 발급받은 값을 붙여넣어 주세요.",
-  "google-login": "Google 로그인이 필요해요. 설정에서 Google 계정으로 로그인해 주세요.",
+  "google-login": "Google 로그인이 필요해요. [기본 설정 → Google 계정 로그인]에서 Google 계정으로 로그인해 주세요.",
 };
 // 사용자가 직접 고치는 입력칸의 name — 편집 중엔 저장된 점검 대신 현재 입력을 본다.
 const EDITABLE_TARGETS = new Set([
@@ -941,6 +928,7 @@ function adoptGoogleStatus(status) {
     attendanceReturnPending = false;
   }
   S.google = status;
+  if (signedOutConfirmed(status)) closeToolWindows();   // WIN-TOOL-01: no 출결관리 window over a signed-out Home
   // The server ended this PC's session, so it is signed out here, and a restart would open step 2
   // with 다시 로그인. The account token keeps the email, so nothing else rereads the screen. The
   // open attendance window keeps its band and its last data until it closes (G1).
@@ -1188,7 +1176,7 @@ function attendanceWizardGateMessage() {
   if (year.phase === "failed") return year.detail || "확인하지 못했어요";
   if (year.pendingWrite) return attendanceUnknownText();
   if (!classTaskLinkedAsChosen(year)) return String(S.draft.profile["담임안내Tasks목록ID"] || "").trim()
-    ? "Google Tasks 목록의 [연결]을 눌러 주세요." : "Brity 메신저 탭에서 조종례 전달 Tasks 목록을 골라 주세요.";
+    ? "Google Tasks 목록의 [연결]을 눌러 주세요." : "[기본 설정 → Calendar · Tasks]에서 조종례 전달 Tasks 목록을 골라 주세요.";
   if (year.taskState === "pending") return "출결 항목을 확인하고 있어요.";
   if (year.taskState === "unavailable") return "저장된 할 일 목록을 사용할 수 없어요. 접근 권한을 확인하거나 다른 목록을 골라 주세요.";
   // Not read or not readable now: the Tasks row says the same, and ↻ or [다음] reads it again (C6, C8).
@@ -1518,20 +1506,15 @@ function pollLogin(delay = 1000) {
   }, delay);
 }
 bindActions({
-  "gws-login": () => { signinFromSignoutCard = false; return startSignin("gws_login_start"); },
-  // SIGNOUT-CARD-01: Home's card starts the same sign-in as 설정's button. A sign-in lives on the
-  // settings window (its wait panel and [취소]; render() cancels one elsewhere), so that opens first.
-  // [취소] of a sign-in started here closes that window again, so the teacher is back at the card.
-  "signout-login": async () => {
-    if (!inSettingsWindow()) await openCard("settings");
-    if (!inSettingsWindow() || S.login) return;
-    const started = actions["gws-login"]();
-    signinFromSignoutCard = true;
-    await started;
-  },
+  "gws-login": () => startSignin("gws_login_start"),
+  // SIGNIN-STANDALONE-01: Home's card starts the same sign-in as 설정's button, on Home. The 설정
+  // window does not open; the card draws the wait panel and [취소], and render() keeps this sign-in
+  // while Home stays (signinOnHomeCard).
+  "signout-login": () => (S.mode === "home" ? startSignin("gws_login_start", true) : undefined),
   // 권한 다시 승인: the same browser steps from the session; this PC's family continues (SIGN-IN).
   "reauthorize-google": async () => {
-    if (!(S.mode === "edit" && S.edit === "settings") && !(S.mode === "wizard" && S.step === 2)) {
+    // SETUP-WIN-01: the sign-in shows on the Google 계정 로그인 screen of the 기본 설정 window.
+    if (!(S.mode === "edit" && S.edit === "settings" && setupRowNow() === "google") && !(S.mode === "wizard" && S.step === 2)) {
       await actions["goto-settings"]();
     }
     await startSignin("gws_reapprove_start");
@@ -1602,7 +1585,6 @@ bindActions({
       if (result.cancelled) {
         S.login = null;
         setBanner("warn", "로그인을 취소했어요. 다시 시도할 수 있어요.", "google-login");
-        if (signinFromSignoutCard && inSettingsWindow()) { signinFromSignoutCard = false; await closeWindow(); }
       } else {
         // Completion may beat Cancel. Display the actual account result rather
         // than claiming that a completed login was cancelled.
@@ -1621,8 +1603,9 @@ bindActions({
     }
   },
 });
-async function startSignin(method) {
+async function startSignin(method, onHomeCard = false) {
   if (S.login) return;
+  signinFromSignoutCard = onHomeCard === true;
   if (googleLoginVerificationPending) {
     await pollLoginOnce(beginIssueRequest(false));
     return;
@@ -1724,8 +1707,10 @@ function stepIdentity() {
 }
 function syncProfileFields() {
   Object.assign(S.draft.profile, readFields(IDENTITY_FIELDS.filter(name => document.querySelector(`[name="${name}"]`) && !document.querySelector(`[name="${name}"]`).disabled)));
-  S.draft.profile["학교급"] = readRadio("학교급");
-  S.draft.profile["담임여부"] = readRadio("담임여부");
+  // SETUP-WIN-01: 내 정보 and 하루 일과 are two screens of the 기본 설정 window. A radio that is not on the
+  // screen is not read, so the 하루 일과 screen never blanks 학교급 or 담임 여부.
+  if (document.querySelector('[name="학교급"]')) S.draft.profile["학교급"] = readRadio("학교급");
+  if (document.querySelector('[name="담임여부"]')) S.draft.profile["담임여부"] = readRadio("담임여부");
   if (S.draft.profile["담임여부"] === "예" && !document.querySelector(`[name="담임학년"]`)?.disabled) {
     Object.assign(S.draft.profile, readFields(["담임학년", "담임반"]));
   }
@@ -2244,6 +2229,8 @@ function stepRoster() {
 }
 function timetableEditBody() {
   const active = S.timetableTab || "timetable";
+  // SETUP-WIN-01: the left menu chooses the screen; no tab row.
+  if (inSetupWindow()) return active === "roster" ? stepRoster() : active === "holidays" ? `<div id="attendance-card"></div>` : stepTimetable();
   return `<div class="connect-tabs timetable-tabs" role="tablist" aria-label="시간표와 명단"><button role="tab" aria-selected="${active === "timetable"}" class="connect-tab ${active === "timetable" ? "active" : ""}" data-action="timetable-tab" data-tab="timetable"><span class="tab-title">시간표</span></button><button role="tab" aria-selected="${active === "roster"}" class="connect-tab ${active === "roster" ? "active" : ""}" data-action="timetable-tab" data-tab="roster" ${isHomeroomTeacher() ? "" : "disabled"}><span class="tab-title">담임학급 학생·학부모 명단</span></button><button role="tab" aria-selected="${active === "holidays"}" class="connect-tab ${active === "holidays" ? "active" : ""}" data-action="timetable-tab" data-tab="holidays" ${isHomeroomTeacher() ? "" : "disabled"}><span class="tab-title">휴일·학사일정</span></button></div>${active === "roster" ? stepRoster() : active === "holidays" ? `<div id="attendance-card"></div>` : stepTimetable()}`;
 }
 document.addEventListener("input", event => {
@@ -2705,13 +2692,40 @@ function aiTableHtml(choice, rowsHtml, bottomHtml = "") {
    that is not drawn is not read from the screen, so it stays saved as it was. */
 // AI-ONE-CARD-01 (P6e, owner 2026-12-01): the key is a row of the one AI table (no 'API 키' sub-heading). `more` is
 // extra buttons at the end of the row's button group (the free Gemini choice puts 내 한도 보기 · 요금 페이지 열기 here).
+// SETUP-WIN-01 (owner 2026-12-08): one line — the key box, [키 확인] and [더보기]. 발급 페이지, 발급방법, 한도,
+// 요금 and the free-or-paid guide are in [더보기]. The chip shows only a check result (the orange line under an
+// empty box says the key is missing).
 function aiKeyRowHtml(d, provider, more = "") {
   const c = aiCompany(provider);
-  return rawRow(c.keyLabel, `${fieldInner(`${c.id}_api_key`, d?.[`${c.id}_api_key`] || "", { type: "password", placeholder: "붙여넣기" })}
-      <div class="ai-key-acts">${aiKeyBadgeHtml(d, c.id, true)}${aiLinkButton("발급 페이지 열기", c.keyUrl)}${c.id === "gemini"
-        ? `<button class="btn-tonal youtube" data-action="link-open" data-url="${esc(API_KEY_GUIDE_URL)}">${icon("youtube", "small")} 발급방법</button>` : ""}<button class="btn-tonal" data-action="check-key" data-provider="${c.id}"${S.aiChecking?.[c.id] ? " disabled" : ""}>${S.aiChecking?.[c.id] ? "확인 중…" : "키 확인"}</button>${more}</div>
-      <span class="ai-key-note">${esc(c.note)}</span>`);
+  const hasKey = Boolean(String(d?.[`${c.id}_api_key`] || "").trim());
+  const items = [
+    `<button type="button" class="att-mi" role="menuitem" data-action="link-open" data-url="${esc(c.keyUrl)}">발급 페이지 열기</button>`,
+    c.id === "gemini" ? `<button type="button" class="att-mi" role="menuitem" data-action="link-open" data-url="${esc(API_KEY_GUIDE_URL)}">발급방법</button>` : "",
+    aiLimitButtonHtml(c).replace('class="btn-tonal"', 'type="button" class="att-mi" role="menuitem"'),
+    `<button type="button" class="att-mi" role="menuitem" data-action="link-open" data-url="${esc(c.priceUrl)}">요금 페이지 열기</button>`,
+    c.id === "gemini" ? `<button type="button" class="att-mi" role="menuitem" data-action="ai-key-guide">무료 키와 결제한 키의 차이</button>` : "",
+  ].join("");
+  return rawRow(c.keyLabel, `<div class="ai-key-line">${fieldInner(`${c.id}_api_key`, d?.[`${c.id}_api_key`] || "", { type: "password", placeholder: "붙여넣기" })}
+      <div class="ai-key-btns">${hasKey ? aiKeyBadgeHtml(d, c.id, true) : ""}<button class="btn-tonal" data-action="check-key" data-provider="${c.id}"${S.aiChecking?.[c.id] ? " disabled" : ""}>${S.aiChecking?.[c.id] ? "확인 중…" : "키 확인"}</button>${more}${moreMenuHtml(items)}</div></div>`);
 }
+// [더보기] (MORE-MENU-01 look) for screens drawn by this file: the dots, and a menu that the next press anywhere closes.
+function moreMenuHtml(items) {
+  return `<span class="att-mwrap tm-more"><button type="button" class="att-more" data-action="more-toggle" aria-haspopup="menu" aria-expanded="false" title="더보기" aria-label="더보기"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg></button><span class="att-mmenu" role="menu" hidden>${items}</span></span>`;
+}
+bindActions({
+  "more-toggle": (el) => {
+    const menu = el.nextElementSibling;
+    const open = Boolean(menu?.hidden);
+    document.querySelectorAll(".tm-more .att-mmenu").forEach(m => { m.hidden = true; m.previousElementSibling?.setAttribute("aria-expanded", "false"); });
+    if (menu && open) { menu.hidden = false; el.setAttribute("aria-expanded", "true"); }
+  },
+  // The guide that was under the key (AI-ONE-CARD-01) opens and closes under the AI table.
+  "ai-key-guide": () => { S.aiGuideOpen = !S.aiGuideOpen; paintAiSection(true); },
+});
+document.addEventListener("click", (event) => {
+  if (event.target?.closest?.('[data-action="more-toggle"]')) return;
+  document.querySelectorAll(".tm-more .att-mmenu").forEach(m => { if (!m.hidden) { m.hidden = true; m.previousElementSibling?.setAttribute("aria-expanded", "false"); } });
+});
 // The free Gemini key guide (yellow box), drawn under the one AI table like the other choices' lines.
 function aiGeminiGuideHtml() {
   return `<div class="sheet-guide"><b>교육청 계정(goedu.kr)으로 발급받는 것을 권해요.</b> 결제를 연결하지 않은 키는 무료예요. 개인 계정(gmail.com)으로 발급받아도 같아요.
@@ -2918,8 +2932,8 @@ function aiCliSectionHtml(d, provider) {
   const missing = !busy && ["missing", "unverified"].includes(state);
   const missingLine = !missing ? ""
     : S.mode === "wizard" ? aiLineHtml(`${info.name || company.short}가 아직 설치되지 않았어요. Teacher Manager가 자동으로 설치해요. 7단계 [이 컴퓨터 설정]에서 진행 상황을 볼 수 있어요.`, "", true)
-    : aiLineHtml(`${info.name || company.short}가 아직 설치되지 않았어요. Teacher Manager가 자동으로 설치해요. [설정 열기]를 누르면 설정 창의 [AI CLI 설치하기]에서 진행 상황을 볼 수 있어요.`,
-      `<button class="btn-tonal" data-action="goto-settings">설정 열기</button>`, true);
+    // SETUP-WIN-01: the install box left the 기본 설정 window (nothing to press there), so no [설정 열기].
+    : aiLineHtml(`${info.name || company.short}가 아직 설치되지 않았어요. Teacher Manager가 자동으로 설치해요.`, "", true);
   // VERSION-NOTE-GONE-01 (owner 2026-12-01): the "version this app has not checked" line is not shown. It blocked
   // nothing; the log line of each call still carries the unverified-version word.
   const autoOn = S.aiInfo?.cli_auto_update !== false;
@@ -2984,8 +2998,8 @@ function geminiSectionHtml(d) {
     return `<option value="${esc(sent)}"${sent === effort ? " selected" : ""}>${esc(AI_EFFORT_NAMES[level] || level)}${known && !levels.includes(level) ? " — 이 모델은 지원하지 않음" : ""}</option>`;
   }).join("");
   // AI-ROWS-01: no general explanation under the row; only what is true of this model.
-  const effortHint = known && !known.length ? "이 모델은 AI 추론 강도를 고를 수 없어요."
-    : known ? "" : "이 모델이 지원하지 않는 강도는 기본 강도로 바꿔요.";
+  // SETUP-WIN-01 (owner 2026-12-08): no general line under the row either.
+  const effortHint = known && !known.length ? "이 모델은 AI 추론 강도를 고를 수 없어요." : "";
   // An analysis found that this model refuses the chosen effort and saved the default instead.
   const noticed = S.aiInfo?.effort_notice;
   const reset = S.aiEffortReset;
@@ -2997,23 +3011,22 @@ function geminiSectionHtml(d) {
   const effortRow = rawRow(AI_PICK_ROW_NAMES.effort, `<div class="field"><select name="${provider}_effort" aria-label="${AI_PICK_ROW_NAMES.effort}"${off}>${effortOptions}</select>${effortHint ? `<span class="hint">${effortHint}</span>` : ""}${effortNotice}</div>`);
   const fetched = String(S.aiInfo?.companies?.[provider]?.fetched_at || "");
   // AI-ONE-CARD-01 (P6e): the key is a row of the table now, above this line.
-  const noKey = hasKey ? "" : aiLineHtml(`${company.name} 키를 위의 칸에 넣고 [키 확인]을 눌러 주세요.`, "", true);
+  // SETUP-WIN-01: not twice — when the box shows its orange line, that line says it.
+  const noKey = hasKey || fieldError(`${provider}_api_key`) ? "" : aiLineHtml(`${company.name} 키를 위의 칸에 넣고 [키 확인]을 눌러 주세요.`, "", true);
   if (provider === "gemini") {
     // AI-KEY-04: Flash-Lite only. The effort row stays. FREE-LINE-01 (owner 2026-11-27): no free-limit sentence.
     // AI-ONE-CARD-01 (P6e, owner 2026-12-01): one card — choice, 추론 강도, the key row, and at its bottom the key
     // hint and the yellow guide; [내 한도 보기] [요금 페이지 열기] under the card at the right (owner: 표 바깥).
     const choice = aiChoiceParts(d, provider);
     return `<div id="ai-section"><div class="section-h section-head"><span>${AI_SECTION_TITLE}</span></div>
-    ${aiTableHtml(choice, effortRow + aiKeyRowHtml(d, provider), noKey + aiGeminiGuideHtml())}
-    <div class="ai-key-acts">${aiLimitButtonHtml(company) + aiLinkButton("요금 페이지 열기", company.priceUrl)}</div></div>`;
+    ${aiTableHtml(choice, effortRow + aiKeyRowHtml(d, provider), noKey + (S.aiGuideOpen ? aiGeminiGuideHtml() : ""))}</div>`;
   }
   // An API-key route saved before AI-ROWS-01 (not offered any more): the same one card.
   const choice = aiChoiceParts(d, provider);
   return `<div id="ai-section"><div class="section-h section-head"><span>${AI_SECTION_TITLE}</span></div>
     ${aiTableHtml(choice, modelRow + effortRow + aiKeyRowHtml(d, provider),
       noKey + (fetched ? aiLineHtml(`모델 목록 받은 때: ${fetched.slice(0, 16).replace("T", " ")}`) : "")
-      + aiLineHtml(aiCostText(provider, saved)) + aiLineHtml(aiLimitText(company, saved)))}
-    <div class="ai-key-acts">${aiLimitButtonHtml(company) + aiLinkButton("요금 페이지 열기", company.priceUrl)}</div></div>`;
+      + aiLineHtml(aiCostText(provider, saved)) + aiLineHtml(aiLimitText(company, saved)))}</div>`;
 }
 function syncGeminiDraft() {
   const values = readFields(AI_FIELD_NAMES);
@@ -3219,30 +3232,60 @@ function hotkeyOutUnusedFields() {
   }
   return unused;
 }
+// SETUP-WIN-01 (owner 2026-12-08): four large accordion cards. The head holds the group box (the whole group on or
+// off; some on shows the dash) and opens or closes the card; the card holds the boxes one by one. All four start
+// closed and stay as the teacher left them while the app runs (memory only). The boxes and what they save are the
+// same as before (HOTKEY-OUT-01).
+const hotkeyAccOpen = new Set();
 function hotkeyOutHtml() {
-  const box = (key, label, child) => {
+  const box = (key, label) => {
     const reason = hotkeyOutWhy(key), applies = !reason;
-    return `<label class="check${child ? " hk-child" : ""}${applies ? "" : " off"}"><input type="checkbox" data-hotkey-out="${key}"${applies && hotkeyOut(key) ? " checked" : ""}${applies ? "" : " disabled"}><span>${esc(label)}</span>${
+    return `<label class="hk-acc-row${applies ? "" : " off"}"><input type="checkbox" data-hotkey-out="${key}"${applies && hotkeyOut(key) ? " checked" : ""}${applies ? "" : " disabled"}><span>${esc(label)}</span>${
       applies ? "" : `<span class="hk-why">${esc(reason)}</span>`}</label>`;
   };
-  const group = (name, label) => {
+  const groupBox = (name, label) => {
     // A box that does not apply (not a homeroom teacher) is left out of the parent's state.
     const keys = HOTKEY_OUT_GROUPS[name].filter(hotkeyOutApplies);
     const on = keys.filter(hotkeyOut).length;
-    return `<label class="check"><input type="checkbox" data-hotkey-group="${name}"${keys.length && on === keys.length ? " checked" : ""}${on > 0 && on < keys.length ? ' data-hotkey-mixed="1"' : ""}${keys.length ? "" : " disabled"}><span>${esc(label)}</span></label>`;
+    return `<input type="checkbox" data-hotkey-group="${name}" aria-label="${esc(label)}"${keys.length && on === keys.length ? " checked" : ""}${on > 0 && on < keys.length ? ' data-hotkey-mixed="1"' : ""}${keys.length ? "" : " disabled"}>`;
   };
   const L = HOTKEY_OUT_LABELS;
-  // Four cells, two a row at the 연결 window's width (owner 2026-11-24: the list ran down the left
-  // and left the right side empty); one a row when the card is narrow. The boxes are the same.
+  const card = (id, head, mark, title, sub, body) => {
+    const open = hotkeyAccOpen.has(id);
+    return `<div class="hk-acc${open ? " open" : ""}" data-acc="${id}">
+      <div class="hk-acc-head"><label class="hk-acc-check">${head}</label>
+        <button type="button" class="hk-acc-btn" data-action="hk-acc" data-acc="${id}" aria-expanded="${open}">
+          <span class="hk-acc-mark">${mark}</span>
+          <span class="hk-acc-tx"><b>${esc(title)}</b>${sub ? `<small>${esc(sub)}</small>` : ""}</span>
+          ${icon("chevron-down", "hk-acc-chev")}
+        </button></div>
+      <div class="hk-acc-body">${body}</div></div>`;
+  };
+  const logo = (file) => `<img class="hk-acc-logo" src="assets/${file}" alt="">`;
+  const groupCard = (id, file, keys) => card(id, groupBox(id, L[id]), logo(file), L[id], keys.map(key => L[key]).join(" · "),
+    keys.map(key => box(key, L[key])).join(""));
+  const outline = hotkeyOutWhy("auto_outline");
   return `<div id="hotkey-out"><div class="section-h">${HOTKEY_OUT_TITLE}</div>
-    <div class="panel hk-out">
-      <div class="hk-cell">${group("cal", L.cal)}${box("out_work_calendar", L.out_work_calendar, true)}${box("out_school_calendar", L.out_school_calendar, true)}${box("out_drive_files", L.out_drive_files, true)}</div>
-      <div class="hk-cell">${group("task", L.task)}${box("out_work_tasks", L.out_work_tasks, true)}${box("out_homeroom_tasks", L.out_homeroom_tasks, true)}</div>
-      <div class="hk-cell">${group("chat", L.chat)}${box("out_chat_students", L.out_chat_students, true)}${box("out_chat_parents", L.out_chat_parents, true)}</div>
-      <div class="hk-cell">${box("auto_outline", L.auto_outline, false)}
-      <p class="hk-note">경기도교육청 Brity messenger에서 수신한 쪽지 내용을 한 눈에 알아보기 쉽게 첨부파일 내용을 포함해서 요약·정리해요.</p></div>
+    <div class="hk-accs">
+      ${groupCard("cal", "google-calendar.svg", ["out_work_calendar", "out_school_calendar", "out_drive_files"])}
+      ${groupCard("task", "google-tasks.svg", ["out_work_tasks", "out_homeroom_tasks"])}
+      ${groupCard("chat", "google-chat.svg", ["out_chat_students", "out_chat_parents"])}
+      ${card("outline", `<input type="checkbox" data-hotkey-out="auto_outline" aria-label="${esc(L.auto_outline)}"${!outline && hotkeyOut("auto_outline") ? " checked" : ""}${outline ? " disabled" : ""}>`,
+        icon("file", "hk-acc-ic"), L.auto_outline, "",
+        `<p class="hk-note">경기도교육청 Brity messenger에서 수신한 쪽지 내용을 한 눈에 알아보기 쉽게 첨부파일 내용을 포함해서 요약·정리해요.</p>`)}
     </div></div>`;
 }
+bindActions({
+  // The card opens or closes in place: no repaint, the boxes keep their focus.
+  "hk-acc": (el) => {
+    const card = el.closest(".hk-acc");
+    if (!card) return;
+    const open = !card.classList.contains("open");
+    if (open) hotkeyAccOpen.add(el.dataset.acc); else hotkeyAccOpen.delete(el.dataset.acc);
+    card.classList.toggle("open", open);
+    el.setAttribute("aria-expanded", String(open));
+  },
+});
 // The 가로줄 (some on) state of a parent box is a property, not an attribute: set after each paint.
 function markHotkeyGroups() {
   document.querySelectorAll("[data-hotkey-group]").forEach((el) => { el.indeterminate = el.dataset.hotkeyMixed === "1"; });
@@ -3311,7 +3354,6 @@ function linkSelectRow(idField, title, options, value, excludeId, savedName, pha
       <option value="">꺼 둠</option></select><span class="hint">${HOTKEY_OUT_UNUSED_NOTE}</span></div>`);
   }
   const filtered = options.filter((o) => o.id && o.id !== excludeId);
-  const savedOutsideList = value && !filtered.some((o) => o.id === value);
   const rows = filtered
     .map((o) => `<option value="${esc(o.id)}" ${o.id === value ? "selected" : ""}>${esc(o.name)}</option>`)
     .join("");
@@ -3320,7 +3362,9 @@ function linkSelectRow(idField, title, options, value, excludeId, savedName, pha
   return rawRow(title, `<div class="field${error ? " has-error" : ""}">
     <select name="${esc(idField)}" data-link-select${phase !== "ready" ? " disabled" : ""}${error ? ' aria-invalid="true"' : ""}>
       <option value="">${empty}</option>${rows}
-    </select>${savedOutsideList && phase !== "pending" ? '<p class="hint">저장된 선택은 보관하고 있어요. 현재 목록에서 확인한 뒤 연결해 주세요.</p>' : ""}${fieldNoteHtml(idField)}</div>`);
+    </select>${fieldNoteHtml(idField)}</div>`);
+  // CONN-SAVED-TEXT-01 (owner 2026-12-08): no grey line about a kept choice under the picker. The saved
+  // value is still kept in the profile (syncConnectFields); the row's own check says what to do.
 }
 function linkExistingRowsHtml(kind) {
   const cal = kind === "cal";
@@ -3392,7 +3436,7 @@ function watchNetworkStatus() {
 // The only re-read button is the ↻ refresh: the 연결 window title bar, or the
 // top right of setup step 8 (user decision 2026-09-28).
 function connectionRefreshHint() {
-  return `${S.mode === "wizard" ? "화면" : "연결 창"} 위쪽 [연결 상태 새로고침] 버튼(↻)을`;
+  return `${S.mode === "wizard" ? "화면" : "기본 설정 창"} 위쪽 [연결 상태 새로고침] 버튼(↻)을`;
 }
 function googleTargetCheckFailedMessage() {
   return `저장된 연결을 확인하지 못했어요. 선택은 그대로 두었어요. ${connectionRefreshHint()} 눌러 주세요.`;
@@ -3437,6 +3481,10 @@ function messengerTabHtml() {
     ? `<p class="sub">목록을 다시 확인하고 있어요</p>` : "";
   const unread = googleAuthCheckFailed(S.google) && S.google.server_unreachable
     ? `<div class="banner muted"><span>${SERVER_UNREACHABLE_TEXT}</span></div>` : "";
+  // SETUP-WIN-01: two screens of the 기본 설정 window — 메신저 내 단축키 입력 후 생성, and Calendar · Tasks.
+  if (inSetupWindow()) return setupRowNow() === "hotkeyout"
+    ? `<div class="connect-section">${hotkeyOutHtml()}</div>`
+    : `${listProgress}${unread}${listsErrorNoticeHtml()}${linkGroupSectionHtml("cal")}${linkGroupSectionHtml("task")}`;
   return `<div class="attendance-head"><div>
       <h2>메신저 내용을 어디에 등록할지 정해요</h2>
     </div></div>
@@ -3789,7 +3837,7 @@ function attendanceComingSoonHtml() {
   </div></div>`;
 }
 /* ---------- the year read, and step 8's `Google Tasks 목록` row ----------
-   One /v1/data/read (MAIN §7.1) is shared by the Home tile, this tab and the attendance window's
+   One /v1/data/read (MAIN §7.1) is shared by Home (the 연결 count, WORK-CONNECT-01), this tab and the attendance window's
    first paint. MAIN §7.14 names three rows for this tab: `결석신고서 서식` arrives with P4 and
    `학생 Google Chat 연결` with P3, so until then only the Tasks row is here. */
 const STALE_TEXT = "다른 컴퓨터에서 먼저 바뀌어 저장하지 않고 다시 읽었어요. 바뀐 내용을 확인한 뒤 다시 해 주세요.";
@@ -3876,13 +3924,14 @@ async function checkClassTaskList(context) {
   }
   if (context === googleListContext() && S.classYear?.context === context) S.classYear = { ...S.classYear, taskState: state };
 }
-// Only the row or tile that shows it changes: a background answer must not replace a form or
+// Only the row that shows it changes: a background answer must not replace a form or
 // a button under a click in progress (LOCK-01, LOCK-02).
 function paintClassYear() {
   if (S.banner?.topic === "attendance-gate" && attendanceWizardGateOpen()) { S.banner = null; render(); return; }
-  paintAttendanceTile();
   paintConnectionRefreshButton();
-  const row = document.querySelector("#class-task-row");
+  const slot = inSetupWindow() ? document.querySelector("#class-task-slot") : null;
+  if (slot) { if (slot.innerHTML !== setupClassTaskRowHtml()) slot.innerHTML = setupClassTaskRowHtml(); }
+  const row = slot ? null : document.querySelector("#class-task-row");
   if (row && S.connectTab === "attendance") replaceIfChanged(row, classTaskRowHtml());
   if (S.mode === "wizard" && S.step === 8) {
     const next = document.querySelector('.foot [data-action="go-next"]');
@@ -3910,7 +3959,7 @@ function classTaskRowHtml() {
   else {
     tone = "warn"; status = "연결 필요";
     if (chosen) button = `<button class="btn-tonal" data-action="class-task-link">연결</button>`;
-    else note = "Brity 메신저 탭에서 조종례 전달 Tasks 목록을 골라 주세요.";
+    else note = "[기본 설정 → Calendar · Tasks]에서 조종례 전달 Tasks 목록을 골라 주세요.";
     if (linked && year.taskState === "unavailable" && (!chosen || linked === chosen)) note = "저장된 할 일 목록을 사용할 수 없어요. 접근 권한을 확인하거나 다른 목록을 골라 주세요.";
   }
   const notice = year?.notice && !year.pendingWrite ? `<p class="hint attendance-chat-action-hint">${esc(year.notice)}</p>` : "";
@@ -3924,6 +3973,24 @@ function classTaskRowHtml() {
       <span class="svc-status ${tone}">${esc(status)}</span>
     </div>${note ? `<p class="hint attendance-chat-action-hint">${esc(note)}</p>` : ""}${notice}</div>`;
 }
+// SETUP-WIN-01: the row only while it is not linked, is waiting on a write, or could not be read; never while
+// it is linked or is being checked.
+function setupClassTaskRowHtml() {
+  const html = classTaskRowHtml();
+  return /svc-status (warn|muted)">(연결 필요|확인 필요|확인하지 못했어요)</.test(html) || html.includes('data-action="reauthorize-google"') ? html : "";
+}
+// SETUP-WIN-01 (owner 2026-12-08): choosing list 2 (조종례 담임 안내) on the Calendar · Tasks screen also links it
+// for the 출결 [Tasks에 추가]: one press of the old [연결], once per saved change, the same write (C7: one request
+// ID, a lost answer locks the row until ↻).
+async function linkClassTaskListAfterSave() {
+  if (!attendanceUiEnabled() || !isHomeroomTeacher() || !isGoogleReady(S.google)) return;
+  let year = currentClassYear();
+  if (!year) { await loadClassYear(true); year = currentClassYear(); }
+  const chosen = String(S.draft.profile[classTaskField] || "").trim();
+  const doc = year?.phase === "ready" ? year.answer?.yearDoc : null;
+  if (!doc || !chosen || doc.taskListId === chosen || year.pendingWrite || S.classTaskSaving) return;
+  await sendClassTaskList({ requestId: newRequestId(), version: doc.version, taskListId: chosen });
+}
 let wizardAttendanceEntered = false;
 function attendanceTabHtml() {
   if (!isHomeroomTeacher()) {
@@ -3936,6 +4003,9 @@ function attendanceTabHtml() {
   if (entry) wizardAttendanceEntered = true;
   if (entry || (!connectionRefreshActive() && isGoogleReady(S.google) && (!year || unchecked))) loadClassYear(true);
   const account = S.google?.user ? `<span class="account-chip">${esc(S.google.user)}</span>` : "";
+  // SETUP-WIN-01: the window title names this screen. The Tasks row is linked by choosing list 2 on the
+  // Calendar · Tasks screen (linkClassTaskListAfterSave), so it shows only when it needs the teacher.
+  if (inSetupWindow()) return `<div id="class-task-slot">${setupClassTaskRowHtml()}</div><div id="attendance-card"></div>`;
   return `<div class="attendance-head"><div><h2>출결 업무에 필요한 Google 항목</h2></div>
       <span class="attendance-head-right">${account}</span></div>
     ${classTaskRowHtml()}${S.mode === "edit" || (S.mode === "wizard" && S.step === 8) ? `<div id="attendance-card"></div>` : ""}`;
@@ -4033,8 +4103,8 @@ bindActions({
   "class-space-group-create": async () => {
     if (S.classGroupCreating || S.classSpaceSaving || S.classChatStart) return;
     if (!(await closeWindow(true))) return;
-    attendanceChatSetupPending = true;
-    openAttendanceWindow("chat");   // WIN-SPLIT-01: every Google Chat dialog opens in the Google Chat 보내기 window
+    // WIN-TOOL-01 (stage 3): the greeting is sent from 출결관리 (its log keeps greetings); the window opens on that dialog.
+    openToolWindow("attendance", { chatSetup: true });
   },
   "class-space-reload": async () => {
     S.spaceCreate = null;
@@ -4124,6 +4194,8 @@ function stepConnect() {
   }
   const body = S.connectTab === "attendance" ? (attendanceUiEnabled() ? attendanceTabHtml() : attendanceComingSoonHtml())
     : S.connectTab === "ai" ? aiTabHtml() : messengerTabHtml();
+  // SETUP-WIN-01: the left menu chooses the screen; no title, lead line or tab row.
+  if (inSetupWindow()) return body;
   return `
     ${wizardConnectHead("Google Workspace · AI 연결")}
     <p class="sub">Google 서비스를 연결하여 학교 업무를 자동화해요.</p>
@@ -4194,13 +4266,6 @@ async function provisionConnectTargets() {
 // 화면 기본값: C:\BrityWorks\BrityMessenger\download
 const DEFAULT_ATTACHMENT_FOLDER = "C:\\BrityWorks\\BrityMessenger\\download";
 
-function readinessRow(title, note, state, retryAction) {
-  const right = state && state.ready
-    ? `<span class="st ok">준비됐어요</span>`
-    : `<span class="badge y">설치 필요</span>` +
-      (retryAction ? `<button class="btn-tonal" data-action="${retryAction}" data-busy-text="준비 중…">다시 설치하기</button>` : "");
-  return `<div class="row"><span class="nameblock"><b>${esc(title)}</b><small>${esc(note)}</small></span><span class="row-actions">${right}</span></div>`;
-}
 let settingsStatusRequest = null;
 function hasCurrentSettingsStatusRequest() {
   return Boolean(settingsStatusRequest && ownsIssueRequest(settingsStatusRequest));
@@ -4426,16 +4491,10 @@ function paintSettingsRefreshButton() {
   const button = document.querySelector('.win-head [data-action="settings-refresh"]');
   if (button) button.outerHTML = settingsRefreshButtonHtml();
 }
+// SETUP-WIN-01 (owner 2026-12-08): the 컴퓨터 준비 rows (프로그램 실행 · 문서 읽기 · 화면 표시) are gone: they are
+// part of the installed program and the teacher has nothing to do with them.
 function computerSectionHtml(includeGoogle) {
-  const c = S.computer;
-  const rows = c
-    ? readinessRow("프로그램 실행 기능", "Teacher Manager를 실행해요", c.python)
-      + readinessRow("문서 읽기 기능", "PDF와 첨부 문서를 읽어요", c.documents)
-      + readinessRow("화면 표시 기능", "Teacher Manager 화면을 보여줘요", c.screen)
-    : `<div class="row"><span class="st">준비 상태를 확인하는 중이에요…</span></div>`;
-  return `<div class="section-h section-head"><span>컴퓨터 준비</span>${inSettingsWindow() ? "" : settingsRecheckButtonHtml()}</div>
-    <div class="panel">${rows}</div>
-    ${aiProgramsBoxHtml()}
+  return `${aiProgramsBoxHtml()}
     ${includeGoogle ? googleAccountSectionHtml(false) + devicesSectionHtml() + settingsCheckRowsHtml() : ""}`;
 }
 /* AI-INSTALL-01 (owner 2026-11-27): the three AI CLIs are installed by the app itself when it starts
@@ -4573,7 +4632,7 @@ bindActions({
 });
 function paintGoogleObservation() {
   // A background identity check must not replace an open form's unsaved input.
-  const background = (S.mode === "edit" && S.edit !== "settings") || S.mode === "about" || S.mode === "attendance" || S.mode === "message"
+  const background = (S.mode === "edit" && S.edit !== "settings") || S.mode === "about" || S.mode === "attendance"
     ? document.querySelector("#app > .body") : null;
   if (background && !accountProfileNeedsReload) {
     background.outerHTML = homeHtml(true);
@@ -4588,7 +4647,7 @@ function paintSettingsReadiness() {
   if (region && !accountProfileNeedsReload) {
     const messages = document.querySelector("#settings-status-messages");
     if (messages) messages.innerHTML = bannerHtml();
-    region.innerHTML = computerSectionHtml(true);
+    region.innerHTML = settingsRegionHtml();
     paintSettingsRefreshButton();
     const background = document.querySelector("#app > .body");
     if (background) background.outerHTML = homeHtml(true);
@@ -4602,7 +4661,7 @@ function googleLoginRowsHtml() {
   const loginError = fieldError("google-login");
   const errorNote = loginError ? `<span class="field-error">${esc(loginError)}</span>` : "";
   const logoutButton = `<button class="btn-quiet" data-action="gws-logout">로그아웃</button>`;
-  const loginButton = label => `<button class="btn-tonal" data-action="gws-login" data-busy-text="진행 중…">${label}</button>`;
+  const loginButton = label => googleSigninButtonHtml("gws-login", label);
   if (S.login) return row(`<span class="st">${S.login.phase === "redeeming" ? "로그인 확인 중…" : "진행 중…"}</span>`);
   if (googleObservationPending()) return row(`<span class="st">확인 중…</span>${g.logged_in ? logoutButton : ""}`);
   // The server did not answer the start of a sign-in: nothing changed, here or there.
@@ -4673,6 +4732,8 @@ async function loadDevices() {
   paintDevices();
 }
 function paintDevices() {
+  const region = inSetupWindow() && setupRowNow() === "devices" ? document.querySelector("#settings-readiness") : null;
+  if (region) { region.innerHTML = settingsRegionHtml(); return; }
   const section = document.querySelector("#devices-section");
   if (section) replaceIfChanged(section, devicesSectionHtml());
 }
@@ -4681,10 +4742,11 @@ function deviceLastUsedText(value) {
   if (!value || Number.isNaN(at.getTime())) return "";
   return `마지막 사용 ${at.getMonth() + 1}월 ${at.getDate()}일 ${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
 }
-function devicesSectionHtml() {
+function devicesSectionHtml(heading = true) {
   if (!inSettingsWindow() || !isGoogleReady(S.google)) return "";
   const read = S.devices?.context === googleListContext() ? S.devices : null;
-  const section = inner => `<div id="devices-section"><div class="section-h">로그인한 컴퓨터</div><div class="panel">${inner}</div></div>`;
+  // SETUP-WIN-01: on its own screen the window title names it.
+  const section = inner => `<div id="devices-section">${heading ? '<div class="section-h">로그인한 컴퓨터</div>' : ""}<div class="panel">${inner}</div></div>`;
   if (read?.phase === "failed") return section(`<div class="row"><span class="st">확인하지 못했어요</span></div>`);
   if (!read?.rows.length) return section(`<div class="row"><span class="st">확인 중…</span></div>`);
   const rows = read.rows.map(row => {
@@ -4693,9 +4755,8 @@ function devicesSectionHtml() {
     return `<div class="row"><span class="nameblock"><b>${esc(row.deviceLabel || "이름 없는 컴퓨터")}</b><small>${esc(note)}</small></span>
       <span class="row-actions"><button class="btn-quiet" data-action="${action}" data-family="${esc(row.familyId)}" data-busy-text="진행 중…"${S.devicesBusy ? " disabled" : ""}>이 컴퓨터 로그아웃</button></span></div>`;
   }).join("");
-  const others = read.rows.length > 1
-    ? `<div class="action-line"><button class="btn-quiet" data-action="devices-logout-others" data-busy-text="진행 중…"${S.devicesBusy ? " disabled" : ""}>다른 모든 컴퓨터에서 로그아웃</button></div>` : "";
-  return section(rows + others);
+  // DEVICES-LOGOUT-GONE-01 (owner 2026-12-07): no [다른 모든 컴퓨터에서 로그아웃]; each row keeps its own button.
+  return section(rows);
 }
 // One press sends once. Whatever came back, the list is read again and shows what is true now.
 async function endDeviceSessions(route) {
@@ -4712,7 +4773,6 @@ async function endDeviceSessions(route) {
 }
 bindActions({
   "device-logout": el => endDeviceSessions(`/v1/me/devices/${el.dataset.family}/revoke`),
-  "devices-logout-others": () => endDeviceSessions("/v1/me/devices/revoke-others"),
 });
 function accountAvatar(user) {
   const text = String(user || "G").trim();
@@ -4754,9 +4814,10 @@ function googleAccountDecisionHtml() {
   if (!ready) return `${account}<div class="banner warn">${esc(googleAuthorizationMessage(g))}</div>`;
   return account;
 }
-function googleAccountSectionHtml(includeRefresh) {
-  return `<div class="section-h section-head google-account-section-head"><span>Google 계정 준비</span>
-    <div class="google-account-actions">${includeRefresh ? settingsRecheckButtonHtml() : ""}</div></div>
+function googleAccountSectionHtml(includeRefresh, heading = true) {
+  // SETUP-WIN-01: on its own screen (Google 계정 로그인) the window title names it.
+  return `${heading ? `<div class="section-h section-head google-account-section-head"><span>Google 계정 준비</span>
+    <div class="google-account-actions">${includeRefresh ? settingsRecheckButtonHtml() : ""}</div></div>` : ""}
     <div class="panel">${googleLoginRowsHtml()}<p class="attendance-picture-guide"><button type="button" class="text-link" data-action="google-login-guide" data-preserve-issue="true">Google 로그인 방법 안내</button></p></div>
     ${googleAccountDecisionHtml()}
     ${loginWaitHtml()}`;
@@ -4833,18 +4894,13 @@ async function validateGoogleLogin() {
   if (!isGoogleReady(S.google)) return googleAuthorizationMessage(S.google);
   return "";
 }
-// Where the paid AI subscription is chosen: setup step 8's tab in the wizard, the 연결 window at Home.
-function aiPickWhereText() {
-  return S.mode === "wizard" ? "유료 AI 구독은 8단계 Google Workspace · AI 연결의 AI 연결 탭에서 골라요."
-    : "유료 AI 구독은 [연결 → AI 연결]에서 골라요.";
-}
-function settingsSectionHtml(d, includeGoogle = true) {
+function settingsSectionHtml(d, includeGoogle = true, readiness = null) {
   // 이 화면에서 확인: 제품에 포함된 Python · 문서 읽기 · Microsoft Edge WebView2
   ensureComputerStatus();
   if (d.autostart === undefined) d.autostart = true;
   if (d.error_reports_enabled === undefined) d.error_reports_enabled = true;
   ensureHotkeyState(d);
-  return `<div id="settings-readiness">${computerSectionHtml(includeGoogle)}</div>
+  return `<div id="settings-readiness">${readiness ?? computerSectionHtml(includeGoogle)}</div>
     <div class="section-h">${SETTINGS_ROW_NAMES.section}</div>
     ${formTable(
       hotkeyRow(d) +
@@ -4853,9 +4909,7 @@ function settingsSectionHtml(d, includeGoogle = true) {
       rawRow("오류 자동 보고",
         `<div class="field"><label class="check" style="margin:0"><input type="checkbox" name="error_reports_enabled" ${d.error_reports_enabled ? "checked" : ""}> 켜기</label><span class="hint">문제 화면이 뜨면 어느 작업에서 무엇이 잘못됐는지를 개발자에게 자동으로 보내요.</span></div>`) +
       attachmentFolderRow(d)
-    )}
-    <p class="hint">오래된 Excel·PowerPoint 파일(.xls·.ppt)은 Microsoft Office나 한컴오피스(한셀·한쇼)가 있으면 읽어요. 오래된 Word 파일(.doc)은 Microsoft Office가 없어도 프로그램이 직접 읽어요. 읽지 못한 파일은 빼고 처리한 뒤 알려 드려요.</p>
-    <p class="hint">메시지 본문과 읽어낸 첨부 내용은 분석을 위해 ${esc(aiCompany(aiProvider(d)).sendTo)} 전송돼요. ${aiIsCli(aiProvider(d)) ? "" : "사진과 스캔 PDF는 파일 화면도 함께 전송돼요. "}${aiPickWhereText()}</p>`;
+    )}`;
 }
 function stepSettings() {
   return `
@@ -4932,7 +4986,8 @@ bindActions({
     googleLoginResumeGeneration += 1;
     googleLoginResumeContext = captureGoogleResumeContext();
     if (S.mode === "wizard") { await goStepAsync(2); return; }
-    await openCard("settings");
+    if (S.mode === "edit" && S.edit === "settings") { await openSetupRow("google"); return; }
+    await openCard("settings", "google");
   },
   "attachment-folder-choose": async (_el, request) => {
     syncMessengerDraft();
@@ -5124,7 +5179,7 @@ function finishAiRows(d) {
   const shown = effort === "" && provider === "gemini" && aiModelEfforts(provider, aiModel(d, provider))?.includes("minimal") ? "minimal" : effort;
   rows += summaryRow(AI_PICK_ROW_NAMES.effort, AI_EFFORT_NAMES[shown] || shown);
   const keyed = String(d?.[`${provider}_api_key`] || "").trim();
-  return rows + summaryRow(company.keyLabel || "API 키", keyed ? "입력함" : "입력 안 함 — 나중에 [연결 → AI 연결]에서 넣어요");
+  return rows + summaryRow(company.keyLabel || "API 키", keyed ? "입력함" : "입력 안 함 — 나중에 [기본 설정 → AI 연결]에서 넣어요");
 }
 stepBodies[9] = function stepFinish() {
   const p = S.draft.profile, d = S.draft.bridge || {};
@@ -5343,7 +5398,11 @@ function connectIssues() {
       if (read && !currentListRows(kind).some(row => row.id === id)) {
         rows.push({...issue(key, field, read.phase === "pending" ? "현재 목록을 확인하고 있어요."
           : read.phase === "failed" && S.listsPermissionMissing ? GRANT_MISSING_TEXT
-          : `저장된 선택을 현재 목록에서 확인하지 못했어요. ${connectionRefreshHint()} 눌러 주세요.`, "messenger"),
+          // CONN-SAVED-TEXT-01 (owner 2026-12-08): a read list without the saved one asks to pick again
+          // (the picker shows 골라 주세요); a list not read says only that (C11): the banner above the
+          // pickers says which button reads it again, once.
+          : read.phase === "failed" ? "목록을 불러오지 못했어요."
+          : FIELD_MESSAGES[field], "messenger"),
           unread: read.phase === "failed"});
       }
     }
@@ -5440,7 +5499,7 @@ function effectiveChecks() {
       if (work.noEmail) parts.push(`Google 이메일 없는 학생 ${work.noEmail}명`);
       const text = parts.join(" · ");
       rows.push({key:"connect.attendance-work", label:"출결 확인할 일", card:"connect", tab:"attendance", target:"attendance-work",
-        ok:!work.count, detail:work.count ? text : "없음", fix:work.count ? `${text} — [연결] → 출결에서 확인해 주세요.` : ""});
+        ok:!work.count, detail:work.count ? text : "없음", fix:work.count ? `${text} — [기본 설정 → 출결 업무에 필요한 Google 항목]에서 확인해 주세요.` : ""});
     }
   }
   if (connectionRefreshActive()) rows.push({key:"connect.refresh", label:"연결", card:"connect",
@@ -5595,1483 +5654,39 @@ function liveCardHtml() {
   return `<div class="live-card ${result}"><div class="live-title">${esc(title)}</div>${ai}<div class="steps">${parts.join("")}</div>${msg}</div>`;
 }
 
-/* ---------- 처리한 메시지 게시판 (owner 2026-11-20) ----------
-   홈에는 메시지 한 건이 한 줄인 목록만 둔다. 줄을 누르면 메시지 창이 열리고, 원문·요약·
-   등록 내역과 인쇄는 그 창 안에 있다. 글·날짜·상태는 파이썬(capture_view)이 만들어 주고
-   화면은 받은 대로 그린다. 메시지에서 온 글은 esc()를 거친 글자로만 넣는다. */
-const CAP_PAGE_SIZE = 10;
-// BOARD-COLS-01 (owner 2026-11-27 「처리한 메시지에서 우선순위 열은 빼버려」): no 우선순위 column; 메시지 takes its width.
-// X2 (owner 2026-12-02): 처리한 때 and 등록 leave the board; 발신자(이름과 보낸 때) and 수신자 come in. The rows
-// keep the first-processing order (newest on top); the counts stay in the window's 등록내역 tab.
-const CAP_COLUMNS = ["상태", "메시지", "발신자", "수신자", "첨부"];
-// TAB-NAME-01 (owner 2026-11-26): the tab names.
-// MSG-NAMES-01 (owner 2026-11-27): the names of the third tab, its two cards, the file column and the
-// summary print button, each written once here.
-const CAP_NAMES = {
-  // LIST-NAME-01 (owner 2026-11-27): the one name of the Home list and of its window. X1 (owner 2026-12-02):
-  // without the leading 처리한.
-  list: "경기도교육청 Brity messenger 쪽지",
-  listDetail: "메시지 원문 · 첨부파일 포함 내용 요약정리 · Google Calendar & Tasks 등록내역 · 인쇄하기",
-  summaryTab: "첨부파일 포함 내용 요약정리",
-  originalPrint: "원문 - 인쇄하기",
-  recordTab: "Google Calendar & Tasks 등록내역",
-  itemsCard: "Google Calendar & Tasks에 등록한 내역",
-  filesCard: "Google Calendar에 등록한 쪽지 첨부파일",
-  // FILES-TITLE-01 (owner 2026-12-02 「그렇게 해라」): the same card when no calendar item was registered.
-  filesCardPlain: "쪽지 첨부파일",
-  fileColumn: "로컬 컴퓨터에 저장된 파일",
-  summaryPrint: "첨부파일 포함 정리내용 - 인쇄하기",
-};
-const CAP_TABS = [["original", "메시지 원문"], ["summary", CAP_NAMES.summaryTab], ["record", CAP_NAMES.recordTab]];
-function captureChip(status) {
-  const tone = ["g", "y", "r", "n"].includes(status?.tone) ? status.tone : "n";
-  return badge(tone, status?.label || "");
-}
-/* NOTE-MERGE-01 (owner 2026-12-02 쪽지 통합): a tick box leads every row and [통합] sits at the right end of the
-   card's head row. The box is its own control (ticking never opens the note); the rest of the row is one button
-   that opens the note, as before. The picks are kept by source_hash, so they stay when the page changes.
-   [통합] is always drawn: off with fewer than two picks. It asks Python for the plan (the notes in sending
-   order, or why they cannot be merged), shows the confirm window, and only then asks for the merge; the helper
-   removes what the picked notes registered and registers the merged note (capture_merge). */
-const MERGE_SAY = "선생님이 서로 연관된다고 판단한 여러 쪽지의 내용을 통합할 때 사용하는 기능입니다. 이미 Google Calendar나 Tasks에 등록한 내용은 삭제되고 통합한 내용을 새롭게 등록합니다.";
-const MERGE_NEED = "쪽지를 두 개 이상 골라 주세요";
-function mergeNo(no) { return `<span class="mg-no">${esc(no)}</span>`; }
-function capRowHtml(row) {
-  const fresh = S.freshWhen && row.when === S.freshWhen ? '<span class="badge b">방금</span>' : "";
-  const hash = String(row.source_hash || "");
-  const on = Boolean(hash) && S.capPicks.has(hash);
-  // NOTE-SYNC-01: a note whose registration another PC made is off only with the reason the server read gave.
-  const pick = row.pickable ? "" : ` disabled title="${esc(row.pick_off_text || "원문이 저장되지 않은 기록은 통합할 수 없어요")}"`;
-  return `<div class="cap-line mg-line${on ? " picked" : ""}" data-action="cap-open" data-source-hash="${esc(hash)}" data-when="${esc(row.when || "")}">
-    <label class="cap-c mg-ck" data-action="cap-pick-area"><input type="checkbox" data-source-hash="${esc(hash)}"${on ? " checked" : ""}${pick} aria-label="통합할 쪽지로 고르기"></label>
-    <button type="button" class="cap-rowbtn">
-    <span class="cap-c">${captureChip(row.status)}</span>
-    <span class="cap-c cap-msg"><span class="cap-preview" title="${esc(row.preview || "")}">${esc(row.preview || "")}</span>${fresh}</span>
-    <span class="cap-c cap-cut" title="${esc(row.sender || "")}">${esc(row.sender || "—")}</span>
-    <span class="cap-c cap-cut" title="${esc(row.recipients || "")}">${esc(row.recipients || "—")}</span>
-    <span class="cap-c">${esc(row.attachments || "")}</span>
-    </button>
-  </div>`;
-}
-function mergeButtonHtml() {
-  const can = S.capPicks.size >= 2;
-  return `<span class="mg-acts"><button type="button" class="btn mg-merge" data-action="cap-merge" data-busy-text="확인 중" title="${can ? "" : MERGE_NEED}"${can ? "" : " disabled"}>통합</button></span>`;
-}
-function syncMergeButton() {
-  const can = S.capPicks.size >= 2;
-  document.querySelectorAll("#app .mg-merge").forEach((button) => { button.disabled = !can; button.title = can ? "" : MERGE_NEED; });
-}
-function mergeDialogHtml() {
-  const ask = S.mode === "home" ? S.mergeAsk : null;
-  if (!ask) return "";
-  const picks = Array.isArray(ask.plan.picks) ? ask.plan.picks : [];
-  const rows = picks.map((pick, index) => `<li class="mg-pick"><span class="mg-pick-n">${index + 1}</span><span class="mg-pick-t"><b>${esc(pick.title || "")}</b>
-      <small>${esc(pick.line || "")}</small></span></li>`).join("");
-  return `<div class="mg-overlay"><section class="mg-dialog" role="dialog" aria-modal="true" aria-labelledby="mg-title">
-    <h2 id="mg-title">쪽지 ${picks.length}개를 하나로 통합할까요?</h2><ol class="mg-picks">${rows}</ol>
-    <p class="mg-say">${esc(MERGE_SAY)}</p>
-    <div class="mg-btns"><button type="button" class="btn-quiet" data-action="merge-cancel">취소</button><button type="button" class="btn" data-action="merge-go" data-busy-text="통합 시작 중">통합</button></div></section></div>`;
-}
-function capturePageNumbers(current, total) {
-  if (total <= 1) return [1];
-  const wanted = new Set([1, total]);
-  let start = Math.max(1, current - 2);
-  let end = Math.min(total, current + 2);
-  if (current <= 3) end = Math.min(total, 5);
-  if (current >= total - 2) start = Math.max(1, total - 4);
-  for (let page = start; page <= end; page += 1) wanted.add(page);
-  return [...wanted].sort((a, b) => a - b);
-}
-function capPagesHtml() {
-  // The pager keeps its place (owner 2026-11-17): with one page, or none yet, both ends are disabled.
-  const total = Math.max(1, S.capsTotalPages || 0);
-  const current = Math.min(Math.max(1, S.capsPage || 1), total);
-  const pages = capturePageNumbers(current, total);
-  const numbered = [];
-  pages.forEach((page, index) => {
-    if (index && page - pages[index - 1] > 1) numbered.push('<span class="cap-page-gap">…</span>');
-    numbered.push(`<button class="cap-page-number${page === current ? " current" : ""}" data-action="cap-page" data-page="${page}"${page === current ? ' aria-current="page"' : ""}>${page}</button>`);
-  });
-  return `<nav class="cap-pages" aria-label="${esc(CAP_NAMES.list)} 페이지">
-    <button class="cap-page-move" data-action="cap-page" data-page="${current - 1}"${current === 1 ? " disabled" : ""}>이전</button>
-    ${numbered.join("")}
-    <button class="cap-page-move" data-action="cap-page" data-page="${current + 1}"${current === total ? " disabled" : ""}>다음</button>
-  </nav>`;
-}
-function capListHtml() {
-  let body;
-  if (S.caps === null) {
-    body = `<div class="row fill-center"><span class="st">기록을 불러오는 중이에요…</span></div>`;
-  } else if (!S.caps.length) {
-    // 못 읽은 것을 "없다"고 말하면 사실과 다른 단정 + 잘못된 행동 유도가 된다.
-    body = S.capsError
-      ? `<div class="row fill-center"><span class="st">기록을 불러오지 못했어요 — 잠시 뒤 홈을 다시 열어 보세요.</span></div>`
-      : `<div class="row fill-center"><span class="st">아직 처리한 메시지가 없어요 — Brity 메시지에서 단축키를 눌러 보세요.</span></div>`;
-  } else {
-    // A short last page keeps the board's height with hidden one-line rows, so the pager stays in place
-    // when the page changes (owner rule: buttons stay in place).
-    const fillers = S.capsTotalPages > 1 ? Math.max(0, CAP_PAGE_SIZE - S.caps.length) : 0;
-    body = `<div class="cap-line cap-headline mg-line" aria-hidden="true"><span class="cap-c"></span>${CAP_COLUMNS.map((name) => `<span class="cap-c">${name}</span>`).join("")}</div>`
-      + S.caps.map(capRowHtml).join("")
-      + `<div class="cap-line cap-filler mg-line" aria-hidden="true"><span class="cap-c"></span><span class="cap-c">${captureChip({ tone: "n", label: "-" })}</span></div>`.repeat(fillers);
-  }
-  // POS-KEEP-03: every page is as tall as the tallest page drawn so far (a row whose 등록 takes two
-  // lines makes its page taller), so the pager does not move when the page changes.
-  const keep = S.capsTotalPages > 1 && capBoardHeight ? ` style="min-height:${capBoardHeight}px"` : "";
-  // HOME-GROUP-01 (owner 2026-11-30): on Home the board sits in one white card under a head that looks
-  // like a tile's head (icon box, title, sub-line) and is not a button. The pager stays below the card.
-  return `<section class="home-notes" aria-labelledby="home-notes-title"><div class="home-notes-head">
-      <span class="icbox">${icon("mail")}</span>
-      <span class="tx"><span class="tt" id="home-notes-title">${esc(CAP_NAMES.list)}</span>
-      <span class="ds">${esc(CAP_NAMES.listDetail)}</span></span>${mergeButtonHtml()}</div>${
-      // NOTE-SYNC-01: only while the restore pass is alive (C6). Grey on the white card (NOTICE-GROUND-01).
-      S.capsRestore ? `<div class="banner muted cap-restoring" role="status"><span>${esc(NOTE_TEXT.NOTES_RESTORING_LINE)}</span></div>` : ""}
-    <div class="panel cap-board"${keep}>${body}</div></section>${capPagesHtml()}`;
-}
-let capBoardHeight = 0;   // the tallest board drawn so far, in px with its fraction (516.34, not 516)
-function rememberBoardHeight() {
-  // Called after the board is drawn and after a window resize. The page's own height is read without the
-  // kept minimum; the kept height only grows, on any page, so going back to a shorter page 1 does not move
-  // the pager either. offsetHeight rounded the height and left the pager a fraction of a pixel off.
-  const board = document.querySelector("#app .cap-board");
-  if (!board) return;
-  if (S.capsTotalPages <= 1 || !Array.isArray(S.caps) || !S.caps.length) { capBoardHeight = 0; board.style.minHeight = ""; return; }
-  board.style.minHeight = "";
-  const own = board.getBoundingClientRect().height;
-  if (own > capBoardHeight) capBoardHeight = own;
-  if (capBoardHeight) board.style.minHeight = `${capBoardHeight}px`;
-}
-window.addEventListener("resize", () => { if (S.mode === "home" || S.mode === "message") rememberBoardHeight(); });
-function applyCapturePage(data) {
-  S.caps = Array.isArray(data?.items) ? data.items : [];
-  S.capsPage = Number(data?.page || 1);
-  S.capsTotalPages = Number(data?.total_pages || 0);
-  S.capsError = false;
-  // NOTE-SYNC-01: the pass that brings the notes of another PC is going; a box the server read refused is unticked.
-  S.capsRestore = data?.restore?.state === "running";
-  capBoardReadAt = Date.now();
-  S.caps.forEach((row) => { if (row && row.pick_off) S.capPicks.delete(String(row.source_hash || "")); });
-}
-async function loadCapturePage(page, options = {}) {
-  if (S.capsLoading) return;
-  S.capsLoading = true;
+/* ---------- 쪽지 기록이 바뀐 것을 도우미 창에 알림 ----------
+   HOME-CARDS-01 (owner 2026-12-08, UI stage 4): Home has no notes list any more; the list and every note screen are in
+   the 「경기도교육청 Brity messenger 도우미」 window (notes.js). Home keeps only its progress poll below: it sees
+   captures.jsonl change and tells that window (NOTES-WIN-01: no second poll). The board page is read here for one
+   value only, whether the pass that brings the notes of another PC is running (NOTE-SYNC-01): while it runs, the
+   window is told every CAP_RESTORE_REREAD_MS, so its grey line ends when the pass ends. */
+let noteRestoreReading = false;
+let noteRestoreReadAt = 0;   // when the board page was last read for this
+async function readNoteRestore() {
+  if (noteRestoreReading) return;
+  noteRestoreReading = true;
+  const epoch = accountUiEpoch;
   try {
-    applyCapturePage(await callWithLocalRecovery(() => call("capture_board_page", page, CAP_PAGE_SIZE)));
-    if (options.markFresh) S.freshWhen = S.caps.length ? S.caps[0].when : "";
+    const page = await callWithLocalRecovery(() => call("capture_board_page", 1, 1));
+    // RELOGIN-PROFILE-01: an answer for an earlier session is not kept.
+    if (epoch === accountUiEpoch) S.noteRestore = page?.restore?.state === "running";
   } catch (error) {
-    if (!options.quiet && S.caps === null) {
-      S.caps = [];
-      S.capsPage = 1;
-      S.capsTotalPages = 0;
-      S.capsError = true;
-    }
+    /* call() already logged it; a failed read changes nothing and the next change reads again */
   } finally {
-    S.capsLoading = false;
-    if (S.mode === "home") { render(); rememberBoardHeight(); }
-    else if (S.mode === "message") {
-      // The open message window stays as it is (its scroll and selection); only the list behind it changes.
-      const background = document.querySelector("#app > .body");
-      if (background) background.outerHTML = homeHtml(true);
-      rememberBoardHeight();
-    }
+    noteRestoreReading = false;
+    noteRestoreReadAt = Date.now();
   }
 }
-
-/* 메시지 창 — 목록의 줄 하나를 눌렀을 때 뜨는 카드 창 (S.mode === "message"). 읽기만 하는 창이라
-   닫을 때 저장할 것이 없다. 늦게 온 응답은 capDetailRequest로 버린다. */
-let capDetailRequest = 0;
-let capDetailOpenedAt = 0;
-function openCaptureDetail(sourceHash, when) {
-  if (S.mode !== "home") return undefined;
-  S.capDetail = { sourceHash, when, tab: "original", phase: "loading", data: null };
-  capDetailOpenedAt = Date.now();
-  S.banner = null;
-  S.mode = "message";
-  render();
-  return loadCaptureDetail();
+// The 도우미 window's list follows Home's poll (no second poll): a changed captures.jsonl or a finished note is told on
+// the channel and the window reads its list and its note again.
+function notifyNotesWindow(finished) {
+  if (toolWindowsOpen) toolChannel.post({ type: "home-notes-changed", token: accountWireToken, finished: Boolean(finished) });
 }
-/* NOTE-LOCK-READ-01 (LOCK/PEND, C6/C8): one read of the opened note at a time. A read asked while one is going
-   (the window opening, a watch tick, a reload) does not start a second read that races it for the note's lock;
-   it is folded into one more read after the current one ends, so the screen still shows a read made after the ask.
-   A reply for a closed or replaced window is dropped (capDetailRequest). */
-let capDetailRun = null;
-function loadCaptureDetail() {
-  const detail = S.capDetail;
-  if (!detail) return Promise.resolve();
-  if (capDetailRun && capDetailRun.detail === detail) {
-    capDetailRun.again = true;
-    return capDetailRun.promise;
-  }
-  const run = { detail, again: false, promise: null };
-  capDetailRun = run;
-  run.promise = (async () => {
-    try {
-      do {
-        run.again = false;
-        await readCaptureDetailOnce(detail);
-      } while (run.again && S.capDetail === detail);
-    } finally {
-      if (capDetailRun === run) capDetailRun = null;
-    }
-  })();
-  return run.promise;
-}
-async function readCaptureDetailOnce(detail) {
-  if (S.capDetail !== detail) return;
-  const token = ++capDetailRequest;
-  const request = beginIssueRequest(true);
-  try {
-    const data = await call("capture_detail", detail.sourceHash, detail.when);
-    if (token !== capDetailRequest || S.capDetail !== detail) return;
-    if (data && data.found) {
-      detail.data = data;
-      detail.phase = "ready";
-      detail.when = data.when || detail.when;
-      // An outline started before this window was opened again is watched until it ends.
-      if (data.outline?.run?.state === "running" && !capOutlineTimer) watchOutline(detail);
-      // REREG-01: a [다시 등록하기] run asked before (or in another window) is watched the same way.
-      if (["queued", "running"].includes(data.reregister?.state) && !capReregTimer) watchReregister(detail);
-      if (["queued", "running"].includes(data.reanalyze?.state) && !capAgainTimer) watchReanalyze(detail);
-      noteSyncAfterRead(detail);
-    } else {
-      detail.data = null;
-      detail.phase = "missing";
-    }
-    render();
-  } catch (error) {
-    if (token !== capDetailRequest || S.capDetail !== detail) return;
-    // A failed re-read keeps what is on screen. A failed first read is said plainly, and the
-    // loading sentence always ends here, whoever owns the problem panel (OBS-01).
-    if (!detail.data) detail.phase = "failed";
-    render();
-    if (!(error instanceof StaleAccountResponse)) showProblemIssue(error, request);
-  }
-}
-function closeCaptureWindow() {
-  S.capDetail = null;
-  capDetailRequest += 1;
-  stopOutlineWatch();
-  stopReregisterWatch();
-  stopReanalyzeWatch();
-  clearProblemIssue();
-  S.mode = "home"; S.banner = null; render();
-  // The row behind may have changed while the window was open (a retry, a choice, the helper's own retry).
-  loadCapturePage(S.capsPage || 1, { quiet: true });
-}
-function capturePrintButtonsHtml() {
-  // CAP-PRINT-01 (owner 2026-11-26): the opened tab's own print button only, in the title bar; the third tab
-  // has none. ONE-AGAIN-BUTTON-01 (owner 2026-12-04): the 요약정리 card's one button is [다시 분석], on its heading.
-  const detail = S.capDetail && S.capDetail.phase === "ready" ? S.capDetail : null;
-  const d = detail ? detail.data : null;
-  const tab = detail?.tab || "original";
-  const button = (part, label, on) => `<button type="button" class="win-act" data-action="cap-print" data-part="${part}"${on ? "" : " disabled"}>${esc(label)}</button>`;
-  if (tab === "original") return `<span class="win-acts">${button("original", CAP_NAMES.originalPrint, Boolean(d?.print?.original))}</span>`;
-  // An empty slot on the third tab keeps the title bar's height and the scrollbar gutter (.win-modal:has(.win-acts)),
-  // so the title, the tabs and the title-line buttons stay in place when the tab changes (POS-KEEP-02).
-  if (tab !== "summary") return `<span class="win-acts"></span>`;
-  return `<span class="win-acts">${button("summary", CAP_NAMES.summaryPrint, Boolean(d?.print?.summary))}</span>`;
-}
-/* MSG-TAB-BUTTONS-01 (owner 2026-11-27; ONE-AGAIN-BUTTON-01 2026-12-04: the old 정리하기 button is gone, [다시 분석]
-   stands in its place): [다시 분석] is drawn only on the 첨부파일 포함 내용정리 tab,
-   [다시 등록하기] only on the Google Calendar & Tasks 등록내역 tab, neither on 메시지 원문. NOTE-BTN-01 (owner
-   2026-12-02, replaces the two title-line slots): each sits at the right end of its tab's card heading, like
-   [실패한 항목 다시 시도]. On its own tab a button is always drawn, disabled when it does not
-   apply (its reason is its tooltip). The status chip and its sentence are a line of their own under the
-   title line. STATUS-LINE-01 still holds: a note that is fine has no status line.
-   R09: while [다시 등록하기] runs, the earlier failure box is not drawn beside the progress sentence;
-   when the run ends the note is read again and shows that run's own result. */
-function captureMetaHtml(d, tab) {
-  const r = d.reregister || {};
-  const busy = r.state === "queued" || r.state === "running";
-  const fine = !busy && (d.status?.tone === "g" || ["등록할 것 없음", "등록 꺼 둠", "보내지 않음", "미리보기"].includes(d.status?.label));
-  const tone = { warn: "warn", bad: "error" }[d.lead?.tone] || "muted";
-  const lead = d.lead?.text && !busy ? `<div class="banner ${tone} cap-lead" role="status"><span>${esc(d.lead.text)}</span></div>` : "";
-  // A reason of the other-PC gate (reason_code) is said once, on the 등록내역 card under its heading.
-  const why = busy ? String(r.progress_text || "") : (r.available || r.reason_code ? "" : String(r.reason || ""));
-  const status = fine ? "" : `<div class="cap-meta">${captureChip(d.status)}${why ? `<span class="cap-rereg-why"${busy ? ' role="status"' : ""}>${esc(why)}</span>` : ""}</div>`;
-  // NOTE-BTN-01 (owner 2026-12-02): [다시 등록하기] and [다시 분석] sit at the right end of their tab's card
-  // heading, like [실패한 항목 다시 시도]; the title line keeps only the preview.
-  // NOTE-MERGE-01: a merged note names its original notes under the title, numbered in sending order (not buttons).
-  const lines = Array.isArray(d.merge?.lines) ? d.merge.lines : [];
-  const origins = lines.length ? `<ol class="mg-origins" aria-label="통합한 원래 쪽지">${lines.map((line) =>
-    `<li><span class="no">${mergeNo(line.no)}</span><span class="tx" title="${esc(line.text || "")}">${esc(line.text || "")}</span></li>`).join("")}</ol>` : "";
-  return `<div class="cap-titlerow"><p class="cap-meta-preview">${esc(d.preview || "")}</p></div>${origins}${noteSyncLinesHtml(d)}${status}${lead}`;
-}
-/* REREG-01 (owner 2026-11-26): [다시 등록하기]. On its tab it is always there; it works only for a note that ended 등록 못 함
-   (capture_view.reregister_view says why not). The run itself is the helper's: it rebuilds the note
-   from what was saved and handles it as a hotkey press of that note. */
-function captureReregisterHtml(d) {
-  const r = d.reregister || {};
-  const busy = r.state === "queued" || r.state === "running";
-  const why = busy ? String(r.progress_text || "") : (r.available ? "" : String(r.reason || ""));
-  // NOTE-SYNC-01: for a note whose registration another PC made, off until the server read allowed it (C6).
-  const gate = noteGate(d);
-  const open = gate.state === "here" || gate.state === "ok";
-  const hint = !open && !busy ? gate.text : r.available && !busy ? "Brity로 돌아가지 않고 저장한 원문과 첨부파일로 다시 분석해 등록해요" : why;
-  return `<button type="button" class="btn-tonal" data-action="cap-reregister" title="${esc(hint)}"${r.available && !busy && open ? "" : " disabled"}>AI로 처음부터 다시 등록</button>`;
-}
-/* REANALYZE-01 (owner 2026-12-03): [다시 분석] of a handled note (also 「등록할 것 없음」). Always drawn, the card's
-   only button (ONE-AGAIN-BUTTON-01), off with its reason. It re-reads the files, re-makes the 요약정리 and fills the note's Google Drive
-   folder; it never registers (that stays with [AI로 처음부터 다시 등록]), and a grey line says so. */
-function captureReanalyzeHtml(d) {
-  const r = d.reanalyze || {};
-  const busy = r.state === "queued" || r.state === "running";
-  const title = busy ? String(r.progress_text || "") : r.available ? String(r.hint || "") : String(r.reason || "");
-  return `<button type="button" class="btn-tonal" data-action="cap-reanalyze" title="${esc(title)}"${r.available && !busy ? "" : " disabled"}>${busy ? "다시 분석하는 중…" : "다시 분석"}</button>`;
-}
-function captureReanalyzeFootHtml(d) {
-  const r = d.reanalyze || {};
-  const busy = r.state === "queued" || r.state === "running";
-  // The sentence of a stopped fetch is the orange line under the heading (noteFilesNoteHtml), not a second grey one here.
-  const f = d.synced?.files || {};
-  const last = r.last?.text && !(f.state === "stopped" && f.text && String(r.last.text) === String(f.text)) ? String(r.last.text) : "";
-  const lines = [busy ? String(r.progress_text || "") : last, String(r.hint || "")].filter(Boolean);
-  return lines.map((text, index) => `<p class="cap-foot"${busy && !index ? ' role="status"' : ""}>${esc(text)}</p>`).join("");
-}
-let capAgainTimer = null;
-let capAgainWatch = 0;
-function stopReanalyzeWatch() {
-  capAgainWatch += 1;
-  if (capAgainTimer) { clearTimeout(capAgainTimer); capAgainTimer = null; }
-}
-function watchReanalyze(detail) {
-  // Reads the opened note again until its [다시 분석] ends; the run goes on when the window closes.
-  stopReanalyzeWatch();
-  const watch = capAgainWatch;
-  const tick = async () => {
-    capAgainTimer = null;
-    if (watch !== capAgainWatch || S.capDetail !== detail || S.mode !== "message") return;
-    await loadCaptureDetail();
-    if (watch !== capAgainWatch || S.capDetail !== detail || S.mode !== "message") return;
-    const r = detail.data?.reanalyze || {};
-    if (r.state === "queued" || r.state === "running") { capAgainTimer = setTimeout(tick, 2500); return; }
-    if (r.last?.text) showToast(r.last.text);
-    const run = detail.data?.outline?.run || {};
-    if (run.state === "running") watchOutline(detail);   // the new 요약정리 is still being made
-  };
-  capAgainTimer = setTimeout(tick, 2000);
-}
-/* DRIVE-NOTE-FOLDER-01 (owner 2026-12-03): the note's Google Drive folder (원문 · 첨부파일 · 요약정리). Green only
-   for a folder the server answered as there in this PC's last sync (C6), orange when the teacher has to act, grey
-   otherwise. [Google Drive 폴더 열기] is always drawn, off until the folder exists. */
-function captureDriveCardHtml(d) {
-  const g = d.drive_note || {};
-  const chip = g.state === "ready" ? { tone: "g", label: "폴더 있음" }
-    : g.state === "partial" ? { tone: "y", label: "일부만 넣음" }
-      : ["permission", "storage-full"].includes(g.state) ? { tone: "y", label: "확인 필요" }
-        // DRIVE-BACKFILL-01: the helper is making the folders of older notes by itself (grey: not settled yet).
-        : g.state === "backfill-running" ? { tone: "n", label: "만드는 중…" }
-          : g.state === "backfill-queued" ? { tone: "n", label: "차례 기다리는 중" }
-            : { tone: "n", label: g.state ? "만들지 못함" : "아직 없음" };
-  const why = g.url ? (g.name ? `Google Drive 폴더 「${g.name}」를 열어요` : "") : "아직 Google Drive 폴더가 없어요";
-  return `<section class="cap-card"><div class="cap-card-head"><h2>Google Drive 폴더</h2>${captureChip(chip)}<span class="cap-card-acts"><button type="button" class="btn-tonal" data-action="cap-drive-folder" title="${esc(why)}"${g.url ? "" : " disabled"}>Google Drive 폴더 열기</button></span></div>
-      <p class="cap-say">${esc(g.text || "")}</p>${g.name ? `<p class="cap-foot">${esc(g.name)}${g.at ? ` · 마지막 확인 ${esc(g.at)}` : ""}</p>` : ""}</section>`;
-}
-let capReregTimer = null;
-let capReregWatch = 0;
-function stopReregisterWatch() {
-  capReregWatch += 1;
-  if (capReregTimer) { clearTimeout(capReregTimer); capReregTimer = null; }
-}
-function watchReregister(detail) {
-  // Reads the opened note again until its run ends; the run goes on when the window closes.
-  stopReregisterWatch();
-  const watch = capReregWatch;
-  const tick = async () => {
-    capReregTimer = null;
-    if (watch !== capReregWatch || S.capDetail !== detail || S.mode !== "message") return;
-    await loadCaptureDetail();
-    if (watch !== capReregWatch || S.capDetail !== detail || S.mode !== "message") return;
-    const r = detail.data?.reregister || {};
-    if (r.state === "queued" || r.state === "running") { capReregTimer = setTimeout(tick, 2000); return; }
-    if (r.last?.text) showToast(r.last.text);
-    loadCapturePage(S.capsPage || 1, { quiet: true });   // the row behind the window changes too
-  };
-  capReregTimer = setTimeout(tick, 1500);
-}
-function captureTabsHtml(d, tab) {
-  const buttons = CAP_TABS.map(([key, label]) => {
-    const count = key === "record" ? Number(d.attention || 0) : 0;
-    return `<button type="button" role="tab" aria-selected="${key === tab}" class="connect-tab${key === tab ? " active" : ""}" data-action="cap-tab" data-tab="${key}">
-      <b class="tab-title">${esc(label)}${count ? `<span class="tab-count">${count}</span>` : ""}</b></button>`;
-  }).join("");
-  return `<div class="connect-tabs" role="tablist" aria-label="메시지 내용">${buttons}</div>`;
-}
-/* BRITY-FORMAT-01 — the body as it looked in Brity: one <p> per paragraph, one <span> per run.
-   Text goes through esc(); a style value is written only when it has the allowed shape
-   (#rrggbb, 6-40pt, true, a plain font name). Returns "" when there is no usable formatting,
-   and the caller shows the plain text as before. Used by the 원문 tab and by print. */
-function captureRichRunStyle(run, minPt) {
-  const color = (value) => typeof value === "string" && /^#[0-9a-f]{6}$/.test(value);
-  const style = [];
-  if (color(run.color)) style.push(`color:${run.color}`);
-  if (color(run.background)) style.push(`background-color:${run.background}`);
-  // minPt: inside a table the note's 7-8pt letters are drawn at a size that can be read.
-  if (typeof run.size_pt === "number" && run.size_pt >= 6 && run.size_pt <= 40) style.push(`font-size:${Math.round(Math.max(run.size_pt, minPt || 0) * 10) / 10}pt`);
-  if (run.bold === true) style.push("font-weight:700");
-  if (run.underline === true) style.push("text-decoration:underline");
-  if (typeof run.font === "string" && /^[0-9A-Za-z가-힣 _-]{1,40}$/.test(run.font)) style.push(`font-family:'${run.font}','Malgun Gothic',sans-serif`);
-  return style.join(";");
-}
-/* BRITY-TABLE-01 — a table of the note is drawn as a table: the rows, columns and merged cells
-   the capture stored, header rows in <thead>, a cell's lines as its own <p>s with their run
-   styles. A cell is never drawn as text with a divider between cells. A link the capture stored
-   an https address for is opened by the app's own opener (link-open); the window never
-   navigates. On paper a link is its text only. */
-const CAPTURE_TABLE_MIN_PT = 9;
-const CAPTURE_TABLE_SHORT = 8;
-function captureRichRunHtml(run, forPrint, minPt) {
-  const style = captureRichRunStyle(run, minPt);
-  if (!forPrint && typeof run.href === "string" && /^https:\/\/[^\s"'<>`\\]{4,1990}$/.test(run.href)) {
-    return `<button type="button" class="cap-link" data-action="link-open" data-url="${esc(run.href)}" title="${esc(run.href)}" style="${style}">${esc(run.text)}</button>`;
-  }
-  return `<span style="${style}">${esc(run.text)}</span>`;
-}
-function captureRichParagraphHtml(runs, forPrint, minPt) {
-  const spans = (Array.isArray(runs) ? runs : []).filter((run) => run && typeof run.text === "string" && run.text)
-    .map((run) => captureRichRunHtml(run, forPrint, minPt)).join("");
-  return `<p>${spans || "<br>"}</p>`;
-}
-function captureRichTableHtml(table, paragraphs, forPrint) {
-  const whole = (value, low, high) => Number.isInteger(value) && value >= low && value <= high;
-  const rows = Array.from({ length: table.rows }, () => []);
-  table.cells.forEach((cell) => { if (cell && whole(cell.r, 0, table.rows - 1)) rows[cell.r].push(cell); });
-  const head = whole(table.header_rows, 0, table.rows - 1) ? table.header_rows : 0;
-  const minPt = forPrint ? 8 : CAPTURE_TABLE_MIN_PT;
-  const cellHtml = (cell) => {
-    const tag = cell.r < head ? "th" : "td";
-    const lines = Array.isArray(cell.paras) && whole(cell.paras[0], 0, paragraphs.length - 1) && whole(cell.paras[1], cell.paras[0], paragraphs.length - 1)
-      ? paragraphs.slice(cell.paras[0], cell.paras[1] + 1).map((runs) => captureRichParagraphHtml(runs, forPrint, minPt)).join("") : "";
-    const span = `${whole(cell.rs, 2, 400) ? ` rowspan="${cell.rs}"` : ""}${whole(cell.cs, 2, 40) ? ` colspan="${cell.cs}"` : ""}`;
-    const ground = typeof cell.bg === "string" && /^#[0-9a-f]{6}$/.test(cell.bg) ? ` style="background-color:${cell.bg}"` : "";
-    // A cell of short words only ("준비물", "2-1반") is never broken inside a word.
-    const short = Array.isArray(cell.paras) && paragraphs.slice(cell.paras[0], cell.paras[1] + 1)
-      .every((runs) => Array.isArray(runs) && runs.reduce((sum, run) => sum + (run && typeof run.text === "string" ? run.text.length : 0), 0) <= CAPTURE_TABLE_SHORT);
-    // A cell Brity drew centred (the capture measured it, 2026-11-26) is centred here too.
-    const cls = [short ? "cap-nw" : "", cell.align === "center" ? "cap-ctr" : ""].filter(Boolean).join(" ");
-    return `<${tag}${span}${cls ? ` class="${cls}"` : ""}${ground}>${lines}</${tag}>`;
-  };
-  const rowHtml = (cells) => `<tr>${cells.slice().sort((a, b) => a.c - b.c).map(cellHtml).join("")}</tr>`;
-  return `<div class="cap-tbl-box"><table class="cap-tbl">${head ? `<thead>${rows.slice(0, head).map(rowHtml).join("")}</thead>` : ""}`
-    + `<tbody>${rows.slice(head).map(rowHtml).join("")}</tbody></table></div>`;
-}
-function captureRichBodyHtml(o, forPrint) {
-  const paragraphs = o.formatted && Array.isArray(o.formatted.paragraphs) ? o.formatted.paragraphs : [];
-  if (!paragraphs.length || !paragraphs.every(Array.isArray)) return "";
-  const starts = new Map();
-  (Array.isArray(o.formatted.tables) ? o.formatted.tables : []).forEach((table) => {
-    if (table && Array.isArray(table.cells) && Number.isInteger(table.rows) && table.rows > 0 && table.rows <= 400
-        && Number.isInteger(table.first) && Number.isInteger(table.last) && table.first >= 0 && table.first <= table.last && table.last < paragraphs.length) starts.set(table.first, table);
-  });
-  let html = "";
-  for (let at = 0; at < paragraphs.length;) {
-    const table = starts.get(at);
-    if (table) { html += captureRichTableHtml(table, paragraphs, forPrint); at = table.last + 1; }
-    else { html += captureRichParagraphHtml(paragraphs[at], forPrint, 0); at += 1; }
-  }
-  return html;
-}
-/* ATT-OPEN-01 (owner 2026-11-26): an attachment name in 원문, 종합 정리 and 등록 내역 opens the file from
-   this PC with its default program (the bridge checks it is this note's very file); the Drive link is
-   used only when this PC no longer has it. On paper the names stay plain text. */
-function captureFileLinkHtml(name) {
-  return `<button type="button" class="cap-link cap-file-link" data-action="cap-file-open" data-name="${esc(name)}" title="이 컴퓨터에서 열기">${esc(name)}</button>`;
-}
-function captureFileNames(d) {
-  const names = [];
-  const add = (name) => { if (typeof name === "string" && name.trim() && name !== "첨부파일" && !names.includes(name)) names.push(name); };
-  (Array.isArray(d?.attachments?.files) ? d.attachments.files : []).forEach((file) => add(file?.name));
-  (Array.isArray(d?.original?.attachments) ? d.original.attachments : []).forEach((file) => add(file?.name));
-  (Array.isArray(d?.outline?.meta?.files) ? d.outline.meta.files : []).forEach(add);
-  return names;
-}
-// Escaped text with each known file name made a link; the longest name is tried first.
-function captureLinkFileNamesHtml(text, names) {
-  const shown = names.map(esc).filter(Boolean).sort((a, b) => b.length - a.length);
-  const safe = esc(text);
-  if (!shown.length) return safe;
-  const pattern = new RegExp(shown.map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
-  const byShown = new Map(names.map((name) => [esc(name), name]));
-  return safe.replace(pattern, (hit) => captureFileLinkHtml(byShown.get(hit) || hit));
-}
-// ORIG-HEAD-01 (owner 2026-11-26 「'발신자 : 조윤슬', 이런 식으로 명칭을 정확히 써줘」): the head of the note
-// as labelled rows, read as the 종합 정리 header reads them (structure_summary.header_meta). null: the raw lines.
-function captureHeadRowsHtml(h, forPrint) {
-  if (!h || typeof h !== "object") return "";
-  const text = (value) => (typeof value === "string" ? value.trim() : "");
-  // h.file_rows: [{name, size}] — the size of the file on this PC (the one the link opens), "" when it is not here.
-  const fileRows = (Array.isArray(h.file_rows) ? h.file_rows : []).filter((row) => row && typeof row.name === "string" && row.name.trim()).slice(0, 40);
-  const fileCell = [...fileRows.map((row) => `${forPrint ? esc(row.name) : captureFileLinkHtml(row.name)}${text(row.size) ? ` (${esc(text(row.size))})` : ""}`),
-    ...(text(h.files_note) ? [esc(text(h.files_note))] : [])].join("<br>");
-  const rows = [["제목", esc(text(h.title))], ["발신자", esc(text(h.sender))], ["발송 날짜 및 시간", esc(text(h.sent))], ["수신인", esc(text(h.to))], ["첨부파일", fileCell]]
-    .filter(([, value]) => value);
-  if (forPrint) return `<table class="facts">${rows.map(([name, value]) => `<tr><th>${name}</th><td>${value}</td></tr>`).join("")}</table>`;
-  return `<div class="cap-head"><dl>${rows.map(([name, value]) => `<dt>${name}</dt><dd>${value}</dd>`).join("")}</dl></div>`;
-}
-function captureOriginalTabHtml(d) {
-  const whole = d.original || {};
-  // NOTE-MERGE-01: a merged note shows ① ② … each original note as it was read, in sending order.
-  if (Array.isArray(whole.merged) && whole.merged.length) {
-    return whole.merged.map((one) => (one && one.saved ? captureOriginalOneHtml(d, one, String(one.no || ""))
-      : `<section class="cap-card"><div class="cap-card-head"><h2>${mergeNo(String(one?.no || ""))} 메시지 원문</h2></div><p class="cap-say">${esc(one?.missing_text || "이 기록은 메시지 원문이 저장되지 않았어요.")}</p></section>`)).join("");
-  }
-  return captureOriginalOneHtml(d, whole, "");
-}
-function captureOriginalOneHtml(d, o, no) {
-  if (!o.saved) return `<p class="sub fill-center">${esc(o.missing_text || "이 기록은 메시지 원문이 저장되지 않았어요.")}</p>`;
-  const rich = captureRichBodyHtml(o);
-  // With formatting: the lines read outside the body (title, sender, time, file rows) as text, then the body as it looked.
-  const head = o.head ? captureHeadRowsHtml(o.head, false)
-    : rich && o.formatted.head ? `<p class="cap-text cap-rich-head">${captureLinkFileNamesHtml(o.formatted.head, captureFileNames(d))}</p>` : "";
-  const text = rich ? `${head}<div class="cap-rich">${rich}</div>` : `${o.head ? head : ""}<p class="cap-text">${esc(o.body)}</p>`;
-  const body = o.body
-    ? `<section class="cap-card"><div class="cap-card-head"><h2>${no ? `${mergeNo(no)} ` : ""}메시지 원문</h2></div>${text}</section>` : "";
-  // ORIG-NO-ATT-TEXT-01 (owner 2026-11-27 「메시지 원문에서 첨부파일 안의 내용을 보여주지 마. … 그냥 링크 달고 실행시켜서
-  // 보게 해」): the text read out of the attachments is not drawn here. Each attachment is a link that opens the file
-  // (ATT-OPEN-01). The head rows already hold those links; a record without head rows gets them as one card.
-  const names = o.head || no ? [] : captureFileNames(d);
-  const links = names.length
-    ? `<section class="cap-card"><div class="cap-card-head"><h2>첨부파일</h2><span class="badge n">${names.length}개</span></div>
-        ${names.map((name) => `<h3 class="cap-file">${captureFileLinkHtml(name)}</h3>`).join("")}</section>` : "";
-  return body + links;
-}
-/* SUMMARY-OUTLINE-02 — the outline summary of one note, 할 일 first (it replaced the tag outline of
-   SUMMARY-OUTLINE-01). The outline drawn here was checked in Python against the note
-   (brity_bridge/structure_summary.py): every sentence is the note's own letters. The program adds the
-   header block (from the saved record), the box names, the task numbers and the step marks; the one
-   text that is the AI's own words is a task title carrying the small grey "AI" mark. Nothing from
-   the AI is drawn as HTML: tasks, boxes, lines and runs map to fixed markup here and every text
-   goes through esc(). The same CSS is used on the screen and in the print document, so it lives in
-   this one string. Colours are --tm-* tokens only and each has one meaning (SUMMARY-COLOR-01, owner
-   2026-11-24; the --tm-ol-* set in app.css is for this card alone): red bold is a date, a time or
-   a deadline; navy bold is a key word; each box has its own colour for its name, the bar left of
-   the name and its small labels (orange = 주의, also the 주의 tag of one step); the sentences stay
-   dark and grey is what the reader can skip. The app's state colours are not used here. Box names are drawn as the text that was saved. A saved
-   value this cannot read draws nothing and the card then shows the plain button. */
-const OUTLINE_TOKENS = ["--tm-ink", "--tm-ink2", "--tm-sub", "--tm-faint", "--tm-ghost", "--tm-frame", "--tm-line", "--tm-fill",
-  "--tm-surface", "--tm-white", "--tm-ol-due", "--tm-ol-key", "--tm-ol-todo", "--tm-ol-warn", "--tm-ol-warn-soft",
-  "--tm-ol-student", "--tm-ol-change", "--tm-ol-plan", "--tm-ol-contact", "--tm-ol-ref"];
-// The colour of each box, by the name it was saved with. A name not listed here (and the grey
-// 나와 관계없는 일) has no colour of its own.
-const OUTLINE_BOX_CLASS = { "주의사항": "warn", "학생·학부모 안내": "student", "변경": "change", "예정": "plan", "문의처": "contact", "참고": "ref" };
-const OUTLINE_CSS = ".ol{container-type:inline-size;font-size:16px;line-height:1.75;color:var(--tm-ink);word-break:keep-all;overflow-wrap:anywhere;text-align:left}"
-  + ".ol *{box-sizing:border-box}"
-  + ".ol ul,.ol ol{list-style:none;margin:0;padding:0}"
-  + ".ol-d{color:var(--tm-ol-due);font-weight:700;border-bottom:2px solid var(--tm-ol-due)}"
-  + ".ol-k{color:var(--tm-ol-key);font-weight:700}"
-  + ".ol-todo{--ol-c:var(--tm-ol-todo)}.ol-c-warn{--ol-c:var(--tm-ol-warn)}.ol-c-student{--ol-c:var(--tm-ol-student)}.ol-c-change{--ol-c:var(--tm-ol-change)}"
-  + ".ol-c-plan{--ol-c:var(--tm-ol-plan)}.ol-c-contact{--ol-c:var(--tm-ol-contact)}.ol-c-ref{--ol-c:var(--tm-ol-ref)}"
-  // The header block: made by the program from the saved record, not by the AI.
-  + ".ol-meta{display:grid;grid-template-columns:auto minmax(0,1fr);gap:2px 14px;margin:0 0 10px;padding:10px 14px;font-size:14px;line-height:1.6;color:var(--tm-ink2);background:var(--tm-surface);border:1px solid var(--tm-line);border-radius:8px}"
-  + ".ol-meta dl{display:contents;margin:0}"
-  + ".ol-meta dt{color:var(--tm-sub);white-space:nowrap;margin:0}.ol-meta dd{margin:0;min-width:0}"
-  + ".ol-mt{grid-column:1/-1;font-size:16px;font-weight:700;color:var(--tm-ink);margin:0 0 4px}"
-  // A box: its name in a left column, its lines on the right; a thin line between boxes.
-  + ".ol-row{display:grid;grid-template-columns:132px minmax(0,1fr);gap:0 16px;padding:14px 0;border-top:1px solid var(--tm-line)}"
-  + ".ol-row.ol-todo{border-top:0;padding:8px 0 16px}"
-  + ".ol-lab{align-self:start;margin:0;padding:0 0 0 8px;border:0;border-left:4px solid var(--ol-c,var(--tm-frame));font-size:15px;font-weight:700;line-height:1.75;color:var(--ol-c,var(--tm-sub))}"
-  + ".ol-todo>.ol-lab{font-size:17px}"
-  + ".ol-box{min-width:0}"
-  + ".ol-sub{display:grid;grid-template-columns:88px minmax(0,1fr);gap:0 10px;margin:0 0 4px}"
-  + ".ol-sub>span{color:var(--ol-c,var(--tm-sub));font-size:13px;font-weight:600;line-height:2.1}"
-  // OUTLINE-BULLET-01: one set of marks by depth, here and in every copy of this card (print, Drive doc, notice picture).
-  // 1. number -> a filled 6px dot (--tm-ink2; a step in order keeps its circled number) -> an 8x2px dash (--tm-faint).
-  // A box line is a second-level line: the same dot. A mark stands where the line above starts its text; never the letter "·".
-  + ".ol-li{position:relative;margin:0 0 4px;padding-left:20px}"
-  + ".ol-li:before{content:\"\";position:absolute;left:7px;top:.69em;top:calc(.5lh - 3px);width:6px;height:6px;border-radius:50%;background:var(--tm-ink2)}"
-  + ".ol-grey .ol-li,.ol-rest .ol-li,.ol-li.ol-g{color:var(--tm-sub);font-size:14.5px}"
-  + ".ol-ext{color:var(--tm-ink2)}"
-  + ".ol-hd{color:var(--tm-sub);font-size:13.5px;font-weight:400;margin-right:8px;padding-right:8px;border-right:1px solid var(--tm-frame)}"
-  + ".ol-att{display:inline-block;margin-left:8px;padding:0 6px;font-size:12px;line-height:1.5;color:var(--tm-sub);background:var(--tm-fill);border-radius:4px;vertical-align:1px}"
-  // 할 일: a numbered task with its title (and the deadline in amber), then the task's own lines.
-  + ".ol-tk{padding:12px 0 6px;border-top:1px solid var(--tm-line)}.ol-tk:first-child{border-top:0;padding-top:0}"
-  + ".ol-tk h4{position:relative;margin:0 0 6px;padding:0 0 0 26px;border:0;font-size:16.5px;font-weight:700;line-height:1.6;color:var(--tm-ink)}"
-  + ".ol-no{position:absolute;left:0;top:0;color:var(--tm-ol-todo)}"
-  + ".ol-pl h4{padding-left:0;font-size:15px;color:var(--tm-ink2)}.ol-pl .ol-st{padding-left:0!important}"
-  + ".ol-due{margin-left:10px;white-space:nowrap}"
-  // A date that is not a deadline (a meeting time, the task's only date): plain, no red, no line.
-  + ".ol-when{margin-left:10px;font-size:14px;font-weight:400;color:var(--tm-sub);white-space:nowrap}"
-  // The one text the AI wrote itself: a small quiet mark right after the title.
-  + ".ol-hl{margin:0 0 12px;padding:10px 12px;background:var(--tm-surface);border:1px solid var(--tm-line);border-radius:8px}"
-  + ".ol-hlt{margin:0;font-size:18px;font-weight:700;line-height:1.5;color:var(--tm-ink)}.ol-hls{margin:2px 0 0;font-size:15.5px;line-height:1.6;color:var(--tm-ink2)}"
-  + ".ol-sum{display:inline-block;margin-left:6px;padding:0 5px;font-size:12px;font-weight:400;line-height:1.5;color:var(--tm-sub);background:var(--tm-fill);border:1px solid var(--tm-line);border-radius:4px;vertical-align:2px}"
-  + ".ol-ai{display:inline-block;margin-left:6px;padding:0 4px;font-size:12px;font-weight:400;line-height:1.4;color:var(--tm-sub);border:1px solid var(--tm-line);border-radius:4px;vertical-align:2px}"
-  + ".ol-src{margin:-4px 0 6px;padding-left:26px;font-size:13px;line-height:1.5;color:var(--tm-sub)}"
-  // OUTLINE-WRITE-01: the task's lead sentence, a part heading of a written box, the note's own sentence under a line
-  // that was not cleared (a quiet block with a left rule), a line that may not be in the note, and the 확인 범위 lines.
-  + ".ol-lead{margin:0 0 6px;padding-left:26px;font-size:16px;line-height:1.7;color:var(--tm-ink)}.ol-pl .ol-lead{padding-left:0;font-size:15px;color:var(--tm-ink2)}"
-  + ".ol-ldn{margin:0 0 6px!important;padding-left:26px!important}"
-  + ".ol-subw{margin:0 0 8px}.ol-subh{margin:0 0 2px;padding:0;border:0;font-size:14px;font-weight:700;line-height:1.9;color:var(--ol-c,var(--tm-sub))}"
-  + ".ol-li.ol-q,.ol-nt>li.ol-q{margin:2px 0 6px;padding:4px 10px;font-size:14.5px;line-height:1.65;color:var(--tm-ink2);background:var(--tm-surface);border-left:3px solid var(--tm-frame);border-radius:0 6px 6px 0}"
-  + ".ol-li.ol-q:before,.ol-nt>li.ol-q:before{display:none}"
-  + ".ol-inv>.ol-hd{color:var(--tm-ol-warn);border-right-color:var(--tm-ol-warn);font-weight:700}"
-  + ".ol-morep{margin:2px 0 0;font-size:13px;color:var(--tm-sub)}"
-  + ".ol-scope{margin:14px 0 0;padding:10px 14px;background:var(--tm-surface);border:1px solid var(--tm-line);border-radius:8px;font-size:13px;line-height:1.7;color:var(--tm-sub)}"
-  + ".ol-scope h5{margin:0 0 2px;padding:0;border:0;font-size:13px;font-weight:700;color:var(--tm-sub)}.ol-scope p{margin:0}.ol-scope p.ol-scw{color:var(--tm-ol-warn)}"
-  + ".ol-st{padding-left:26px!important}"
-  + ".ol-st>li{position:relative;margin:0 0 6px;padding-left:26px}.ol-st.ol-one>li{padding-left:0}"
-  + ".ol-n{position:absolute;left:0;top:0;font-weight:700;color:var(--tm-ink2)}"
-  + ".ol-dot>li:before{content:\"\";position:absolute;left:7px;top:.69em;top:calc(.5lh - 3px);width:6px;height:6px;border-radius:50%;background:var(--tm-ink2)}"
-  // Lines that are not steps (a form's name, a place, a warning for that step): unnumbered, under their step.
-  + ".ol-nt{margin:2px 0!important}.ol-nt>li{position:relative;margin:0 0 2px;padding-left:20px;font-size:15px;color:var(--tm-ink2)}"
-  + ".ol-nt>li:before{content:\"\";position:absolute;left:3px;top:.8em;top:calc(.5lh - 1px);width:8px;height:2px;background:var(--tm-faint)}"
-  + ".ol-nt>li.ol-w{padding-left:44px}.ol-nt>li.ol-w:before{display:none}"
-  + ".ol-w>em{position:absolute;left:0;top:.3em;padding:0 5px;font-style:normal;font-size:12px;font-weight:700;line-height:1.5;color:var(--tm-ol-warn);background:var(--tm-ol-warn-soft);border:1px solid var(--tm-ol-warn);border-radius:4px}"
-  // A change: the old value struck through, an arrow, the new value; the sentence itself grey under it.
-  + ".ol-arrow{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:baseline;margin:0 0 2px}"
-  + ".ol-arrow s{color:var(--tm-sub)}.ol-arrow b{font-weight:700}.ol-arrow span{color:var(--tm-faint)}"
-  // Sentences no box holds: put back by the program, grey.
-  + ".ol-rest{margin:14px 0 0;padding:12px 14px;background:var(--tm-surface);border-radius:8px}"
-  + ".ol-rest h5{margin:0 0 4px;padding:0;border:0;font-size:13px;font-weight:700;color:var(--tm-sub)}"
-  + ".ol-rest h5 small{margin-left:8px;font-size:12px;font-weight:400}"
-  + ".ol-fold{margin:14px 0 0;padding:10px 0 0;border-top:1px solid var(--tm-line);font-size:13px;line-height:1.6;color:var(--tm-sub)}"
-  + ".ol-fold summary{cursor:pointer}.ol-fold p{margin:4px 0 0 1em}"
-  + ".ol-restf+.ol-fold{margin-top:8px}.ol-restf summary small{margin-left:6px;font-size:12px}.ol-restl{margin:4px 0 0}.ol-restl .ol-li{color:var(--tm-sub);font-size:14.5px}"
-  + ".ol-foldp{margin:14px 0 0;font-size:12px;color:var(--tm-sub)}"
-  + ".ol-fold.ol-fwd,.ol-foldp.ol-fwd{margin:0 0 10px;padding:0 14px;border-top:0}"
-  // A table of the note: one block, drawn as a table when its rows and columns are known, else
-  // one paragraph of a cell a line (never with a divider between cells, BRITY-TABLE-01).
-  + ".ol-tb{display:block;margin:2px 0 4px;padding:6px 10px;font-size:14px;line-height:1.7;color:var(--tm-ink2);background:var(--tm-surface);border:1px solid var(--tm-line);border-radius:6px;overflow-x:auto}"
-  + ".ol-tbn{display:block;font-size:12px;font-weight:700;color:var(--tm-sub)}"
-  + ".ol-tbv{display:block;margin:2px 0}.ol-tbi{display:block;font-size:13.5px;line-height:1.6;word-break:keep-all;overflow-wrap:break-word}"
-  + ".ol-tbi.ol-tbk{margin-top:3px;font-size:12.5px;font-weight:700;color:var(--tm-sub)}"
-  + ".ol-tbx{display:block;font-size:12px;color:var(--tm-faint)}"
-  // A table whose rows are known: one row a line. A long table: closed after its first part;
-  // open, [접기] stands right under the title and again after the last row, never inside the table.
-  // (OUTLINE-FIX-06) With the cells of every row told (item.cols): a real table, thin lines, small
-  // letters; a word is never cut (keep-all, and a column is never narrower than its longest word).
-  // With the rows told but not their cells: the row's first paragraph bold, the others listed
-  // under it (short ones on one line with commas). No column marks are drawn that the note did not have.
-  + ".ol-tbt{width:100%;margin:3px 0 2px;border-collapse:collapse;font-size:13.5px;line-height:1.5;background:var(--tm-white)}"
-  + ".ol-tbt th,.ol-tbt td{padding:4px 7px;border:1px solid var(--tm-line);text-align:left;vertical-align:top;font-weight:400;word-break:keep-all;overflow-wrap:break-word}"
-  + ".ol-tbt th{font-weight:700;color:var(--tm-sub);background:var(--tm-fill);white-space:nowrap}"
-  + ".ol-tbt td.ol-tb1{font-weight:700;color:var(--tm-ink)}"
-  + ".ol-nw,.ol-nb{white-space:nowrap}"
-  // A table drawn from the stored structure: header cells centred, merged cells in the middle, a shaded row of the note in grey.
-  + ".ol-tbg{width:auto;max-width:100%}.ol-tbg th{text-align:center;vertical-align:middle;white-space:normal}.ol-tbg td{vertical-align:middle}"
-  + ".ol-tbg td.ol-tbs{background:var(--tm-fill)}"
-  + ".ol-tbm>summary{display:block;list-style:none;cursor:default}.ol-tbm>summary::-webkit-details-marker{display:none}"
-  + ".ol-tbm>summary>.ol-op,.ol-tbm[open]>summary>.ol-cl{display:block}"
-  + ".ol-tgl{display:block;width:max-content;margin:0;padding:0;border:0;background:none;font:inherit;font-size:13px;line-height:1.9;color:var(--tm-sub);cursor:pointer}"
-  // A long run of short lines, and the rest of a table: closed until asked for.
-  + ".ol-more>summary{cursor:pointer;font-size:13px;line-height:1.9;color:var(--tm-sub)}"
-  + ".ol-more>summary>.ol-cl{display:none}.ol-more[open]>summary>.ol-op{display:none}.ol-more[open]>summary>.ol-cl{display:inline}"
-  + ".ol-nt>li.ol-mr{padding-left:0}.ol-nt>li.ol-mr:before{display:none}"
-  // A narrow card: the box name moves above its lines, so nothing is pushed out sideways.
-  + "@container (max-width:520px){.ol-row{grid-template-columns:minmax(0,1fr)}.ol-lab{margin-bottom:4px}"
-  + ".ol-sub{grid-template-columns:minmax(0,1fr)}.ol-sub>span{line-height:1.6}.ol-st{padding-left:22px!important}.ol-tk h4{padding-left:22px}.ol-src{padding-left:22px}.ol-lead{padding-left:22px}.ol-ldn{padding-left:22px!important}}";
-// Print: a task may go on over a page break (a long task kept whole left the first page half
-// empty, owner 2026-11-24); its title stays with its first line, and one line (a step's own text
-// rows, a detail line, a box line) is not cut. In black and white the structure still reads from the bold titles, the numbers, the indent,
-// the smaller grey lines and the underline under each date.
-// A table box goes on over a page break too (OUTLINE-FIX-06: kept whole, each table was pushed to
-// the next page and three pages were mostly empty): its title stays with its first rows, a row
-// is not cut, and the header row of a real table is repeated by the browser.
-// On paper a section is a block, its name on a line above its lines (2026-11-26: as a two-column grid
-// row the whole 할 일 went to page 2 and left page 1 two-thirds empty); the name stays with its first line.
-const OUTLINE_PRINT_CSS = ".ol{font-size:11pt;line-height:1.6;margin:0 0 5mm;print-color-adjust:exact;-webkit-print-color-adjust:exact}"
-  + ".ol-meta{font-size:9.5pt;padding:2.5mm 3.5mm;margin-bottom:3mm;break-inside:avoid}.ol-mt{font-size:11.5pt}"
-  + ".ol-row{display:block;padding:3.5mm 0}.ol-row.ol-todo{padding:2mm 0 4mm}.ol-row>.ol-lab{margin:0 0 1.5mm}"
-  + ".ol-tb{font-size:9pt;line-height:1.5;padding:1.5mm 2.5mm;overflow:visible}.ol-tbn{font-size:8.5pt;break-after:avoid}"
-  + ".ol-tbt{font-size:8.5pt}.ol-tbi{font-size:8.5pt;break-inside:avoid}.ol-tbi.ol-tbk{font-size:8pt}.ol-tbt tr{break-inside:avoid}.ol-tbt thead{display:table-header-group}"
-  + ".ol-lab{font-size:10.5pt;break-after:avoid}.ol-todo>.ol-lab{font-size:12pt}"
-  + ".ol{orphans:2;widows:2}"
-  + ".ol-tk{padding:3mm 0 1.5mm}.ol-tk h4{font-size:11.5pt;break-after:avoid;break-inside:avoid}.ol-src{font-size:9pt;break-after:avoid}"
-  + ".ol-st>li:first-child{break-before:avoid}.ol-nt{break-before:avoid}.ol-nt>li,.ol-li,.ol-arrow{break-inside:avoid}.ol-nt>li:has(.ol-tb),.ol-li:has(.ol-tb){break-inside:auto}.ol-arrow{break-after:avoid}.ol-nt>li{font-size:10pt}"
-  + ".ol-grey .ol-li,.ol-rest .ol-li,.ol-li.ol-g{font-size:9.5pt}.ol-sub{grid-template-columns:20mm minmax(0,1fr)}.ol-sub>span{font-size:9pt}"
-  + ".ol-hl{padding:2mm 3mm;margin:0 0 2.5mm;break-inside:avoid}.ol-hlt{font-size:12pt}.ol-hls{font-size:10.5pt}"
-  + ".ol-ai,.ol-sum,.ol-att,.ol-w>em{font-size:8.5pt}.ol-hd{font-size:9pt}"
-  + ".ol-rest{margin-top:4mm;padding:3mm 3.5mm}.ol-rest h5{font-size:9pt;break-after:avoid}.ol-rest h5 small{font-size:8.5pt}"
-  + ".ol-foldp{font-size:9pt;margin-top:4mm}"
-  + ".ol-lead{font-size:11pt;break-after:avoid}.ol-subh{font-size:9.5pt;break-after:avoid}.ol-li.ol-q,.ol-nt>li.ol-q{font-size:9.5pt;padding:1mm 2.5mm}"
-  + ".ol-morep{font-size:9pt}.ol-scope{margin-top:4mm;padding:2.5mm 3.5mm;font-size:9pt;break-inside:avoid}.ol-scope h5{font-size:9pt}";
-// How much of list-like content the card shows before it is closed (owner 2026-11-24: one note
-// with two tables made a card 6,756px tall). Paper always shows everything.
-const OUTLINE_TABLE_SHOWN = 8;   // lines of a table whose rows and columns are not known
-const OUTLINE_TABLE_UNKNOWN = "줄·칸 모양을 알 수 없어 한 줄씩 보여요";
-const OUTLINE_TABLE_HINT = "이 쪽지를 Brity에서 다시 열고 단축키를 누르면 표 모양까지 가져와요.";
-const OUTLINE_TABLE_ROWS_SHOWN = 3;   // rows (under the header row) of a table whose rows are known
-const OUTLINE_CELL_SHORT = 10;        // a paragraph of a cell this short is one item of a comma list
-// The [접기] under an opened table closes it (the one above it is the block's own summary).
-document.addEventListener("click", (event) => {
-  const button = event.target.closest(".ol-clb");
-  const block = button && button.closest("details");
-  if (block) { block.open = false; block.scrollIntoView({ block: "nearest" }); }
-});
-const OUTLINE_RUN_SHOWN = 12;    // lines of a run of short lines in one place
-const OUTLINE_SHORT_CHARS = 40;
-// DUE-MARK-01: whether a task's lines hold this date (the letters of its runs, heads and table cells in
-// order, spaces ignored), so the same date is not drawn twice (owner 2026-11-26).
-function outlineSaysDate(steps, due) {
-  const squeeze = (text) => String(text || "").replace(/\s+/g, "");
-  const want = squeeze(due);
-  if (!want) return false;
-  const texts = [];
-  const walk = (item) => {
-    if (!item || typeof item !== "object") return;
-    if (typeof item.head === "string") texts.push(item.head);
-    texts.push((Array.isArray(item.runs) ? item.runs : []).map((run) => (run && typeof run.t === "string" ? run.t : "")).join(""));
-    (Array.isArray(item.table) ? item.table : []).forEach((cell) => { if (typeof cell === "string") texts.push(cell); });
-    (Array.isArray(item.notes) ? item.notes : []).forEach(walk);
-  };
-  (Array.isArray(steps) ? steps : []).forEach(walk);
-  return texts.some((text) => squeeze(text).includes(want));
-}
-function outlineHtml(layout, forPrint, meta) {
-  // "" when there is nothing this can draw (an outline of an older layout too): the card then
-  // shows the plain button, as for a note that has no outline.
-  try {
-    // v3: the note's own sentences sorted into boxes (made until 2026-12-07). v4: OUTLINE-WRITE-01, the text the AI wrote
-    // (task.who, task.lead, a 「쪽지 원문」 line under a line the review did not clear, the 학생·학부모 안내 box in parts
-    // with the AI's small headings, layout.scope). Both are drawn here; a v3 outline looks as it always did.
-    if (!layout || layout.kind !== "todo" || (layout.v !== 3 && layout.v !== 4)) return "";
-    let budget = 1500;
-    const list = (value) => (Array.isArray(value) ? value : []);
-    const word = (value) => (typeof value === "string" ? esc(value.trim()) : "");
-    // An https address written in the note opens with the app's own opener (link-open) on the
-    // screen (2026-11-26: they were plain text). On paper it stays text.
-    const linked = (text) => {
-      if (forPrint || !/https:\/\//.test(text)) return esc(text);
-      let out = "", at = 0;
-      for (const hit of text.matchAll(/https:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'*+,;=%]{4,1990}/g)) {
-        const url = hit[0].replace(/[.,;:!?'\]]+$/, "");
-        out += esc(text.slice(at, hit.index))
-          + `<button type="button" class="cap-link" data-action="link-open" data-url="${esc(url)}" title="${esc(url)}">${esc(url)}</button>`;
-        at = hit.index + url.length;
-      }
-      return out + esc(text.slice(at));
-    };
-    const runs = (value) => list(value).map((run) => {
-      if (!run || typeof run.t !== "string") return "";
-      const mark = run.m === "d" ? "ol-d" : run.m === "k" ? "ol-k" : "";
-      return mark ? `<b class="${mark}">${linked(run.t)}</b>` : linked(run.t);
-    }).join("");
-    // One sentence: the small heading the note wrote above it, the sentence, and the file it was read from.
-    // A table (BRITY-TABLE-01). It is never drawn as text with a divider between its cells.
-    //  - item.grid: the rows, columns and merged cells the capture stored -> a real table.
-    //  - an older record: item.rows + item.cols (backend table_row_sizes / table_cols: the rows
-    //    and a column count that fits every row) -> a real table, as before.
-    //  - else the rows and columns are not known: one paragraph of a cell a line, the paragraphs
-    //    that look like a label (item.labels: bold or shaded in the note) small and bold. No
-    //    column is made up. item.hint: the one grey line for a record captured before tables were read.
-    // On the screen a long table is closed after its first part; on paper all of it is drawn.
-    const cellsOf = (item) => (item && Array.isArray(item.table) ? item.table.filter((cell) => typeof cell === "string" && cell.trim()).slice(0, 3000) : []);
-    const whole = (value, low, high) => Number.isInteger(value) && value >= low && value <= high;
-    const realGrid = (grid) => {
-      if (!grid || !whole(grid.rows, 1, 400) || !whole(grid.cols, 1, 40) || !Array.isArray(grid.cells)) return null;
-      const head = whole(grid.head, 0, grid.rows - 1) ? grid.head : 0;
-      const cells = grid.cells.filter((cell) => cell && whole(cell.r, 0, grid.rows - 1) && whole(cell.c, 0, grid.cols - 1));
-      return cells.length === grid.cells.length && cells.length ? { rows: grid.rows, head, cells } : null;
-    };
-    const table = (item) => {
-      const cells = cellsOf(item);
-      const caption = word(item.caption) ? `${word(item.caption)} · ` : "";
-      const closed = (head, count, shown, draw) => (forPrint || count <= shown
-        ? `<div class="ol-tb">${head}${draw(count)}</div>`
-        : `<div class="ol-tb">${head}<details class="ol-more ol-tbm"><summary><div class="ol-op">${draw(shown)}`
-          + `<span class="ol-tgl">▸ … ${count - shown}줄 더 보기</span></div><span class="ol-cl ol-tgl">▾ 접기</span></summary>`
-          + `${draw(count)}<button type="button" class="ol-tgl ol-clb">▴ 접기</button></details></div>`);
-      const brief = (texts) => texts.every((text) => text.length <= OUTLINE_CELL_SHORT);
-      const real = realGrid(item.grid);
-      if (real) {
-        const body = real.rows - real.head;
-        const lines = (cell) => list(cell.lines).filter((text) => typeof text === "string" && text.trim());
-        const rowsHtml = (from, to, tag) => {
-          let out = "";
-          for (let row = from; row < to; row += 1) {
-            out += `<tr>${real.cells.filter((cell) => cell.r === row).sort((x, y) => x.c - y.c).map((cell) => {
-              const texts = lines(cell);
-              const rs = Math.min(whole(cell.rs, 1, 400) ? cell.rs : 1, to - row);
-              const span = `${rs > 1 ? ` rowspan="${rs}"` : ""}${whole(cell.cs, 2, 40) ? ` colspan="${cell.cs}"` : ""}`;
-              const cls = [cell.shade === true && tag === "td" ? "ol-tbs" : "", brief(texts) && texts.join("").length <= 16 ? "ol-nw" : ""].filter(Boolean).join(" ");
-              return `<${tag}${span}${cls ? ` class="${cls}"` : ""}>${texts.map((text) => esc(text)).join("<br>")}</${tag}>`;
-            }).join("")}</tr>`;
-          }
-          return out;
-        };
-        const draw = (count) => `<table class="ol-tbt ol-tbg">${real.head ? `<thead>${rowsHtml(0, real.head, "th")}</thead>` : ""}<tbody>${rowsHtml(real.head, real.head + count, "td")}</tbody></table>`;
-        return closed(`<span class="ol-tbn">${caption}표 (${body}줄)</span>`, body, OUTLINE_TABLE_ROWS_SHOWN, draw);
-      }
-      const sizes = list(item.rows);
-      const known = sizes.length > 1 && sizes.every((size) => Number.isInteger(size) && size > 0)
-        && sizes.reduce((sum, size) => sum + size, 0) === cells.length;
-      let at = 0;
-      const lines = known ? sizes.map((size) => cells.slice(at, at += size)) : [];
-      const cols = list(item.cols);
-      const grid = known && cols.length === sizes.length && cols.every((row, index) => Array.isArray(row) && row.length === cols[0].length
-        && row.every((size) => Number.isInteger(size) && size > 0) && row.reduce((sum, size) => sum + size, 0) === sizes[index]);
-      if (grid) {
-        // One cell of a real table: its paragraphs, short ones with commas, else one a line.
-        const cell = (texts) => texts.map((text) => esc(text)).join(brief(texts) ? ", " : "<br>");
-        const split = (row, index) => { let from = 0; return cols[index].map((size) => row.slice(from, from += size)); };
-        const draw = (count) => `<table class="ol-tbt"><thead><tr>${split(lines[0], 0).map((texts) => `<th>${cell(texts)}</th>`).join("")}</tr></thead><tbody>${
-          lines.slice(1, 1 + count).map((row, index) => `<tr>${split(row, index + 1).map((texts, column) => `<td class="${column ? "" : "ol-tb1"}${brief(texts) && texts.join(", ").length <= 16 ? " ol-nw" : ""}">${cell(texts)}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
-        return closed(`<span class="ol-tbn">${caption}표 (${lines.length - 1}줄)</span>`, lines.length - 1, OUTLINE_TABLE_ROWS_SHOWN, draw);
-      }
-      // Rows and columns not known: a list, one paragraph a line.
-      const labels = new Set(list(item.labels).filter((index) => Number.isInteger(index)));
-      if (!labels.size && known) {
-        let first = 0;
-        sizes.forEach((size, row) => { if (row) labels.add(first); else for (let index = 0; index < size; index += 1) labels.add(index); first += size; });
-      }
-      const draw = (count) => `<span class="ol-tbv">${cells.slice(0, count).map((text, index) => `<span class="ol-tbi${labels.has(index) ? " ol-tbk" : ""}">${esc(text)}</span>`).join("")}</span>`;
-      const hint = !forPrint && item.hint === true ? `<span class="ol-tbx">${esc(OUTLINE_TABLE_HINT)}</span>` : "";
-      return closed(`<span class="ol-tbn">${caption}표 (칸 ${cells.length}개) · ${OUTLINE_TABLE_UNKNOWN}</span>${hint}`, cells.length, OUTLINE_TABLE_SHOWN, draw);
-    };
-    // A line is "short" when it could be one item of a list: a run of more than OUTLINE_RUN_SHOWN
-    // of them in one place is closed after the first OUTLINE_RUN_SHOWN (never on paper).
-    const short = (item) => !cellsOf(item).length && item && item.tag !== "주의"
-      && list(item.runs).reduce((sum, run) => sum + (run && typeof run.t === "string" ? run.t.length : 0), 0) <= OUTLINE_SHORT_CHARS;
-    const foldRuns = (rows, wrap) => {
-      // rows: [{html, short}] in order; wrap(html of the hidden rows, how many) -> the closed block.
-      if (forPrint) return rows.map((row) => row.html).join("");
-      let out = "";
-      for (let at = 0; at < rows.length;) {
-        let end = at;
-        while (end < rows.length && rows[end].short) end += 1;
-        if (end - at > OUTLINE_RUN_SHOWN) {
-          out += rows.slice(at, at + OUTLINE_RUN_SHOWN).map((row) => row.html).join("")
-            + wrap(rows.slice(at + OUTLINE_RUN_SHOWN, end).map((row) => row.html).join(""), end - at - OUTLINE_RUN_SHOWN);
-          at = end;
-        } else {
-          end = Math.max(end, at + 1);
-          out += rows.slice(at, end).map((row) => row.html).join("");
-          at = end;
-        }
-      }
-      return out;
-    };
-    const more = (count) => `<summary><span class="ol-op">… ${count}줄 더 보기</span><span class="ol-cl">접기</span></summary>`;
-    const line = (item) => {
-      if (!item || typeof item !== "object" || budget <= 0) return "";
-      const cells = cellsOf(item);
-      if (cells.length) { budget -= 1; return table(item); }
-      const text = runs(item.runs);
-      if (!text) return "";
-      budget -= 1;
-      return (word(item.head) ? `<span class="ol-hd">${word(item.head)}</span>` : "") + text
-        + (word(item.file) ? `<span class="ol-att">첨부 · ${word(item.file)}</span>` : "");
-    };
-    // OUTLINE-WRITE-01: a line that is the note's own sentence, shown because the text above it was not cleared (item.q),
-    // and a line the review marked as possibly not in the note (item.inv).
-    const lineCls = (item) => (item && item.q === true ? " ol-q" : item && item.inv === true ? " ol-inv" : "");
-    const items = (value, cls) => list(value).map((item) => {
-      const text = line(item);
-      return text ? `<li class="ol-li${cls || ""}${lineCls(item)}">${text}</li>` : "";
-    }).join("");
-    // Step marks: ①②③ … ⑳, then (21); restarted in every task.
-    const circled = (index) => (index < 20 ? String.fromCharCode(0x2460 + index) : `(${index + 1})`);
-    const tasks = list(layout.tasks).map((task, number) => {
-      if (!task || typeof task !== "object") return "";
-      const steps = list(task.steps).map((step) => {
-        const text = line(step);
-        if (!text) return null;
-        const notes = foldRuns(list(step.notes).map((note) => {
-          const made = line(note);
-          return { short: short(note) && !lineCls(note), html: !made ? "" : note.tag === "주의" ? `<li class="ol-w"><em>주의</em>${made}</li>` : `<li${lineCls(note) ? ` class="${lineCls(note).trim()}"` : ""}>${made}</li>` };
-        }).filter((row) => row.html), (html, count) => `<li class="ol-mr"><details class="ol-more">${more(count)}<ul class="ol-nt">${html}</ul></details></li>`);
-        return text + (notes ? `<ul class="ol-nt">${notes}</ul>` : "");
-      }).filter(Boolean);
-      if (!steps.length) return "";
-      // Circled numbers only for a real sequence (task.ordered); other lists get a dot, one line no mark.
-      const kind = steps.length === 1 ? "ol-one" : task.ordered === true ? "ol-seq" : "ol-dot";
-      const body = steps.map((html, index) => `<li>${kind === "ol-seq" ? `<span class="ol-n">${circled(index)}</span>` : ""}${html}</li>`).join("");
-      // OUTLINE-WRITE-01: whom the note asks (task.who) stands before the title, "선택과목 선생님 · 제목".
-      const title = `${word(task.who) ? `${word(task.who)} · ` : ""}${word(task.title)}`;
-      const ai = title && task.ai === true ? `<small class="ol-ai" title="AI가 붙인 제목이에요">AI</small>` : "";
-      // task.due_plain: the task's only date, with no deadline word on it: drawn plainly.
-      // DUE-MARK-01 (owner 2026-11-26 「날짜가 똑같은 게 2번이나 나와 … 제목 옆에 붙어 있는 날짜는 빼」): the
-      // date is not drawn beside the title when the task's own lines (steps and their notes) already say it.
-      const due = !word(task.due) || outlineSaysDate(task.steps, task.due) ? "" : task.due_plain === true ? `<span class="ol-when">${word(task.due)}</span>` : `<b class="ol-d ol-due">${word(task.due)}</b>`;
-      // OUTLINE-WRITE-01: the one or two sentences the AI wrote of who does what by when (task.lead), with the note's own
-      // sentence under them when the review did not clear them (task.lead_notes).
-      const leadText = task.lead && typeof task.lead === "object" ? line(task.lead) : "";
-      const leadNotes = leadText ? list(task.lead_notes).map((note) => { const made = line(note); return made ? `<li class="ol-q">${made}</li>` : ""; }).join("") : "";
-      const source = leadText ? `<p class="ol-lead${lineCls(task.lead)}">${leadText}</p>${leadNotes ? `<ul class="ol-nt ol-ldn">${leadNotes}</ul>` : ""}`
-        : word(task.heading) ? `<p class="ol-src">${word(task.heading)}</p>` : "";
-      // task.plain: the program's own group at the end (sentences it moved back from 나와 관계없는 일): no number.
-      const plain = task.plain === true;
-      return `<div class="ol-tk${plain ? " ol-pl" : ""}"><h4>${plain ? "" : `<span class="ol-no">${number + 1}.</span>`}${title}${ai}${due}</h4>${source}<ol class="ol-st ${kind}">${body}</ol></div>`;
-    }).filter(Boolean);
-    const todo = tasks.length ? `<section class="ol-row ol-todo"><h3 class="ol-lab">할 일</h3><div class="ol-box">${tasks.join("")}</div></section>` : "";
-    // NOTICE-HEAD-01 (owner 2026-12-03, mockup C headline only): the two lines the AI wrote of what the
-    // notice is, with a grey 요약 tag because they are not the note's own words. They head the
-    // 학생·학부모 안내 box; a note without that box shows them at the top of the card. An outline made
-    // before RULES_REV 10 has no headline and shows nothing new (never a greeting in its place).
-    const hlData = layout.headline && typeof layout.headline === "object" ? layout.headline : {};
-    const headline = word(hlData.kind) && word(hlData.gist)
-      ? `<div class="ol-hl"><p class="ol-hlt">${word(hlData.kind)}<small class="ol-sum" title="AI가 쪽지를 읽고 쓴 요약이에요">요약</small></p><p class="ol-hls">${word(hlData.gist)}</p></div>`
-      : "";
-    let headlinePlaced = false;
-    const sections = list(layout.sections).map((section) => {
-      if (!section || typeof section !== "object" || !word(section.name)) return "";
-      const parts = list(section.parts).map((part) => {
-        if (!part || typeof part !== "object") return "";
-        let body = "";
-        if (word(part.ext)) body = `<div class="ol-ext">${word(part.ext)}</div>`;
-        else {
-          body = foldRuns(list(part.lines).map((item) => {
-            const text = line(item);
-            if (!text) return { html: "" };
-            // A change with both values: old → new on its own row, the sentence grey under it.
-            return word(item.before) && word(item.after)
-              ? { short: false, html: `<div class="ol-arrow"><s>${word(item.before)}</s><span>→</span><b>${word(item.after)}</b></div><ul><li class="ol-li ol-g">${text}</li></ul>` }
-              : { short: short(item) && !lineCls(item), html: `<ul><li class="ol-li${item.paired === true ? " ol-g" : ""}${lineCls(item)}">${text}</li></ul>` };
-          }).filter((row) => row.html), (html, count) => `<details class="ol-more">${more(count)}${html}</details>`);
-        }
-        if (!body) return "";
-        // OUTLINE-WRITE-01: the parts of a box the AI wrote (section.written: 학생·학부모 안내) carry the small heading
-        // it gave each part ("준비물·필기구"): drawn as a heading above the part's lines, not in the narrow side column.
-        if (section.written === true || section.check === true) return word(part.sub) ? `<div class="ol-subw"><h5 class="ol-subh">${word(part.sub)}</h5>${body}</div>` : body;
-        return word(part.sub) ? `<div class="ol-sub"><span>${word(part.sub)}</span><div>${body}</div></div>` : body;
-      }).join("");
-      const moreLines = parts && Number.isInteger(section.more) && section.more > 0 ? `<p class="ol-morep">… 이 밖에 ${section.more}줄이 더 있어요. 첨부파일에서 확인해 주세요.</p>` : "";
-      const box = Object.prototype.hasOwnProperty.call(OUTLINE_BOX_CLASS, section.name.trim()) ? ` ol-c-${OUTLINE_BOX_CLASS[section.name.trim()]}` : "";
-      const lead = parts && headline && !headlinePlaced && section.name.trim() === "학생·학부모 안내" ? (headlinePlaced = true, headline) : "";
-      return parts ? `<section class="ol-row${section.grey === true ? " ol-grey" : ""}${box}"><h3 class="ol-lab">${word(section.name)}</h3><div class="ol-box">${lead}${parts}${moreLines}</div></section>` : "";
-    }).join("");
-    // A sentence no box holds is a text ({runs} when it has a deadline date in it); a table no box holds is {table: [cells]}.
-    const restItems = list(layout.rest).filter((item) => (typeof item === "string" && item.trim()) || cellsOf(item).length || (item && runs(item.runs))).slice(0, 200);
-    const restRows = restItems.map((item) => (typeof item === "string"
-      ? { short: item.length <= OUTLINE_SHORT_CHARS, html: `<li class="ol-li">${esc(item)}</li>` }
-      : cellsOf(item).length ? { short: false, html: `<li class="ol-li">${table(item)}</li>` }
-        : { short: short(item), html: `<li class="ol-li">${runs(item.runs)}</li>` }));
-    // SUMMARY-FOLD-02 (owner 2026-12-03 「화면에서도 일단은 인삿말 맺음말처럼 그밖의 내용도 접혀있어야해… 인쇄눌렀을 때는
-    // 이거 두개가 안보여야해」): on screen 그 밖의 내용 is one closed line with its count, like 인사말·맺음말, and
-    // opens on a click; on paper both are left out (no line at all).
-    const rest = !restItems.length || forPrint ? ""
-      : `<details class="ol-fold ol-restf"><summary>그 밖의 내용 ${restItems.length}줄 <small>프로그램이 채움</small></summary><ul class="ol-restl">${restRows.map((row) => row.html).join("")}</ul></details>`;
-    if (!todo && !sections && !restItems.length) return "";
-    // The header block, from the saved record: never from the AI.
-    const m = meta && typeof meta === "object" ? meta : {};
-    const files = list(m.files).filter((name) => typeof name === "string" && name.trim()).slice(0, 40);
-    // ORIG-HEAD-01 (owner 2026-11-26): the labels of the 원문 tab's head rows.
-    // The same rows as the 메시지 원문 head (ORIG-HEAD-01): 제목 is a row, each file with its size on this PC.
-    const sizes = new Map(list(m.file_rows).filter((row) => row && typeof row.name === "string").map((row) => [row.name, word(row.size)]));
-    const rows = [["제목", word(m.title)], ["발신자", word(m.sender)], ["발송 날짜 및 시간", word(m.sent)], ["수신인", word(m.to)], ["메시지 읽은 시각", word(m.seen)],
-      ["첨부파일", files.map((name) => `${forPrint ? esc(name) : captureFileLinkHtml(name)}${sizes.get(name) ? ` (${sizes.get(name)})` : ""}`).concat(word(m.files_note) ? [word(m.files_note)] : []).join("<br>")]]
-      .filter(([, value]) => value).map(([name, value]) => `<dt>${name}</dt><dd>${value}</dd>`).join("");
-    const head = rows ? `<div class="ol-meta"><dl>${rows}</dl></div>` : "";
-    // FW-HEAD-01: the header rows of a forwarded note ("--- Original Message ---", Sender, Date,
-    // Title, To), kept whole by the backend. One quiet closed line under the header block; its
-    // rows open on a click. On paper the one line only.
-    const forwarded = list(layout.forwarded).filter((block) => block && typeof block === "object").slice(0, 5).map((block) => {
-      const name = `전달된 쪽지${word(block.sender) ? ` · 원래 보낸 사람 ${word(block.sender)}` : ""}${word(block.sent) ? ` · 보낸 때 ${word(block.sent)}` : ""}`;
-      const lines = list(block.rows).filter((text) => typeof text === "string" && text.trim()).slice(0, 12);
-      return forPrint || !lines.length ? `<p class="ol-foldp ol-fwd">${name}</p>`
-        : `<details class="ol-fold ol-fwd"><summary>${name}</summary>${lines.map((text) => `<p>${esc(text)}</p>`).join("")}</details>`;
-    }).join("");
-    const folded = list(layout.folded).filter((text) => typeof text === "string" && text.trim()).slice(0, 100);
-    const fold = !folded.length ? ""
-      : forPrint ? ""
-      : `<details class="ol-fold"><summary>인사말·맺음말 ${folded.length}줄</summary>${folded.map((text) => `<p>${esc(text)}</p>`).join("")}</details>`;
-    // OUTLINE-WRITE-01: what this 요약정리 checked and what it did not, as the run found it (layout.scope, made by the
-    // backend from the run's own counts). On paper and in the Drive doc too. A line the teacher should look at is amber.
-    const scopeRows = list(layout.scope).filter((row) => row && typeof row.t === "string" && row.t.trim()).slice(0, 30);
-    const scope = scopeRows.length ? `<div class="ol-scope"><h5>확인 범위</h5>${scopeRows.map((row) => `<p${row.w === true ? ' class="ol-scw"' : ""}>${esc(row.t.trim())}</p>`).join("")}</div>` : "";
-    // OUTLINE-FOOT-01 (owner 2026-11-26): no colour legend line under the card, on screen or paper.
-    return `<div class="ol">${head}${forwarded}${headline && !headlinePlaced ? headline : ""}${todo}${sections}${rest}${scope}${fold}</div>`;
-  } catch (error) {
-    console.error(error);
-    return "";
-  }
-}
-function outlinePrintCss() {
-  // The print document has no app.css: the token values are read from this page, not restated.
-  const style = getComputedStyle(document.documentElement);
-  const tokens = OUTLINE_TOKENS.map((name) => `${name}:${style.getPropertyValue(name).trim()}`).join(";");
-  return `:root{${tokens}}${OUTLINE_CSS}${OUTLINE_PRINT_CSS}`;
-}
-(() => {
-  if (typeof document === "undefined" || !document.head || document.getElementById("ol-style")) return;
-  const style = document.createElement("style");
-  style.id = "ol-style";
-  style.textContent = OUTLINE_CSS;
-  document.head.appendChild(style);
-})();
-/* The card at the top of the 요약 tab. Since HOTKEY-OUT-01 the helper makes the outline after each
-   hotkey press, so the card shows the outline, or one grey line while it is being made.
-   OUTLINE-BTN-01 (owner 2026-11-25, it replaced "the button only when no outline exists"): the
-   card always has one button at the same place, right of the bar under the title. No outline:
-   내용정리 만들기. An outline exists, or the last run failed: 다시 만들기 (a saved outline is
-   replaced only by a new one that passed the checks; a failed run keeps it on the screen). While a
-   run is going: the same button, disabled, 만드는 중…. It is also disabled, with its reason line
-   below, when the chosen company has no key or no usable model, when the note was not saved, or
-   when the note is too short (decided by the backend: outline.short). */
-let capOutlineTimer = null;
-let capOutlineWatch = 0;  // a newer watch (or a stop) ends an older one that is waiting for its answer
-function stopOutlineWatch() {
-  capOutlineWatch += 1;
-  if (capOutlineTimer) { clearTimeout(capOutlineTimer); capOutlineTimer = null; }
-}
-function watchOutline(detail) {
-  // Watching ends when this window closes or shows another message; the run itself goes on and saves.
-  stopOutlineWatch();
-  const watch = capOutlineWatch;
-  let misses = 0;
-  const tick = async () => {
-    capOutlineTimer = null;
-    if (watch !== capOutlineWatch || S.capDetail !== detail || S.mode !== "message") return;
-    let status = null;
-    try { status = await call("capture_summary_status", detail.sourceHash); } catch (_) { status = null; }
-    if (watch !== capOutlineWatch || S.capDetail !== detail || S.mode !== "message") return;
-    if (status && status.state === "running") {
-      // OUTLINE-RETRY-01: the run moved on to another send. The card is read again so its grey
-      // line says which one (loadCaptureDetail starts a new watch while the run is going).
-      const attempt = Number(status.attempt) || 1;
-      const stage = typeof status.stage === "string" ? status.stage : "";   // OUTLINE-WRITE-01: the run moved on to its next step
-      if (attempt !== (detail.outlineAttempt || 1) || stage !== (detail.outlineStage || "")) {
-        detail.outlineAttempt = attempt;
-        detail.outlineStage = stage;
-        await loadCaptureDetail();
-        if (watch !== capOutlineWatch) return;   // a new watch took over
-      }
-      capOutlineTimer = setTimeout(tick, 2500);
-      return;
-    }
-    if (!status && ++misses < 5) { capOutlineTimer = setTimeout(tick, 5000); return; }
-    detail.outlineBusy = false;
-    await loadCaptureDetail();
-  };
-  capOutlineTimer = setTimeout(tick, 2500);
-}
-// ONE-AGAIN-BUTTON-01 (owner 2026-12-04): the card has one button, [다시 분석] (captureReanalyzeHtml). The
-// [다시 정리하기] / first-time [내용 정리하기] button, its state and its press handler are gone: [다시 분석] makes the
-// 요약정리 of a note with or without one, with or without attachments. Why a 요약정리 cannot be made (no AI
-// chosen, no key, no saved text, a short note) stays the card's own notice line.
-function captureOutlineCardHtml(d) {
-  const g = d.outline && typeof d.outline === "object" ? d.outline : {};
-  const run = g.run && typeof g.run === "object" ? g.run : {};
-  const busy = Boolean(S.capDetail?.outlineBusy) || run.state === "running";
-  const drawn = g.layout ? outlineHtml(g.layout, false, g.meta) : "";
-  const short = g.short === true;
-  // While a run goes on, one grey line says so (and which send it is waiting for, OUTLINE-RETRY-01).
-  // AI-SHOWN-01 (owner 2026-12-02): the AI and model this run sends to, at the head of the same grey line.
-  const aiShown = busy && typeof run.ai_label === "string" && run.ai_label ? `${run.ai_label} · ` : "";
-  // OUTLINE-WRITE-01: the step the run is really at (요소·쓰기 / 검수 / 고쳐 쓰기), as the job wrote it; "정리하는 중" when not known.
-  const stageShown = busy && typeof run.stage_text === "string" && run.stage_text ? run.stage_text : "정리하는 중";
-  const progress = busy ? `${aiShown}${stageShown}… ${typeof run.wait_text === "string" && run.wait_text ? run.wait_text : "이 창을 닫아도 계속 정리해요."}` : "";
-  const blocked = !g.has_source ? "이 기록은 메시지 원문이 저장되지 않아 내용 요약정리를 만들 수 없어요."
-    : g.key_missing ? "[연결] → AI 연결 탭에서 API 키를 넣어 주세요."
-    : !g.ready ? "[연결] → AI 연결에서 내용 요약정리에 쓸 AI 모델을 골라 주세요." : "";
-  // A short note: one grey line (nothing for the teacher to do), not an amber one.
-  const failed = !busy && run.state === "failed" && typeof run.text === "string" ? run.text : "";
-  // The reason a disabled button cannot work, and the last run's failure. A failed re-make keeps
-  // the saved outline below these lines.
-  // OUTLINE-NOTE-02 (owner 2026-12-04, replaces OUTLINE-NOTE-01's place on the heading line, where a long
-  // sentence was cut with an ellipsis): every notice of this card is a full-width line of its own under the
-  // heading row, wrapped and never cut. Amber for what the teacher has to act on, grey for progress.
-  const headNote = (text, warn, live) => (text ? `<p class="cap-head-note${warn ? " warn" : ""}"${live ? ' role="status"' : ""}>${esc(text)}</p>` : "");
-  const shortNote = short && g.has_source ? headNote(typeof g.short_text === "string" ? g.short_text : "") : "";
-  const lines = shortNote + (blocked && !shortNote ? headNote(blocked, true) : "") + headNote(failed, true, true);
-  // A value of the diagram method this replaced, or one that cannot be read: one grey line, no drawing.
-  const picture = g.layout
-    ? (drawn
-      ? `<div class="cap-outline-body">${drawn}</div>`
-      : `<p class="cap-outline-note">내용 요약정리를 표시하지 못했어요. 위의 [다시 분석]을 눌러 주세요.</p>`)
-    : g.legacy === true && !busy ? `<p class="cap-outline-note">${esc(typeof g.legacy_text === "string" ? g.legacy_text : "")}</p>` : "";
-  const readNote = g.layout && drawn && typeof g.read_text === "string" ? headNote(g.read_text, true) : "";
-  const notes = headNote(progress, false, true) + noteFilesNoteHtml(d) + lines + readNote;
-  return `<section class="cap-card cap-outline"><div class="cap-card-head"><h2>${esc(CAP_NAMES.summaryTab)}</h2><span class="cap-card-acts">${captureReanalyzeHtml(d)}</span></div>
-    ${notes ? `<div class="cap-head-notes">${notes}</div>` : ""}${picture}${captureReanalyzeFootHtml(d)}</section>`;
-}
-function captureSummaryTabHtml(d) {
-  // MSG-ITEMS-01 (owner 2026-11-27): this tab is the outline card (and the shortened long text). What was
-  // registered is the third tab's table, where each row now carries its own text.
-  const long = d.long_summary
-    ? `<section class="cap-card"><div class="cap-card-head"><h2>긴 글을 줄인 내용</h2><span class="cap-card-side">글이 길어 AI가 이렇게 줄여서 분석했어요</span></div>
-        <p class="cap-text">${esc(d.long_summary)}</p></section>` : "";
-  return captureOutlineCardHtml(d) + long;
-}
-// What the AI wrote for one registered item (a calendar event's description, a task's notes, a notice's
-// text), without the two parts the program adds and the table already shows: the 등록한 시각 line and
-// the 첨부파일 block of file links (the marks are written as code points: no emoji in this file).
-function captureItemNoteText(body) {
-  const lines = String(body || "").replace(/\r\n?/g, "\n").split("\n");
-  const kept = [];
-  let inFiles = false;
-  for (const line of lines) {
-    if (/^[ \t]*(?:\u{1F552}[ \t]*등록한 시각|\u{1F4C1}[ \t]*처리 시각)[ \t]*:/u.test(line)) continue;
-    if (/^[ \t]*\u{1F4CE}[ \t]*첨부파일[ \t]*$/u.test(line)) { inFiles = true; continue; }
-    if (inFiles) {
-      if (/^[ \t]*-[ \t]/.test(line) || !line.trim()) continue;
-      inFiles = false;
-    }
-    kept.push(line);
-  }
-  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim();
-}
-function captureDecisionButton(d, key, choice, label) {
-  return `<button type="button" class="btn-tonal" data-action="outbox-decision" data-source-hash="${esc(d.source_hash || "")}" data-action-key="${esc(key)}" data-choice="${esc(choice)}">${esc(label)}</button>`;
-}
-// The blocks of the 등록내역 list (MSG-ITEMS-01): items whose trimmed titles are equal are one block.
-function captureItemBlocks(d) {
-  const blocks = [];
-  const byTitle = new Map();
-  (Array.isArray(d.items) ? d.items : []).forEach((item) => {
-    const title = String(item.title || "").trim();
-    let block = title ? byTitle.get(title) : null;
-    if (!block) {
-      block = { title, lines: [] };
-      blocks.push(block);
-      if (title) byTitle.set(title, block);
-    }
-    block.lines.push({ item, note: captureItemNoteText(item.body) });
-  });
-  return blocks;
-}
-/* REG-DETAIL-POPUP-01: the text window of one block, over the note window. Same shape as the merge
-   dialog (.mg-overlay > .mg-dialog), wider; only the text scrolls. Lines whose texts are equal are shown
-   once with their places; lines with different texts follow one another, so no registered text is left
-   out. Closed by [닫기] and Esc, not by a press outside. Every text goes through esc(). */
-function captureItemViewHtml() {
-  const detail = S.mode === "message" ? S.capDetail : null;
-  const view = detail && detail.phase === "ready" && detail.data && detail.tab === "record" ? detail.itemView : null;
-  if (!view) return "";
-  const block = captureItemBlocks(detail.data)[view.index];
-  if (!block || block.title !== view.title) return "";
-  const dateOf = (item) => String(item.date_text || "").trim();
-  const groups = [];
-  block.lines.filter((line) => line.note).forEach((line) => {
-    let group = groups.find((one) => one.note === line.note);
-    if (!group) { group = { note: line.note, lines: [] }; groups.push(group); }
-    group.lines.push(line);
-  });
-  const where = (lines) => lines.map(({ item }) => [String(item.place || "").trim(), dateOf(item)].filter(Boolean).join(" ")).filter(Boolean).join(" · ");
-  const body = groups.length === 1
-    ? `<p class="cap-view-where">${esc(where(block.lines))}</p><div class="cap-view-body" tabindex="0"><p class="cap-view-text">${esc(groups[0].note)}</p></div>`
-    : `<div class="cap-view-body" tabindex="0">${groups.map((group) => `<p class="cap-view-from">등록한 곳: ${esc(where(group.lines))}</p><p class="cap-view-text">${esc(group.note)}</p>`).join("")}</div>`;
-  return `<div class="mg-overlay"><section class="mg-dialog cap-view" role="dialog" aria-modal="true" aria-labelledby="cap-view-title">
-    <h2 id="cap-view-title">${esc(block.title || "제목 없음")}</h2>${body}
-    <div class="mg-btns"><button type="button" class="btn" data-action="cap-item-view-close" data-preserve-issue="true">닫기</button></div></section></div>`;
-}
-function closeCaptureItemView() {
-  const view = S.capDetail && S.capDetail.itemView;
-  if (!view) return;
-  S.capDetail.itemView = null;
-  render();
-  const back = document.querySelector(`.cap-block-open[data-block="${Number(view.index)}"]`);
-  if (back) back.focus();
-}
-function captureRecordTabHtml(d) {
-  const items = Array.isArray(d.items) ? d.items : [];
-  const old = d.decision_old
-    ? `<div class="banner warn cap-ask" role="status"><span>7일이 지나 자동으로 다시 보내지 않아요. 지금 보낼지 골라 주세요.</span>
-        <span class="cap-acts">${captureDecisionButton(d, "", "send", "보내기")}${captureDecisionButton(d, "", "skip", "보내지 않기")}</span></div>` : "";
-  // 실패한 항목 다시 시도 keeps its place in the card header; it is disabled unless this record can be retried.
-  const retry = `<button type="button" class="btn-tonal" data-action="cap-retry" data-source-hash="${esc(d.source_hash || "")}" data-when="${esc(d.when || "")}" data-busy-text="다시 처리하는 중…"${d.retry?.available ? "" : " disabled"}>못 한 등록만 다시 보내기</button>`;
-  /* MSG-ITEMS-01 (owner 2026-11-27 「이건 무조건 대안1이지」): one block per thing. Items whose titles are the
-     same after trimming are one block: the title once, the text once, then one line per place it was
-     registered (calendar, tasks, a Chat notice) with its date, registered time, buttons and status chip.
-     Nothing is matched by likeness: a title that equals no other is a block of its own with one line.
-     The status is always the line's, never the block's.
-     REG-DETAIL-POPUP-01 (owner 2026-12-07 「내용보기 버튼 말고 그냥 줄 전체 누르게 해」, replaces the text drawn in
-     the list): the list draws no text. A press anywhere on a block that has text opens the text window
-     (captureItemViewHtml); a press on a button inside the block does only that button's work. */
-  const blocks = captureItemBlocks(d);
-  const blockHtml = (block, index) => {
-    const rows = block.lines.map(({ item }) => {
-      // REG-DUPKEY-01 (owner 2026-12-07 「그냥 버튼을 싹 없애」): a line has no button at all (no [다시 등록], no
-      // decision buttons, no [권한 다시 승인]); it tells its status and its reason.
-      // item.files: what became of a registered calendar item's Drive files (DRIVE-ATT-01). It is told here, never asked.
-      // REG-REASON-AI-01: a reason the AI wrote (kept on this PC, checked there) carries the outline's small AI mark.
-      const ai = item.reason_ai ? '<small class="ol-ai" title="AI가 쓴 설명이에요">AI</small>' : "";
-      const why = [item.reason, item.files, item.activity].filter(Boolean).map((line, at) => `<span class="cap-why">${esc(line)}${at === 0 && item.reason ? ai : ""}</span>`).join("");
-      // REG-ITEMS-01: the event's day and time as registered (a task's due day), in pieces that do not break inside.
-      const date = String(item.date_text || "").split(/(?<=\)) /).map((part) => `<span class="cap-nw">${esc(part)}</span>`).join(" ");
-      return `<tr><td>${esc(item.place || "")}${why}</td><td class="cap-date">${date}</td>
-        <td class="cap-state-cell">${
-          // NOTE-SYNC-01 (C6, C8): what the other PC recorded is grey here; this PC has not checked it.
-          captureChip(item.elsewhere ? { tone: "n", label: item.status?.label || "" } : item.status)}</td></tr>`;
-    }).join("");
-    // A block with no text at all is not pressable and has no hover mark.
-    const open = block.lines.some((line) => line.note)
-      ? ` cap-block-open" data-action="cap-item-view" data-block="${index}" data-preserve-issue="true" tabindex="0" role="button" aria-haspopup="dialog` : "";
-    return `<div class="cap-block${open}"><p class="cap-block-title">${esc(block.title || "제목 없음")}</p>
-      <table class="cap-table cap-items"><thead><tr><th>등록한 곳</th><th>일정</th><th class="cap-state-cell">상태</th></tr></thead><tbody>${rows}</tbody></table></div>`;
-  };
-  const registered = `<section class="cap-card"><div class="cap-card-head"><h2>${esc(CAP_NAMES.itemsCard)}</h2><span class="badge n">${items.length}건</span><span class="cap-card-acts">${captureReregisterHtml(d)}${retry}</span></div>
-      ${noteRegisterNotesHtml(d, items)}${items.length
-        ? `<p class="cap-say">${esc(d.split_text || "")}</p>
-          ${blocks.map(blockHtml).join("")}
-          ${d.notice_text ? `<p class="cap-foot">${esc(d.notice_text)}</p>` : ""}`
-        : `<p class="cap-say">${esc(d.empty_text || "등록한 내용이 없어요.")}</p>`}${
-        // HOTKEY-OUT-01: kinds that were turned off when this press was processed, as grey lines.
-        (Array.isArray(d.off_lines) ? d.off_lines : []).map((text) => `<p class="cap-foot">${esc(text)}</p>`).join("")}</section>`;
-  const files = Array.isArray(d.attachments?.files) ? d.attachments.files : [];
-  // ATT-TABLE-01 (owner 2026-11-26 「그냥 파일 이름이 잘 보이게 해」): the name (opens on this PC, ATT-OPEN-01) and
-  // Google Drive에서 열기 (always drawn, disabled with its reason). Only a file's problem gets an orange line.
-  const attached = files.length
-    ? `<section class="cap-card"><div class="cap-card-head"><h2>${esc(items.some((item) => item.kind === "calendar") ? CAP_NAMES.filesCard : CAP_NAMES.filesCardPlain)}</h2><span class="badge n">${files.length}개</span></div>
-        <table class="cap-table cap-files"><thead><tr><th>${esc(CAP_NAMES.fileColumn)}</th><th></th></tr></thead>
-          <tbody>${files.map((file, index) => `${
-            // NOTE-MERGE-01: a merged note groups its files by the original note they came with (①에서 온 파일).
-            d.merge && (index === 0 || files[index - 1].origin_no !== file.origin_no)
-              ? `<tr class="mg-from"><td colspan="2">${file.origin_no ? `${mergeNo(file.origin_no)}에서 온 파일` : "그 밖의 파일"}</td></tr>` : ""}<tr><td>${file.name ? captureFileLinkHtml(file.name) : ""}${file.problem ? `<span class="cap-file-problem">${esc(file.problem)}</span>` : ""}${
-              // NOTE-SYNC-01: why this file was not brought to this computer by the last [다시 분석] (the bridge's sentence).
-              noteFileWhyHtml(d, file.name)}</td>
-            <td class="cap-acts-cell"><span class="cap-acts"><button type="button" class="btn-tonal" data-action="cap-drive-open" data-index="${index}" title="${esc(file.cloud_url ? "" : file.drive_why || "")}"${file.cloud_url ? "" : " disabled"}>${file.cloud_download ? "Google Drive에서 내려받기" : "Google Drive에서 열기"}</button></span></td></tr>`).join("")}</tbody></table>
-        ${d.attachments.note ? `<p class="cap-foot">${esc(d.attachments.note)}</p>` : ""}</section>` : "";
-  const attempts = Array.isArray(d.attempts) ? d.attempts : [];
-  // RUN-LOG-HIDE-01 (owner 2026-12-04): no 처리 기록 card for a note handled once with success (the backend decides:
-  // attempts_card is false only then; an older answer without the field keeps the card).
-  const history = d.attempts_card === false ? "" : `<section class="cap-card"><div class="cap-card-head"><h2>처리 기록</h2><span class="badge n">${attempts.length}건</span></div>
-      <table class="cap-table"><thead><tr><th>처리한 때</th><th>결과</th></tr></thead>
-        <tbody>${attempts.map((row) => `<tr><td class="cap-nowrap">${esc(row.when_text || "")}${row.source ? `<span class="cap-why">${esc(row.source)}</span>` : ""}</td><td>${esc(row.summary || "")}${row.reason ? `<span class="cap-why">${esc(row.reason)}</span>` : ""}</td></tr>`).join("")}</tbody></table></section>`;
-  return old + registered + attached + captureDriveCardHtml(d) + history;
-}
-function captureWindowBodyHtml() {
-  const detail = S.capDetail;
-  if (!detail || detail.phase === "loading") return `<p class="sub fill-center">메시지를 불러오는 중이에요…</p>`;
-  if (detail.phase === "missing") return `<p class="sub fill-center">이 메시지의 기록을 찾지 못했어요. 창을 닫고 목록에서 다시 골라 주세요.</p>`;
-  if (detail.phase !== "ready" || !detail.data) return `<p class="sub fill-center">이 메시지의 기록을 읽지 못했어요. 창을 닫고 줄을 다시 눌러 주세요.</p>`;
-  const d = detail.data;
-  const tab = CAP_TABS.some(([key]) => key === detail.tab) ? detail.tab : "original";
-  const body = tab === "summary" ? captureSummaryTabHtml(d) : tab === "record" ? captureRecordTabHtml(d) : captureOriginalTabHtml(d);
-  return captureMetaHtml(d, tab) + captureTabsHtml(d, tab) + body;
-}
-function renderCaptureWindow() {
-  // REG-DETAIL-POPUP-01: a background repaint keeps the open text window and where its text was scrolled to.
-  const prevView = document.querySelector(".cap-view-body");
-  const prevViewScroll = prevView ? prevView.scrollTop : 0;
-  const hadFocus = Boolean(document.activeElement && document.activeElement.closest && document.activeElement.closest(".cap-view"));
-  root().innerHTML = homeHtml(true) + windowHtml(CAP_NAMES.list, captureWindowBodyHtml(), true) + captureItemViewHtml() + toastHtml();
-  const nextView = document.querySelector(".cap-view-body");
-  if (nextView && prevViewScroll) nextView.scrollTop = prevViewScroll;
-  if (nextView && hadFocus) { const close = document.querySelector(".cap-view [data-action='cap-item-view-close']"); if (close) close.focus(); }
-}
-
-/* 인쇄 — 글자만 넣은 문서를 숨은 iframe에 쓰고 그 문서를 인쇄한다 (출결 창의 나이스 인쇄와 같은 방식).
-   앱의 CSS가 닿지 않는 문서라 인쇄 모양은 여기서 정한다. 메시지에서 온 글은 모두 esc()를 거친다. */
-const CAPTURE_PRINT_CSS = 'body{font-family:"Malgun Gothic",sans-serif;font-size:10.5pt;line-height:1.6;color:#000;margin:0;padding:0 15mm}'
-  + "h1{font-size:15pt;margin:0 0 1mm}h2{font-size:12pt;margin:8mm 0 2mm;padding-bottom:1mm;border-bottom:1px solid #888;break-after:avoid}"
-  + "h3{font-size:10.5pt;margin:5mm 0 1mm;break-after:avoid}p{margin:0 0 2mm}.meta{color:#444;font-size:9.5pt}"
-  // An item (its title, facts and text) stays on one page when it fits, and a heading is never the last line of a page.
-  + ".text{white-space:pre-wrap;overflow-wrap:anywhere}.item{margin:0 0 6mm;break-inside:avoid}"
-  // The body as it looked in Brity (BRITY-FORMAT-01): its own colours and sizes, and the highlight is printed.
-  + ".rich{margin:3mm 0 2mm;background:#fff;color:#000;font-size:10pt;line-height:1.6;print-color-adjust:exact;-webkit-print-color-adjust:exact}"
-  + ".rich p{margin:0 0 .6mm;white-space:pre-wrap;overflow-wrap:anywhere}"
-  // A table of the note (BRITY-TABLE-01): its own grid, header rows repeated on every page, a row never cut in two.
-  + ".rich table{width:auto;max-width:100%;margin:1.5mm 0 2.5mm}.rich th,.rich td{border:1px solid #555;padding:.8mm 1.6mm;vertical-align:middle;word-break:keep-all;overflow-wrap:break-word;background:#fff;font-weight:400}"
-  + ".rich th{text-align:center;white-space:normal}.rich .cap-ctr{text-align:center}.rich .cap-nw p{white-space:nowrap}.rich td p,.rich th p{margin:0}.rich thead{display:table-header-group}"
-  + "table{width:100%;border-collapse:collapse;margin:0 0 3mm}th,td{border:1px solid #888;padding:1.2mm 1.6mm;text-align:left;vertical-align:top;overflow-wrap:anywhere}"
-  + "th{background:#eee;font-weight:600;white-space:nowrap}tr{break-inside:avoid}.facts th{width:24mm}"
-  // A record block (its heading, header row and rows) stays on one page when it fits; when it is longer
-  // than a page the heading, header row and first row still stay together (BOARD-01, owner 2026-11-23).
-  + ".keep{break-inside:avoid}.keep>table>tbody>tr:first-child{break-before:avoid}"
-  // The page margin is 0, so the browser has no room for its own header and footer line (date, title,
-  // the 127.0.0.1 address, page number). The 15mm edge is made inside the document: side padding on the
-  // body, and an empty head and foot of the .sheet table that repeat at the top and bottom of every page.
-  + ".sheet{table-layout:fixed;margin:0}.sheet>thead,.sheet>tfoot{break-inside:avoid}.sheet>tbody>tr{break-inside:auto}"
-  + ".sheet>thead>tr>td,.sheet>tfoot>tr>td,.sheet>tbody>tr>td{border:0;padding:0}.edge{height:15mm}"
-  + "@page{size:A4 portrait;margin:0}";
-// The outline summary, when one was made, is the first thing on a 요약 or 전체 print. The greetings
-// are left out of the paper; one small line says how many lines were.
-function capturePrintOutline(d) {
-  const g = d.outline && typeof d.outline === "object" ? d.outline : {};
-  const drawn = g.layout ? outlineHtml(g.layout, true, g.meta) : "";
-  // PRINT-ONE-TITLE-01 (owner 2026-12-02): the page's own h1 already says 첨부파일 포함 내용 요약정리; no second heading.
-  return drawn ? `${typeof g.read_text === "string" && g.read_text ? `<p class="meta">${esc(g.read_text)}</p>` : ""}${drawn}` : "";
-}
-function capturePrintOriginal(d) {
-  const whole = d.original || {};
-  // NOTE-MERGE-01: the originals of a merged note, each under its number.
-  if (Array.isArray(whole.merged) && whole.merged.length) {
-    return whole.merged.map((one) => `<h2>${esc(String(one?.no || ""))} 메시지 원문</h2>${capturePrintOriginalOne(one || {})}`).join("");
-  }
-  return capturePrintOriginalOne(whole);
-}
-function capturePrintOriginalOne(o) {
-  // PRINT-ONE-TITLE-01: the page's h1 is 메시지 원문; no second 원문 heading under it.
-  if (!o.saved) return `<p>${esc(o.missing_text || "")}</p>`;
-  // ORIG-NO-ATT-TEXT-01: the note's head rows and body only; no text read out of the attachments.
-  const rich = o.body ? captureRichBodyHtml(o, true) : "";
-  const head = o.head ? captureHeadRowsHtml(o.head, true) : rich && o.formatted.head ? `<p class="text">${esc(o.formatted.head)}</p>` : "";
-  const text = rich ? `${head}<div class="rich">${rich}</div>` : o.body ? `${o.head ? head : ""}<p class="text">${esc(o.body)}</p>` : "";
-  return text;
-}
-function capturePrintSummary(d) {
-  // MSG-ITEMS-01: the registered items are no longer part of this tab or its print.
-  return d.long_summary ? `<h2>긴 글을 줄인 내용</h2><p class="text">${esc(d.long_summary)}</p>` : "";
-}
-function printCapture(d, part) {
-  const title = { original: "메시지 원문", summary: CAP_NAMES.summaryTab }[part] || "메시지";
-  const meta = [`처리한 때 ${d.when_text || ""}`, d.sender_text || "", d.status?.label ? `상태 ${d.status.label}` : ""].filter(Boolean).join(" · ");
-  const outline = part === "original" ? "" : capturePrintOutline(d);
-  // Which message this is: the outline's own header block (title, sender, time) when it is
-  // printed, else the saved first words (which start with a file name for a note without a subject).
-  const which = part === "summary" && d.preview && !(outline && d.outline && d.outline.meta && d.outline.meta.title)
-    ? `<p class="meta">${esc(d.preview)}</p>` : "";
-  const body = outline + (part === "summary" ? "" : capturePrintOriginal(d))
-    + (part === "original" ? "" : capturePrintSummary(d));
-  const frame = document.createElement("iframe");
-  frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0";
-  document.body.appendChild(frame);
-  const w = frame.contentWindow;
-  w.document.open();
-  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>${CAPTURE_PRINT_CSS}${outline ? outlinePrintCss() : ""}</style></head><body><table class="sheet"><thead><tr><td><div class="edge"></div></td></tr></thead><tfoot><tr><td><div class="edge"></div></td></tr></tfoot><tbody><tr><td><h1>${esc(title)}</h1><p class="meta">${esc(meta)}</p>${which}${body}</td></tr></tbody></table></body></html>`);
-  w.document.close();
-  setTimeout(() => { w.focus(); w.print(); setTimeout(() => frame.remove(), 1000); }, 100);
-}
-async function reloadCaptureViews(page, markFresh) {
-  await Promise.all([
-    S.mode === "message" ? loadCaptureDetail() : null,
-    loadCapturePage(page, { quiet: true, markFresh }),
-  ]);
-}
-bindActions({
-  "cap-page": (el) => {
-    const page = Number(el.dataset.page || 1);
-    if (page >= 1 && page <= S.capsTotalPages && page !== S.capsPage) loadCapturePage(page);
-  },
-  "cap-open": (el) => openCaptureDetail(String(el.dataset.sourceHash || ""), String(el.dataset.when || "")),
-  // NOTE-MERGE-01. A press on the box or its cell ends here, so it never opens the note. The pick itself is
-  // taken from the box's change event below.
-  "cap-pick-area": () => {},
-  "cap-merge": async () => {
-    const hashes = [...S.capPicks];
-    if (hashes.length < 2 || S.mode !== "home") return;
-    const plan = await call("capture_merge_plan", hashes);
-    if (!plan || !plan.ok) {
-      setBanner("warn", (plan && plan.reason) || "통합할 쪽지를 확인하지 못했어요. 원인은 아직 확인하지 못했어요.");
-      if (plan && plan.reason_code) loadCapturePage(S.capsPage || 1, { quiet: true });   // the refused row's box goes off with its reason
-      return;
-    }
-    S.mergeAsk = { hashes, plan };
-    render();
-    requestAnimationFrame(() => { const cancel = document.querySelector(".mg-dialog [data-action='merge-cancel']"); if (cancel) cancel.focus(); });
-  },
-  "merge-cancel": () => { S.mergeAsk = null; render(); },
-  "merge-go": async () => {
-    const ask = S.mergeAsk;
-    if (!ask) return;
-    let result = null;
-    try { result = await call("capture_merge", ask.hashes); }
-    finally { if (S.mergeAsk === ask) S.mergeAsk = null; }
-    if (result && result.state === "queued") {
-      S.capPicks.clear();
-      showToast(`쪽지 ${Number(result.count || ask.plan.count || 0)}개를 통합하기 시작했어요. 끝나면 목록 맨 위에 나와요.`);
-      startCapturePoll();
-      return;
-    }
-    setBanner("warn", (result && result.message) || "통합을 시작하지 못했어요. 원인은 아직 확인하지 못했어요.");
-    if (result && result.code) loadCapturePage(S.capsPage || 1, { quiet: true });
-  },
-  // REG-DETAIL-POPUP-01: a press on a block of the 등록내역 list. A press on a button inside the block never
-  // comes here (the click listener takes the nearest [data-action], which is that button).
-  "cap-item-view": (el) => {
-    const detail = S.capDetail;
-    if (!detail || detail.phase !== "ready" || !detail.data || detail.tab !== "record") return false;
-    const index = Number(el.dataset.block);
-    const block = captureItemBlocks(detail.data)[index];
-    if (!block || !block.lines.some((line) => line.note)) return false;
-    detail.itemView = { index, title: block.title };
-    render();
-    const close = document.querySelector(".cap-view [data-action='cap-item-view-close']");
-    if (close) close.focus();
-    return false;
-  },
-  "cap-item-view-close": () => { closeCaptureItemView(); return false; },
-  "cap-tab": (el) => {
-    const tab = String(el.dataset.tab || "original");
-    if (!S.capDetail || S.capDetail.tab === tab) return;
-    S.capDetail.tab = tab;
-    S.capDetail.itemView = null;
-    render();
-    const body = document.querySelector(".win-body");
-    if (body) body.scrollTop = 0;
-  },
-  "cap-print": (el) => {
-    const d = S.capDetail && S.capDetail.phase === "ready" ? S.capDetail.data : null;
-    const part = String(el.dataset.part || "");
-    if (d && (part === "original" || part === "summary")) printCapture(d, part);
-  },
-  // The Drive file of one attachment, opened in the browser through the https-only open_url path.
-  "cap-drive-open": async (el) => {
-    const d = S.capDetail && S.capDetail.phase === "ready" ? S.capDetail.data : null;
-    const files = Array.isArray(d?.attachments?.files) ? d.attachments.files : [];
-    const url = String(files[Number(el.dataset.index)]?.cloud_url || "");
-    if (url) await call("open_url", url);
-  },
-  // ATT-OPEN-01: one attachment of the opened note, from this PC (or its Drive link when this PC lost it).
-  "cap-file-open": async (el) => {
-    const d = S.capDetail && S.capDetail.phase === "ready" ? S.capDetail.data : null;
-    const name = String(el.dataset.name || "");
-    if (!d || !name) return;
-    const result = await call("capture_open_attachment", String(d.source_hash || ""), name);
-    if (result && typeof result.message === "string" && result.message) showToast(result.message);
-  },
-  // REANALYZE-01: one press asks the helper once (the bridge refuses a second ask while the first runs).
-  "cap-reanalyze": async () => {
-    const detail = S.capDetail;
-    const d = detail && detail.phase === "ready" ? detail.data : null;
-    if (!d || !d.reanalyze?.available) return;
-    const result = await call("capture_reanalyze", String(d.source_hash || ""));
-    if (S.capDetail !== detail) return;
-    if (result && result.state === "queued") {
-      showToast("다시 분석을 시작했어요. 이 창을 닫아도 계속해요.");
-      await loadCaptureDetail();
-      watchReanalyze(detail);
-      return;
-    }
-    if (result && result.message) setBanner("warn", result.message);
-    await loadCaptureDetail();
-  },
-  // DRIVE-NOTE-FOLDER-01: the note's Drive folder in the browser (https-only open_url path).
-  "cap-drive-folder": async () => {
-    const d = S.capDetail && S.capDetail.phase === "ready" ? S.capDetail.data : null;
-    const url = String(d?.drive_note?.url || "");
-    if (url) await call("open_url", url);
-  },
-  // REREG-01: one press asks the helper once (the bridge refuses a second ask while the first runs).
-  "cap-reregister": async () => {
-    const detail = S.capDetail;
-    const d = detail && detail.phase === "ready" ? detail.data : null;
-    if (!d || !d.reregister?.available || !["here", "ok"].includes(noteGate(d).state)) return;
-    const result = await call("capture_reregister", String(d.source_hash || ""));
-    if (S.capDetail !== detail) return;
-    if (result && result.state === "queued") {
-      showToast("AI로 처음부터 다시 등록을 시작했어요. 이 창을 닫아도 계속해요.");
-      await loadCaptureDetail();
-      watchReregister(detail);
-      return;
-    }
-    if (result && result.message) setBanner("warn", result.message);
-    await loadCaptureDetail();
-  },
-  "cap-retry": async (el) => {
-    const result = await call(
-      "retry_capture",
-      String(el.dataset.sourceHash || ""),
-      String(el.dataset.when || ""),
-    );
-    if (result.success) showToast(result.message);
-    else setBanner("warn", result.message);
-    await reloadCaptureViews(1, true);
-  },
-  "outbox-decision": async (el) => {
-    await call("brity_outbox_decide", String(el.dataset.sourceHash || ""), String(el.dataset.actionKey || ""), String(el.dataset.choice || ""));
-    await reloadCaptureViews(S.capsPage || 1, false);
-  },
-});
-
-// NOTE-MERGE-01: ticking a box. The row and [통합] are updated in place (no redraw: the focus stays on the box).
-document.addEventListener("change", (event) => {
-  const box = event.target;
-  if (!box || !box.matches || !box.matches("#app .mg-ck input[type=checkbox]")) return;
-  const hash = String(box.dataset.sourceHash || "");
-  if (!hash) return;
-  if (box.checked) S.capPicks.add(hash); else S.capPicks.delete(hash);
-  const line = box.closest(".cap-line");
-  if (line) line.classList.toggle("picked", box.checked);
-  syncMergeButton();
-});
 
 /* ---------- 처리 진행 폴링: 평소 2초, active면 0.4초 ---------- */
 let capTimer = null;
 let capBoardStamp = "";   // captures.jsonl's last change seen by the Home poll (BOARD-STAMP-01)
-let capBoardReadAt = 0;   // when the list was last read
-const CAP_RESTORE_REREAD_MS = 10000;   // NOTE-SYNC-01: the list is read again this often, only while the restore pass runs
+const CAP_RESTORE_REREAD_MS = 10000;   // NOTE-SYNC-01: read again this often, only while the restore pass runs
 function stopCapturePoll() { if (capTimer) { clearTimeout(capTimer); capTimer = null; } }
 function startCapturePoll() { if (capTimer || S.capPollBusy) return; capTimer = setTimeout(runCapturePoll, 0); }
 async function runCapturePoll() {
@@ -7085,13 +5700,15 @@ async function runCapturePoll() {
     applyProgress(p);
     // BOARD-STAMP-01 (OBS-01): a run without a progress card (the helper's later AI send) changed the board.
     const stamp = typeof p.board_stamp === "string" ? p.board_stamp : "";
-    if (stamp && capBoardStamp && stamp !== capBoardStamp && !active && S.caps !== null) {
-      loadCapturePage(S.capsPage || 1, { quiet: true });
+    if (stamp && capBoardStamp && stamp !== capBoardStamp && !active) {
+      readNoteRestore();
+      notifyNotesWindow(false);
     }
     if (stamp) capBoardStamp = stamp;
     // NOTE-SYNC-01: rows are added one at a time while the pass runs; the read that finds it ended stops this.
-    if (S.capsRestore && !active && !S.capsLoading && !S.mergeAsk && Date.now() - capBoardReadAt >= CAP_RESTORE_REREAD_MS) {
-      loadCapturePage(S.capsPage || 1, { quiet: true });
+    if (S.noteRestore && !active && !noteRestoreReading && Date.now() - noteRestoreReadAt >= CAP_RESTORE_REREAD_MS) {
+      await readNoteRestore();
+      notifyNotesWindow(false);
     }
   } catch (error) { console.error(error); /* 폴링 실패는 다음 틱에 다시 */ }
   finally { S.capPollBusy = false; }
@@ -7117,7 +5734,9 @@ function applyProgress(p) {
   render();
   setTimeout(async () => {
     S.progress = null; S.lastLiveStep = null;
-    await loadCapturePage(1, { quiet: true, markFresh: true });
+    if (S.mode === "home") render();   // the result card leaves Home
+    await readNoteRestore();
+    notifyNotesWindow(true);
   }, 2500);
 }
 
@@ -7128,6 +5747,116 @@ const CARDS = [
   { key: "settings", icon: "sliders", title: "설정", detail: "AI CLI 설치하기 · Google 계정 준비 · 메신저 단축키" },
   { key: "connect", icon: "link", title: "연결", detail: "Calendar · Tasks · AI 연결 · 출결" },
 ];
+/* SETUP-WIN-01 (owner 2026-12-08): the four card windows are one 기본 설정 window with a left menu, one screen a
+   row, no tabs and no group captions. Each row is a part of one of the four cards (S.edit), so the saving,
+   checks and reads of that card stay as they were. Only screens the teacher operates have a row: 컴퓨터 준비 and
+   AI CLI 설치하기 only showed states and are gone. Google 계정 로그인 sits apart at the bottom. */
+const SETUP_ROWS = [
+  { id: "identity", name: "내 정보", icon: "user", card: "identity" },
+  { id: "day", name: "하루 일과", icon: "clock", card: "identity" },
+  { id: "timetable", name: "시간표", icon: "table", card: "timetable", tab: "timetable" },
+  { id: "roster", name: "담임학급 학생·학부모 명단", icon: "users", card: "timetable", tab: "roster", homeroom: true },
+  { id: "holidays", name: "휴일·학사일정", icon: "calendar", card: "timetable", tab: "holidays", homeroom: true },
+  { id: "ai", name: "AI 연결", icon: "ai", card: "connect", tab: "ai" },
+  { id: "hotkeyout", name: "메신저 내 단축키 입력 후 생성", icon: "keyboard", card: "connect", tab: "messenger" },
+  { id: "lists", name: "Calendar · Tasks", icon: "calendar-check", card: "connect", tab: "messenger" },
+  { id: "attendance", name: "출결 업무에 필요한 Google 항목", icon: "link", card: "connect", tab: "attendance", homeroom: true },
+  { id: "behavior", name: "동작 · 단축키 설정", icon: "sliders", card: "settings" },
+  { id: "devices", name: "로그인한 컴퓨터", icon: "devices", card: "settings" },
+  { id: "google", name: "Google 계정 로그인", icon: "login", card: "settings", bottom: true },
+];
+const SETUP_CARDS = new Set(SETUP_ROWS.map(row => row.card));
+function inSetupWindow() { return S.mode === "edit" && SETUP_CARDS.has(S.edit); }
+function setupRowsShown() {
+  return SETUP_ROWS.filter(row => !row.homeroom || (isHomeroomTeacher() && (row.id !== "attendance" || attendanceUiEnabled())));
+}
+// The row the window shows now, from the card and its tab or part.
+function setupRowNow() {
+  if (S.edit === "identity") return S.setupPart === "day" ? "day" : "identity";
+  if (S.edit === "timetable") return ["roster", "holidays"].includes(S.timetableTab) ? S.timetableTab : "timetable";
+  if (S.edit === "connect") return S.connectTab === "ai" ? "ai" : S.connectTab === "attendance" ? "attendance"
+    : S.setupPart === "hotkeyout" ? "hotkeyout" : "lists";
+  if (S.edit === "settings") return ["devices", "google"].includes(S.setupPart) ? S.setupPart : "behavior";
+  return "";
+}
+function applySetupRow(row) {
+  if (!row) return;
+  if (row.card === "timetable") S.timetableTab = row.tab;
+  else if (row.card === "connect") { S.connectTab = row.tab; if (row.tab === "messenger") S.setupPart = row.id; }
+  else S.setupPart = row.id;
+}
+// A field with a problem is on one screen: the window goes there so the field can be shown (S.focusTarget).
+function setupRowForTarget(target) {
+  const name = String(target || "");
+  if (S.edit === "identity") return DAY_TIME_FIELDS.some(([field]) => field === name) || DAY_LAST_FIELDS.includes(name) ? "day" : "identity";
+  if (S.edit === "connect" && S.connectTab === "messenger") return name.startsWith("out_") || name === "auto_outline" ? "hotkeyout" : "lists";
+  if (S.edit === "settings") return name === "google-login" ? "google" : "behavior";
+  return "";
+}
+// Which row a home check belongs to. Checks of screens that left the window (컴퓨터 준비) belong to none.
+function setupRowOfCheck(check) {
+  const key = String(check.key || ""), target = String(check.target || "");
+  if (check.card === "identity") return key.startsWith("identity.time.") || key.startsWith("identity.last-period.") ? "day" : "identity";
+  if (check.card === "timetable") return "timetable";
+  if (check.card === "attendance") return "attendance";
+  if (check.card === "connect") {
+    if (target === "google-login") return "google";
+    if (check.tab === "ai") return "ai";
+    if (check.tab === "attendance") return "attendance";
+    return target.startsWith("out_") ? "hotkeyout" : "lists";
+  }
+  if (check.card === "settings") {
+    if (["settings.google-login", "settings.goedu-account", "settings.grant"].includes(key)) return "google";
+    if (["settings.helper", "settings.hotkey", "settings.autostart", "settings.attachment-folder"].includes(key)) return "behavior";
+  }
+  return "";
+}
+// The state of one row from the home checks it owns. A row no check reads has no state: it is never
+// shown as 정상 without a current answer (C6, C8).
+function setupRowState(id) {
+  const rows = effectiveChecks().filter(check => setupRowOfCheck(check) === id);
+  if (!rows.length) return null;
+  const summary = checkSummary(rows);
+  if (summary.bad) return { kind: "y", label: "확인 필요", count: summary.bad };
+  if (summary.pending) return { kind: "n", label: "확인 중…" };
+  if (summary.unread) return { kind: "n", label: "확인하지 못했어요" };
+  return { kind: "g", label: "정상" };
+}
+function setupMenuHtml() {
+  const now = setupRowNow();
+  const rowHtml = (row) => {
+    const st = setupRowState(row.id), on = row.id === now;
+    return `<button type="button" class="att-menu-row${on ? " att-on" : ""}" data-action="setup-row" data-row="${row.id}"${on ? ' aria-current="page"' : ""}>`
+      + `<svg class="att-menu-ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-${row.icon}"/></svg>`
+      + `<span class="att-menu-nm"><span class="att-menu-t">${esc(row.name)}</span><span class="att-menu-b" aria-hidden="true">${esc(row.name)}</span></span>`
+      + `${st?.count ? `<span class="att-cnt">${st.count}</span>` : ""}</button>`;
+  };
+  const rows = setupRowsShown();
+  return `<nav class="att-menu setup-menu" aria-label="기본 설정">${rows.filter(row => !row.bottom).map(rowHtml).join("")}`
+    + `<div class="setup-menu-gap"></div>${rows.filter(row => row.bottom).map(rowHtml).join("")}</nav>`;
+}
+// The row the bar opens: the first that needs a check, else 내 정보.
+function setupFirstRow() {
+  return setupRowsShown().find(row => setupRowState(row.id)?.kind === "y") || SETUP_ROWS[0];
+}
+async function openSetupRow(id) {
+  const row = SETUP_ROWS.find(entry => entry.id === id);
+  if (!row) return;
+  if (S.mode === "edit" && S.edit === row.card) {
+    if (setupRowNow() === row.id) return;
+    // Leaving a screen of the same card: the same checks as its own tab buttons had (LOCK, roster, attendance card).
+    if (attendanceCardMount && !attendanceCardMount.canLeave()) return;
+    if (row.card === "timetable" && S.timetableTab === "roster" && !(await rosterSavedBeforeLeaving())) return;
+    syncEditFields(row.card);
+    if (row.card === "connect" && S.connectTab !== "attendance") syncConnectFields();
+    S.banner = null;
+    applySetupRow(row);
+    render();
+    return;
+  }
+  await openCard(row.card, row.id);
+}
+bindActions({ "setup-row": (el) => openSetupRow(el.dataset.row) });
 function cardStatus(card) {
   if (checksRetry.dirtyCards.has(card.key)) return checksRetry.failedAt
     ? { kind: "y", label: "점검 실패 · 다시 확인", bad: false }
@@ -7179,7 +5908,7 @@ async function refreshChecks() {
     && context === accountContext();
   const paint = () => {
     if (S.mode === "home") render();
-    else if (S.mode === "edit" || S.mode === "about" || S.mode === "attendance" || S.mode === "message") {
+    else if (S.mode === "edit" || S.mode === "about" || S.mode === "attendance") {
       // Preserve the open form, including text not yet committed by change.
       const background = document.querySelector("#app > .body");
       if (background) background.outerHTML = homeHtml(true);
@@ -7247,7 +5976,7 @@ function scheduleConnectionRefresh(delay = CONNECTION_REFRESH_INTERVAL_MS) {
   connectionRefreshTimer = setTimeout(async () => {
     connectionRefreshTimer = null;
     // Do not interrupt setup, an edit, or another ongoing read/write.
-    if (!["home", "about", "message"].includes(S.mode) || (!isGoogleReady(S.google) && !googleAuthCheckFailed(S.google))
+    if (!["home", "about"].includes(S.mode) || (!isGoogleReady(S.google) && !googleAuthCheckFailed(S.google))
         || connectionRefreshActive() || connectionRefreshBlocked()) {
       scheduleConnectionRefresh(60000);
       return;
@@ -7342,15 +6071,314 @@ bindActions({
     await reloadAccountProfile();
   },
 });
-function homeHtml(behind) {
-  const info = S.info;
-  const visibleChecks = effectiveChecks().filter(
-    (row) => attendanceUiEnabled() || row.tab !== "attendance"
-  );
+/* ---------- HOME-CARDS-01 (owner 2026-12-08, UI stage 4): the 기본 설정 bar and the two window cards ---------- */
+/* HOME-COUNT-01 (owner 2026-12-08 「숫자를 맞춰야지」): the top badge and the bar say the same 「확인할 항목 n개」.
+   n is counted once here: the check rows that need the teacher (as the tiles' 「k/n 정상」 count them), plus the
+   missing school year, and never fewer than the setup tiles that are amber. */
+function homeAttention() {
+  const visibleChecks = effectiveChecks().filter((row) => attendanceUiEnabled() || row.tab !== "attendance");
   const summary = checkSummary(visibleChecks);
   const yearMissing = homeYearMissing();
-  // No green 모두 정상 while the year is missing (C6, C8).
-  const problems = summary.bad + (yearMissing ? 1 : 0);
+  const states = CARDS.map(card => ({ card, st: cardStatus(card) }));
+  const need = states.filter(x => x.st.kind === "y");
+  const problems = Math.max(summary.bad + (yearMissing ? 1 : 0), need.length);
+  return { summary, yearMissing, states, need, problems };
+}
+// SETUP-WIN-01 (owner 2026-12-08, 나안): the bar is one button in the plain colours, whatever the checks say. Its
+// name stays still; on its right the rows of the 기본 설정 window run past without stopping, and only a row that
+// needs a check is orange. A row no check reads carries no state word (C6, C8). The run keeps its place when Home is
+// drawn again (the delay comes from one clock), stops under the mouse, and does not move with reduced motion.
+const SETUP_MARQUEE_SECONDS = 34;
+const setupMarqueeStart = Date.now();
+function homeSetupHtml() {
+  const chips = setupRowsShown().map(row => {
+    const st = setupRowState(row.id);
+    const word = !st ? "" : `<i class="${st.kind === "y" ? "warn" : st.kind === "g" ? "ok" : ""}">${esc(st.label)}</i>`;
+    return `<span class="setup-chip${st?.kind === "y" ? " warn" : ""}">${icon(row.icon)}${esc(row.name)}${word}</span>`;
+  }).join("");
+  const delay = ((Date.now() - setupMarqueeStart) / 1000) % SETUP_MARQUEE_SECONDS;
+  return `<section class="home-setup" id="home-setup">
+    <button type="button" class="home-setup-bar" data-action="open-setup">
+      <span class="icbox">${icon("sliders")}</span>
+      <span class="tt">기본 설정</span>
+      <span class="setup-run" aria-hidden="true"><span class="setup-run-track" style="animation-delay:-${delay.toFixed(2)}s">${chips}${chips}</span></span>
+      <svg class="ic home-card-cue" aria-hidden="true"><use href="#ic-new-window"/></svg>
+    </button>
+  </section>`;
+}
+bindActions({ "open-setup": () => openSetupRow(setupFirstRow().id) });
+// The two cards (owner 2026-12-08). Each card is one button that opens its window; the five features are what the
+// window does, in the owner's words (handoff 12.6, 13.1, 18). No status badge and no count. The text is not a control.
+const HOME_CARDS = [
+  { window: "att", title: "출결관리", icon: "calendar-check", rows: [
+    ["mic", "말로 입력", "사용자가 학생의 출결상황을 말하면 AI가 인식하여 월별 출결 현황 시트에 입력합니다."],
+    ["type", "무형식의 자유로운 문장으로 입력", "형식 없이 자유롭게 문장으로 적으면 AI가 인식하여 월별 출결 현황 시트에 입력합니다."],
+    ["phone", "스마트폰 앱으로 출결 신고", "학생·학부모가 Teacher Manager 자체 스마트폰 앱으로 출결을 신고하면 AI가 인식하여 월별 출결 현황 시트에 자동으로 입력합니다."],
+    ["bell", "신고서·첨부서류 독려 문자 발송", "출결 신고서 및 증빙 서류를 내지 않은 학생이 다음 날 챙겨 올 수 있도록 Google Chat으로 알립니다."],
+    ["file", "출결 신고서 만들기", "출결 기록에 맞춰 신고서를 자동으로 만듭니다."]] },
+  { window: "notes", title: "경기도교육청 Brity messenger 도우미", icon: "mail", rows: [
+    ["keyboard", "단축키 한 번으로 AI 요약정리", "단축키를 한 번 누르면 AI가 쪽지와 첨부파일을 한꺼번에 요약 정리합니다."],
+    ["calendar-plus", "일정·할 일 등록", "업무에 소비될 시간을 예측하여 선생님의 공강시간에 업무 일정을 배치합니다."],
+    ["users", "학생·학부모 알림장 발송", "AI가 알림장을 자동으로 작성하고 Google Chat으로 보냅니다."],
+    ["drive", "Google Drive 저장", "쪽지·요약정리·첨부파일이 모두 Google Drive에 저장되어 휴대폰에서도 보고, 내 일정에 따라 확인할 수 있습니다."],
+    ["printer", "인쇄", "Brity 메신저에서 지원하지 않는 인쇄를 합니다. 원문 및 첨부파일을 요약한 정리본도 됩니다."]] },
+];
+// HOME-SLIDES-01 (owner 2026-12-08, 「이야 죽인다」; approved mockup prototype-2026-12-08-home-card-slides.html):
+// each card shows one feature at a time, centred, moving right to left; the second card runs half a step apart.
+// When a slide lands a soft disc fades in, the icon turns from grey to blue and moves once in its own way; then it
+// rests as the product icon. Hover: the motion that is going finishes, then the slide holds until the mouse leaves.
+// With prefers-reduced-motion the CSS shows the still five-row list and no loop runs.
+// One requestAnimationFrame loop for both cards. It runs only while it can be seen: it stops when the page is hidden,
+// when no card is in #app, with reduced motion, and when Home is behind a window (inert) once the motion that is
+// going has finished. homeCardsHtml() wakes it; Home repaints never start a second loop. Each card's clock is kept
+// across repaints (paused while stopped), so a repaint continues the same slide instead of jumping.
+// No polling, no server call.
+const homeSlides = (() => {
+  const STEP = 3600, MOVE = 450, EMPH_AT = 340, EMPH = 1300;
+  const TINT = 150, HALO = 300;   // grey -> blue, and the soft disc fading in (opacity only)
+  // Where there is no matchMedia (the build's script checks load this file outside a browser) no loop runs.
+  const reduce = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)")
+    : { matches: true, addEventListener() {} };
+  const clocks = { att: 0, notes: STEP / 2 };
+  let raf = 0, last = 0, clipN = 0;
+  // The slide icons, drawn in parts (the same 24x24 geometry and strokes as the index.html symbols) so each part can
+  // move. At rest every part sits where the symbol draws it; parts marked data-x exist only while moving.
+  const PARTS = {
+    mic: () => `<g data-p="mic"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0"/><line x1="12" y1="18" x2="12" y2="22"/></g>
+      <path data-p="wl1" data-x="1" d="M7.2 4.6Q6 6.6 7.2 8.6"/><path data-p="wr1" data-x="1" d="M16.8 4.6Q18 6.6 16.8 8.6"/>
+      <path data-p="wl2" data-x="1" d="M4.4 2.6Q2.4 5.6 4.4 8.6"/><path data-p="wr2" data-x="1" d="M19.6 2.6Q21.6 5.6 19.6 8.6"/>`,
+    type: () => `<path data-p="line" pathLength="1" d="M12 20h9"/><path data-p="pen" d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>`,
+    phone: () => `<g data-p="ph"><rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="10.5" y1="18" x2="13.5" y2="18"/></g>
+      <path data-p="bzl" data-x="1" d="M3 9.5v5"/><path data-p="bzr" data-x="1" d="M21 9.5v5"/>
+      <path data-p="chk" data-x="1" pathLength="1" d="M9.5 10.5l2 2 3.5-4"/>`,
+    bell: () => `<path data-p="bell" d="M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9"/><path data-p="clap" d="M10 20a2 2 0 0 0 4 0"/>`,
+    file: () => `<g data-p="page"><path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7Z"/><path d="M14 2v5h5"/>
+      <line data-p="l1" pathLength="1" x1="9" y1="13" x2="15" y2="13"/><line data-p="l2" pathLength="1" x1="9" y1="17" x2="13" y2="17"/></g>`,
+    keyboard: () => `<rect x="2" y="6" width="20" height="12" rx="2"/>
+      <line data-p="k0" x1="6" y1="10" x2="6.01" y2="10"/><line data-p="k1" x1="10" y1="10" x2="10.01" y2="10"/>
+      <line data-p="k2" x1="14" y1="10" x2="14.01" y2="10"/><line data-p="k3" x1="18" y1="10" x2="18.01" y2="10"/>
+      <line data-p="sp" x1="8" y1="14" x2="16" y2="14"/>`,
+    "calendar-plus": () => `<rect x="3" y="4" width="18" height="17" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/>
+      <g data-p="rings"><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/></g>
+      <g data-p="plus"><line x1="12" y1="13" x2="12" y2="18"/><line x1="9.5" y1="15.5" x2="14.5" y2="15.5"/></g>`,
+    users: () => `<g data-p="back"><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></g>
+      <g data-p="front"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></g>`,
+    drive: () => `<g data-p="drv"><path d="M9 3.5h6L21.5 14.5l-3 5.5h-13l-3-5.5Z"/><path d="M9 3.5 15.4 14.5H21.5"/><path d="M15.4 14.5H8.6"/><path d="M5.5 20 11.9 8.5"/></g>
+      <g data-p="arr" data-x="1"><path d="M12 24v-5"/><path d="M9.8 21.2 12 19l2.2 2.2"/></g>`,
+    printer: () => { const id = `home-slide-pc${++clipN}`; return `<defs><clipPath id="${id}"><rect x="-4" y="13.2" width="32" height="14"/></clipPath></defs>
+      <path data-p="tray" d="M7 8V3h10v5"/><rect x="3" y="8" width="18" height="9" rx="2"/>
+      <g clip-path="url(#${id})"><g data-p="paper"><rect x="7" y="14" width="10" height="7"/><line data-p="pl1" data-x="1" pathLength="1" x1="9.5" y1="19" x2="14.5" y2="19"/></g></g>`; },
+  };
+  // Motion helpers (SVG user units; transforms as attributes so the pivots are exact).
+  const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+  const easeInOut = (x) => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;   // also the slide move
+  const easeOut = (x) => 1 - Math.pow(1 - x, 3);
+  const seg = (ms, a, b) => clamp((ms - a) / (b - a));     // 0..1 progress of a stretch of the motion
+  const bump = (u) => Math.sin(Math.PI * clamp(u));        // 0 -> 1 -> 0, exactly 0 at both ends
+  function move(el, { x = 0, y = 0, r = 0, s = 1, cx = 12, cy = 12 } = {}) {
+    if (!x && !y && !r && s === 1) { el.removeAttribute("transform"); return; }
+    el.setAttribute("transform", `translate(${x.toFixed(3)} ${y.toFixed(3)}) rotate(${r.toFixed(2)} ${cx} ${cy}) translate(${cx} ${cy}) scale(${s.toFixed(3)}) translate(${-cx} ${-cy})`);
+  }
+  const fade = (el, o) => { el.style.opacity = String(clamp(o)); };
+  // draw a path from its start: d = 0 nothing, 1 the whole line (pathLength="1" on the element)
+  function draw(el, d, o = 1) {
+    if (d >= 1) { el.style.strokeDasharray = ""; el.style.strokeDashoffset = ""; fade(el, o); return; }
+    el.style.strokeDasharray = "1 2"; el.style.strokeDashoffset = String(1 - d); fade(el, d <= 0 ? 0 : o);
+  }
+  function rest(parts) {
+    for (const el of Object.values(parts)) {
+      el.removeAttribute("transform");
+      el.style.strokeDasharray = ""; el.style.strokeDashoffset = "";
+      el.style.opacity = el.dataset.x ? "0" : "";
+    }
+  }
+  // One motion per icon. run(p, ms) gets the parts and the time since the slide landed (0 < ms < dur); outside that
+  // window every part is at rest, so the still picture is always the product icon.
+  const MOTION = {
+    // sound arcs go out on both sides and fade, twice; the mic dips once
+    mic: { dur: 1100, run(p, ms) {
+      move(p.mic, { y: .9 * bump(seg(ms, 0, 360)) });
+      for (const c of [0, 480]) for (const [l, r, d0] of [[p.wl1, p.wr1, 0], [p.wl2, p.wr2, 120]]) {
+        const u = seg(ms, c + d0, c + d0 + 420);
+        if (u <= 0 || u >= 1) continue;
+        const dx = 1.1 * easeOut(u);
+        fade(l, bump(u)); fade(r, bump(u)); move(l, { x: -dx }); move(r, { x: dx });
+      }
+    } },
+    // the pencil writes along the baseline with a small up-down wiggle; the underline draws as it goes
+    type: { dur: 1150, run(p, ms) {
+      let x, y;
+      if (ms < 180) { const a = easeInOut(seg(ms, 0, 180)); x = -2.2 * a; y = -.7 * bump(seg(ms, 0, 180)); }
+      else if (ms < 880) { const b = seg(ms, 180, 880); x = -2.2 + 4.7 * b; y = -.55 * Math.abs(Math.sin(Math.PI * 4 * b)); }
+      else { const c = seg(ms, 880, 1150); x = 2.5 * (1 - easeInOut(c)); y = -.6 * bump(c); }
+      move(p.pen, { x, y });
+      draw(p.line, seg(ms, 180, 880));
+    } },
+    // a quick decaying buzz, then a check mark draws on the screen and fades away
+    phone: { dur: 1300, run(p, ms) {
+      const u = seg(ms, 0, 520), sh = u > 0 && u < 1 ? Math.sin(2 * Math.PI * 4 * u) * (1 - u) : 0;
+      move(p.ph, { x: 1.1 * sh, r: 3 * sh });
+      const bz = u > 0 && u < 1 ? .9 * (1 - u) : 0;
+      fade(p.bzl, bz); fade(p.bzr, bz); move(p.bzl, { x: -.6 * Math.abs(sh) }); move(p.bzr, { x: .6 * Math.abs(sh) });
+      draw(p.chk, easeOut(seg(ms, 540, 800)), 1 - seg(ms, 1080, 1300));
+    } },
+    // the bell swings from the top of its dome; the clapper swings the other way, a little late
+    bell: { dur: 1300, run(p, ms) {
+      const A = (t) => t <= 0 || t >= 1260 ? 0 : 15 * Math.sin(2 * Math.PI * t / 360) * (1 - t / 1260);
+      move(p.bell, { r: A(ms), cx: 12, cy: 3 });
+      move(p.clap, { r: -.6 * A(ms - 70), cx: 12, cy: 3 });
+    } },
+    // the two text lines write themselves one after the other; the page settles
+    file: { dur: 1150, run(p, ms) {
+      draw(p.l1, easeInOut(seg(ms, 60, 460)));
+      draw(p.l2, easeInOut(seg(ms, 460, 760)));
+      move(p.page, { y: .7 * bump(seg(ms, 820, 1150)) });
+    } },
+    // the four keys press in a run from left to right, then the space bar presses once
+    keyboard: { dur: 1050, run(p, ms) {
+      [p.k0, p.k1, p.k2, p.k3].forEach((k, i) => move(k, { y: 1.2 * bump(seg(ms, 60 + i * 110, 280 + i * 110)) }));
+      move(p.sp, { y: .9 * bump(seg(ms, 600, 920)) });
+    } },
+    // the calendar rings dip once like a page being set; the plus pops in with a small turn
+    "calendar-plus": { dur: 1000, run(p, ms) {
+      move(p.rings, { y: 1.1 * bump(seg(ms, 0, 340)) });
+      const u = seg(ms, 240, 840);
+      if (u <= 0) { fade(p.plus, 0); return; }
+      const s = u < .55 ? 1.15 * easeOut(u / .55) : 1.15 - .15 * easeInOut((u - .55) / .45);
+      move(p.plus, { s: Math.max(s, .001), r: -60 * (1 - easeOut(u)), cx: 12, cy: 15.5 });
+    } },
+    // the front person appears with a tiny hop; the back person slides out from behind
+    users: { dur: 1050, run(p, ms) {
+      const u = seg(ms, 0, 480);
+      fade(p.front, u / .3);
+      move(p.front, { y: -1.3 * bump(u) + 1.5 * Math.pow(1 - u, 3) });
+      const v = seg(ms, 330, 830);
+      fade(p.back, v / .4);
+      move(p.back, { x: -3.5 * (1 - easeOut(v)) });
+    } },
+    // an arrow rises from below into the drive and fades; then the drive gives a tiny bounce
+    drive: { dur: 1150, run(p, ms) {
+      const u = seg(ms, 0, 620);
+      if (u > 0 && u < 1) { fade(p.arr, clamp(u / .25) * (1 - seg(u, .5, 1))); move(p.arr, { y: 5 - 12 * easeOut(u) }); }
+      const v = seg(ms, 560, 1100);
+      move(p.drv, { y: -1.3 * bump(v / .6) + .35 * bump((v - .6) / .4) });
+    } },
+    // the sheet slides down out of the printer with a printed line on it; the top tray dips as it prints
+    printer: { dur: 1250, run(p, ms) {
+      move(p.tray, { y: .8 * bump(seg(ms, 60, 480)) });
+      move(p.paper, { y: -7 * (1 - easeInOut(seg(ms, 120, 820))) });
+      draw(p.pl1, easeOut(seg(ms, 560, 900)), 1 - seg(ms, 1000, 1250));
+    } },
+  };
+  function slideHtml(name, short, line, i) {
+    return `<span class="home-slide" data-i="${i}" data-ic="${name}">
+        <span class="home-slide-mark"><span class="home-slide-halo"></span><svg class="home-slide-ic" viewBox="0 0 24 24" aria-hidden="true">${PARTS[name]()}</svg></span>
+        <b class="home-slide-name">${esc(short)}</b><span class="home-slide-line">${esc(line).replace(/Google (Chat|Drive)|Teacher Manager|Brity 메신저|다음 날/g, (m) => `<span class="home-slide-keep">${m}</span>`)}</span></span>`;
+  }
+  // ms = time since the slide landed. Before it: grey, no disc, still. Then the disc fades in, the icon turns blue
+  // and its own motion plays once; afterwards it rests as the product icon.
+  function paintEmphasis(slide, ms) {
+    if (!slide._parts) {
+      slide._parts = {};
+      slide.querySelectorAll("[data-p]").forEach(el => { slide._parts[el.dataset.p] = el; });
+      slide._svg = slide.querySelector(".home-slide-ic");
+      slide._halo = slide.querySelector(".home-slide-halo");
+    }
+    slide._halo.style.opacity = String(clamp(ms / HALO));
+    const t = clamp(ms / TINT);
+    slide._svg.style.stroke = t >= 1 ? "var(--tm-blue)" : t <= 0 ? "" : `color-mix(in srgb, var(--tm-blue) ${Math.round(t * 100)}%, var(--tm-frame))`;
+    rest(slide._parts);
+    const m = MOTION[slide.dataset.ic];
+    if (m && ms > 0 && ms < m.dur) m.run(slide._parts, ms);
+  }
+  function paint(card, clock) {
+    if (!card._slides) {
+      card._slides = [...card.querySelectorAll(".home-slide")];
+      card._dots = [...card.querySelectorAll(".home-slides-dots i")];
+      card._dot = -1;
+    }
+    card._clock = clock;
+    const k = Math.floor(clock / STEP), phase = clock - k * STEP, n = card._slides.length;
+    const cur = k % n, prev = (k - 1 + n) % n;
+    const moving = k > 0 && phase < MOVE;
+    const p = moving ? easeInOut(phase / MOVE) : 1;
+    card._slides.forEach((sl, i) => {
+      const show = i === cur || (moving && i === prev);
+      sl.classList.toggle("show", show);
+      if (!show) return;
+      if (i === cur) { sl.style.transform = `translateX(${100 * (1 - p)}%)`; paintEmphasis(sl, phase - EMPH_AT); }
+      else { sl.style.transform = `translateX(${-100 * p}%)`; paintEmphasis(sl, Infinity); }
+    });
+    // the dot changes halfway through the move, when the new slide is the bigger one on screen
+    const dot = moving && p < .5 ? prev : cur;
+    if (card._dot !== dot) {
+      card._dots.forEach((d, i) => d.classList.toggle("on", i === dot));
+      card._dot = dot;
+    }
+  }
+  // Held (hover, or Home behind a window): the move and the motion that are going finish, then the slide stays.
+  const settled = (key) => clocks[key] % STEP >= EMPH_AT + EMPH;
+  function advance(key, dt, held) {
+    if (!held) { clocks[key] += dt; return; }
+    const phase = clocks[key] % STEP, end = EMPH_AT + EMPH;
+    if (phase < end) clocks[key] += Math.min(dt, end - phase);
+  }
+  function stop() {
+    if (raf) cancelAnimationFrame(raf);
+    raf = 0; last = 0;
+  }
+  function tick(now) {
+    raf = 0;
+    const cards = document.hidden || reduce.matches ? [] : [...document.querySelectorAll("#app .home-card")];
+    if (!cards.length) { last = 0; return; }
+    const dt = last ? Math.min(100, now - last) : 0;
+    last = now;
+    let idle = true;
+    for (const card of cards) {
+      const key = card.dataset.window;
+      if (!(key in clocks)) continue;
+      const behind = Boolean(card.closest("[inert]"));
+      advance(key, dt, behind || card.matches(":hover"));
+      if (card._clock !== clocks[key]) paint(card, clocks[key]);
+      if (!(behind && settled(key))) idle = false;
+    }
+    if (idle) { last = 0; return; }
+    raf = requestAnimationFrame(tick);
+  }
+  function wake() {
+    if (!raf && !document.hidden && !reduce.matches) raf = requestAnimationFrame(tick);
+  }
+  document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); else wake(); });
+  reduce.addEventListener("change", () => { if (reduce.matches) stop(); else wake(); });
+  return { slideHtml, wake };
+})();
+function homeCardHtml(card) {
+  const slides = card.rows.map(([name, short, line], i) => homeSlides.slideHtml(name, short, line, i)).join("");
+  // HOME-SLIDES-01: the still five-row list is the look with prefers-reduced-motion (app.css). Screen readers get
+  // the five features once, as text (.home-card-sr); the slides and the list are hidden from them.
+  const rows = card.rows.map(([name, short, line]) => `<span class="home-card-row">${icon(name)}<span class="home-card-tx"><b>${esc(short)}</b><span>${esc(line)}</span></span></span>`).join("");
+  const spoken = card.rows.map(([, short, line]) => `${short}: ${line}`).join(" ");
+  return `<button type="button" class="home-card" data-action="open-attendance" data-window="${card.window}">
+      <span class="home-card-head"><span class="icbox">${icon(card.icon)}</span><span class="tn">${esc(card.title)}</span><svg class="ic home-card-cue" aria-hidden="true"><use href="#ic-new-window"/></svg></span>
+      <span class="home-card-body">
+        <span class="home-slides" aria-hidden="true"><span class="home-slides-stage">${slides}</span><span class="home-slides-dots">${"<i></i>".repeat(card.rows.length)}</span></span>
+        <span class="home-card-sr">${esc(spoken)}</span>
+        <span class="home-card-rows" aria-hidden="true">${rows}</span>
+      </span>
+    </button>`;
+}
+// 출결관리 follows the rule of the old 출결 tile (attendanceTileVisible): without it the 도우미 card stays in the left
+// column at the same size.
+function homeCardsHtml() {
+  const cards = HOME_CARDS.filter(card => card.window !== "att" || attendanceTileVisible());
+  homeSlides.wake();   // the first frame runs after this markup is in the page, before it is painted
+  return `<div class="home-cards">${cards.map(homeCardHtml).join("")}</div>`;
+}
+function homeHtml(behind) {
+  const info = S.info;
+  // HOME-COUNT-01: one count for the top badge and the 기본 설정 bar. No green 모두 정상 while the year is missing (C6, C8).
+  const attention = homeAttention();
+  const { summary, yearMissing, problems } = attention;
   const yearLine = yearMissing
     ? `<div class="banner warn year-missing" role="status"><span>서버에서 이 계정의 학년도를 찾지 못했어요. 출결을 쓰려면 학년도를 다시 설정해 주세요.</span><button class="btn-tonal" data-action="year-setup-again" data-busy-text="확인 중…">학년도 다시 설정하기</button></div>`
     : "";
@@ -7362,17 +6390,6 @@ function homeHtml(behind) {
     : summary.unread ? badge("n", S.google?.server_unreachable ? SERVER_UNREACHABLE_TEXT : unreadText(summary.unreadCards))
     : badge("g", "모두 정상");
   const name = (S.profileCache && S.profileCache["선생님이름"]) ? `${S.profileCache["선생님이름"]} 선생님, ` : "";
-  // HOME-GROUP-01 (owner 2026-11-30): the four setup tiles first, then the daily work (the two
-  // attendance tiles and the processed-notes card). DOM order is the visual and the keyboard order.
-  const setupTiles = CARDS.map((card) => {
-    const st = cardStatus(card);
-    const warn = st.kind === "y" ? " warn" : "";
-    return `<button class="tile${warn}" data-action="open-card" data-card="${card.key}">
-      <span class="icbox${warn}">${icon(card.icon)}</span>
-      <span class="tx"><span class="tt"><span class="tn">${esc(card.title)}</span> ${cardBadges(card)}</span>
-      <span class="ds">${esc(cardDetail(card))}</span></span></button>`;
-  }).join("");
-  const dailyTiles = attendanceTilesHtml();
   const firstNotice = S.firstHomeNotice
     ? `<div class="first-banner"><span><b>모두 준비됐어요.</b> 이제 Brity 메신저에 메시지를 띄우고
         <b>${esc(prettyHotkey(S.draft.bridge.hotkey || DEFAULT_HOTKEY))}</b> 조합을 눌러 보세요 — 구글에 자동으로 정리돼요.</span>
@@ -7392,11 +6409,8 @@ function homeHtml(behind) {
     <div class="hero"><span class="hi">${esc(name)}안녕하세요</span><span class="pill">${pill}</span></div>
     ${checksRetry.inflight && S.checks.length ? '<p class="sub" style="margin:-6px 0 10px">다시 확인하고 있어요</p>' : ""}
     ${liveCardHtml()}
-    <h2 class="home-group">기본 설정</h2>
-    <div class="tiles">${setupTiles}</div>
-    <h2 class="home-group">매일 하는 일</h2>
-    ${dailyTiles ? `<div class="tiles home-daily">${dailyTiles}</div>` : ""}
-    ${capListHtml()}
+    ${homeSetupHtml()}
+    ${homeCardsHtml()}
     <div class="infobar"><b>${esc(info.branding.name)} v${esc(info.version)}</b> · ${esc(info.branding.credit)}
       <span class="links">
         <button data-action="open-about">버전 및 제작 정보</button>
@@ -7404,35 +6418,40 @@ function homeHtml(behind) {
   </div></div></div>`;
 }
 function renderHome() {
-  root().innerHTML = homeHtml(false) + mergeDialogHtml() + signoutCardHtml() + toastHtml();
+  // SIGNIN-STANDALONE-01: a repaint of Home (the checks) keeps the caret in the card's code box.
+  const codeBoxFocused = document.activeElement?.name === "login-code";
+  root().innerHTML = homeHtml(false) + signoutCardHtml() + toastHtml();
+  if (codeBoxFocused) document.querySelector('.signout-card input[name="login-code"]')?.focus();
   markSyncNoticeSeen();
   if (shouldAutoRefreshChecks()) refreshChecks();
+  const profileEpoch = accountUiEpoch;
   if (!S.profileCache) call("read_profile").then((p) => {
+    // RELOGIN-PROFILE-01: an answer that belongs to an earlier session is not kept.
+    if (profileEpoch !== accountUiEpoch) { if (S.mode === "home" && !S.profileCache) render(); return; }
     S.profileCache = p;
     render();
   }).catch(reportBackgroundFailure);
   // Tile and window share the full-year read made at app start (SCREENS, MAIN §7.1).
   if (attendanceTileVisible() && !currentClassYear() && isGoogleReady(S.google)) loadClassYear();
-  if (S.caps === null) {
-    loadCapturePage(1);
-  }
+  if (S.noteRestore === null) readNoteRestore();
   startCapturePoll();
 }
 
 /* ---------- 카드 창 — 홈 위에 뜨는 창 (사용자 결정 2026-07-31, ㄱ안) ---------- */
-function windowHtml(title, body, big) {
+function windowHtml(title, body, big, menu = "") {
   const messages = S.mode === "edit" && S.edit === "settings"
     ? `<div id="settings-status-messages">${bannerHtml()}</div>` : bannerHtml();
+  // SETUP-WIN-01: the 기본 설정 window has the left menu; the head and body sit to its right.
+  const open = menu ? `${menu}<div class="setup-main">` : "", close = menu ? "</div>" : "";
   return `<div class="win-overlay">
-    <div class="win-modal${big ? " big" : ""}" role="dialog" aria-label="${esc(title)}">
+    <div class="win-modal${big ? " big" : ""}${menu ? " setup-win" : ""}" role="dialog" aria-label="${esc(menu ? "기본 설정" : title)}">${open}
       <div class="win-head"><h1 class="win-title">${esc(title)}</h1>
         <span class="save-state" id="save-state"></span>
         ${S.mode === "edit" && S.edit === "connect" ? connectionRefreshButtonHtml() : ""}
         ${inSettingsWindow() ? settingsRefreshButtonHtml() : ""}
         ${cardPanelRefreshShown() ? `<button type="button" class="win-refresh" data-action="card-panel-refresh" title="새로 읽기" aria-label="새로 읽기">${icon("refresh", "small")}</button>` : ""}
-        ${S.mode === "message" ? capturePrintButtonsHtml() : ""}
         <button class="win-x" data-action="back-home" aria-label="닫기">✕</button></div>
-      <div class="win-body"><div class="page">${messages}${body}</div></div>
+      <div class="win-body"><div class="page">${messages}${body}</div></div>${close}
     </div></div>`;
 }
 /* 창 닫기 — ✕·어두운 바깥 클릭·Esc·다른 카드로 넘어가기 전, 모두 이 하나를 탄다.
@@ -7446,7 +6465,6 @@ async function closeWindow(opensAnother = false) {
     if (attendanceSessionEnded) { attendanceSessionEnded = false; checkGoogleOnReturn().catch(reportBackgroundFailure); }
     return true;
   }
-  if (S.mode === "message") { closeCaptureWindow(); return true; }
   if (S.rosterEditor?.busy) return;
   // 이름·이메일을 하나도 넣지 않은 명단은 저장할 것이 없으니 그대로 닫는다(빈 명단 창이 ✕로 닫히지 않던 문제).
   if (S.mode === "edit" && S.edit === "timetable" && S.rosterEditor?.dirty && !S.rosterEditor.rows.some(rosterRowHasStudent)) S.rosterEditor = null;
@@ -7670,6 +6688,9 @@ async function autoSaveEdit(options) {
         if (Object.keys(tasks).length) {
           checkSaved(await callWithLocalRecovery(() => call("save_tasks", tasks)));
           if (googleSaveContext === googleContextVersion) acknowledgeSavedGoogleTargets(tasks);
+          if (key === "connect" && classTaskField in tasks && googleSaveContext === googleContextVersion) {
+            linkClassTaskListAfterSave().catch(reportBackgroundFailure);
+          }
         }
         if (Object.keys(gemini).length) {
           const saved = await callWithLocalRecovery(() => call("save_gemini", gemini));
@@ -7779,10 +6800,28 @@ function settingsEditBody() {
   // 도우미가 살아 있는지 보여주던 줄은 두지 않는다 — 죽었을 때는 홈 점검이
   // 설정 카드에 "꺼져 있음 — 단축키가 동작하지 않아요"를 띄우므로, 멀쩡할 때도
   // 늘 떠 있던 그 줄은 겹침이었다 (사용자 결정 2026-07-31).
+  // SETUP-WIN-01: three screens. 컴퓨터 준비 and AI CLI 설치하기 are not shown (nothing to press).
+  if (setupRowNow() !== "behavior") { ensureComputerStatus(); return `<div id="settings-readiness">${settingsRegionHtml()}</div>`; }
   return `
     <h1>설정</h1>
     <p class="sub">단축키와 자동 실행을 관리해요. 바꾸면 바로 저장되고 도우미가 새 설정으로 다시 시작해요.</p>
-    ${settingsSectionHtml(S.draft.bridge)}`;
+    ${settingsSectionHtml(S.draft.bridge, true, settingsRegionHtml())}`;
+}
+// The part of the settings screen that background reads repaint (paintSettingsReadiness).
+function settingsRegionHtml() {
+  const part = setupRowNow();
+  if (part === "google") return googleAccountSectionHtml(false, false);
+  if (part === "devices") {
+    const html = devicesSectionHtml(false);
+    if (html) return html;
+    // The list needs a working Google sign-in: say which part is missing, as the other screens do (C11).
+    const g = S.google;
+    const text = !g ? "확인 중…"
+      : googleAuthCheckFailed(g) ? (g.server_unreachable ? SERVER_UNREACHABLE_TEXT : GOOGLE_AUTH_CHECK_MESSAGE)
+      : g.logged_in ? googleAuthorizationMessage(g) : FIELD_MESSAGES["google-login"];
+    return `<p class="sub">${esc(text)}</p>`;
+  }
+  return settingsCheckRowsHtml();
 }
 // 업데이트 상태·버튼 — '버전 및 제작 정보' 화면의 한 줄에서 쓴다.
 function updateControls() {
@@ -7810,18 +6849,24 @@ function updateControls() {
 }
 // 창을 닫으면 기다리던 저장을 끝낸 뒤에 홈으로 간다(closeWindow → flushEditSave).
 function renderEdit(key) {
+  // SETUP-WIN-01: a field with a problem opens the screen it is on.
+  if (S.focusTarget) {
+    const there = SETUP_ROWS.find(row => row.id === setupRowForTarget(S.focusTarget));
+    if (there && there.id !== setupRowNow()) applySetupRow(there);
+  }
+  const row = SETUP_ROWS.find(entry => entry.id === setupRowNow());
   let body = "";
   if (key === "connect") body = stepConnect();
   // 2026-11-17 (owner): 내 정보 has no 출결 section; its three items moved to 신고서 만들기, 출결 기록 and 종합.
-  else if (key === "identity") body = stepIdentity() + `<div class="section-h" style="margin-top:26px">하루 일과</div>` + stepDay().replace(/^[\s\S]*?<\/p>/, "");
+  // SETUP-WIN-01: 내 정보 and 하루 일과 are two screens.
+  else if (key === "identity") body = row?.id === "day" ? stepDay().replace(/^[\s\S]*?<\/p>/, "") : stepIdentity();
   else if (key === "timetable") body = timetableEditBody();
   else if (key === "settings") body = settingsEditBody();
   // 화면 제목은 창 제목 줄이 맡는다 — 본문 맨 앞의 <h1>은 뗀다. 마법사는 이 길을
   // 지나지 않으므로 원래 <h1>을 그대로 쓴다.
   body = body.replace(/^\s*<h1>[\s\S]*?<\/h1>\s*/, "");
-  const card = CARDS.find((c) => c.key === key);
   root().innerHTML = homeHtml(true)
-    + windowHtml(card ? card.title : "", body, key === "connect" || key === "timetable")
+    + windowHtml(row ? row.name : "", body, true, setupMenuHtml())
     + toastHtml();
 }
 function syncEditFields(key) {
@@ -7900,10 +6945,10 @@ function renderAbout() {
     ${linkRow(b.website)}`, false) + toastHtml();
 }
 
-async function openCard(key) {
+async function openCard(key, rowId = "") {
   // 창이 떠 있는 채로 다른 카드를 여는 길(홈 점검의 "설정 열기" 등)은 지금 창을
   // 같은 닫기 흐름(저장 마무리 포함)으로 닫고 나서 연다 — 한 번에 한 창.
-  if (S.mode === "edit" || S.mode === "about" || S.mode === "attendance" || S.mode === "message") {
+  if (S.mode === "edit" || S.mode === "about" || S.mode === "attendance") {
     if (!(await closeWindow(true))) return;
   }
   S.banner = null;
@@ -7922,6 +6967,11 @@ async function openCard(key) {
     .forEach((c) => { S.fieldIssues[c.target] = issue(c.key, c.target, c.fix || c.detail || c.label, c.tab); });
   if (!ownsIssueRequest(request)) return;
   S.mode = "edit"; S.edit = key; editDirtyFields.clear();
+  // SETUP-WIN-01: the screen of the 기본 설정 window. Without a row, a card opens on its first screen and a
+  // caller that set S.timetableTab or S.connectTab keeps it.
+  const setupRow = SETUP_ROWS.find(row => row.id === rowId && row.card === key);
+  if (setupRow) applySetupRow(setupRow);
+  else S.setupPart = key === "identity" ? "identity" : key === "settings" ? "behavior" : key === "connect" ? "lists" : "";
   // 설정 화면은 열 때마다 실제 상태를 다시 확인한다 — 홈 점검과 화면이 어긋나지 않게.
   // 화면을 먼저 지정해야 늦은 결과가 홈 요청으로 잘못 귀속되지 않는다.
   if (S.settingsRefreshOnOpen) {
@@ -7944,7 +6994,8 @@ bindActions({
   "open-card": (el) => openCard(el.dataset.card),
   "back-home": () => closeWindow(),
   "open-about": () => { S.mode = "about"; render(); },
-  "open-attendance": (el) => openAttendanceWindow(el.dataset.window === "chat" ? "chat" : "att"),
+  // HOME-CARDS-01: a Home card opens its window on its first screen.
+  "open-attendance": (el) => openAttendanceWindow(el.dataset.window === "notes" ? "notes" : "att"),
 });
 
 /* ---------- the attendance windows (web/attendance.js) ----------
@@ -7952,55 +7003,21 @@ bindActions({
    While one is open S.mode is "attendance" and Home paints behind it.
    WIN-SPLIT-01 (owner 2026-11-27): the same module draws two windows, one at a time. "att" is 출결 (records,
    reports, 종합); "chat" is Google Chat 보내기 (reminders, links, messenger content). attendanceWindowKind is the
-   one that is open, or was open last: a linked card window returns to it. */
-let attendanceMount = null;
-let attendanceWindowKind = "att";
-let attendanceJump = null;             // { tab? } for the next mount: a jump from the other window.
-let attendanceChatSetupPending = false;
+   one that is open, or was open last: a linked card window returns to it.
+   WIN-TOOL-01 (owner 2026-12-08): "att" is no overlay any more. It is 출결관리, a top-level window of its own
+   (dashboard/tool_windows.py, attendance-window.html) with every attendance screen; "chat" keeps only the 안내 tab
+   and is still the overlay drawn here. */
+let attendanceWindowKind = "att";       // the tool window a linked card returns to: "att" (출결관리) or "notes" (도우미)
 let attendanceSessionEnded = false;
 let attendanceReturnPending = false;   // A linked window is open and goes back to this window.
 let attendanceMemoAccount = "";        // The account the window's memory belongs to.
 let attendancePcInfoValue = { hasGeminiKey: null, profile: null };
 function attendanceTileVisible() {
-  // For a homeroom teacher with a school year on the server. A failed /v1/me leaves hasAnyYear
-  // unread, which changes nothing (MAIN §7.14): the tile stays, grey.
+  // The 출결관리 card of Home (HOME-CARDS-01; it was the 출결 tile): for a homeroom teacher with a school year on the
+  // server. A failed /v1/me leaves hasAnyYear unread, which changes nothing (MAIN §7.14): the card stays.
   return attendanceUiEnabled() && isHomeroomTeacher() && S.google?.hasAnyYear !== false;
 }
-// NOTICE-TAB-01: the notices of today that this PC holds (its own files, no request), for the Google Chat 보내기 tile's
-// "오늘 보낼 안내". Kept with the account context and the day they were read for: another account's or another day's
-// read is never shown. Read again when the tile is painted and the last read is older than HOME_NOTICES_MS.
-const HOME_NOTICES_MS = 30000;
-let homeNotices = null;        // { context, day, out, at }
-let homeNoticesPending = "";   // context + day of the read that is running
-function localDay() {
-  const now = new Date(), two = n => String(n).padStart(2, "0");
-  return `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())}`;
-}
-function homeNoticesNow() {
-  const held = homeNotices;
-  return held && held.context === googleListContext() && held.day === localDay() ? held : null;
-}
-function loadHomeNotices(force = false) {
-  if (!attendanceTileVisible() || !isGoogleReady(S.google)) return;
-  const context = googleListContext(), day = localDay(), key = `${context}|${day}`, held = homeNoticesNow();
-  if (homeNoticesPending === key || (!force && held && Date.now() - held.at < HOME_NOTICES_MS)) return;
-  homeNoticesPending = key;
-  call("daily_notices", day)
-    .then(out => { if (context === googleListContext()) { homeNotices = { context, day, out, at: Date.now() }; paintAttendanceTile(); } })
-    .catch(error => { if (context === googleListContext()) homeNotices = { context, day, out: { notes: [], failed: true }, at: Date.now() }; reportBackgroundFailure(error); })
-    .finally(() => { if (homeNoticesPending === key) homeNoticesPending = ""; });
-}
-// A failure here is logged and the tile stays grey: the rest of Home does not depend on it (OBS-09).
-function attendanceTileSummary(answer, which) {
-  try {
-    if (which === "chat" && answer) loadHomeNotices();
-    return window.TMAttendance.homeSummary(answer, which, which === "chat" ? homeNoticesNow() : undefined);
-  } catch (error) {
-    console.error(error);
-    return { tone: "muted", text: "확인하지 못했어요", detail: "" };
-  }
-}
-// WORK-CONNECT-01: the 연결 check's counts from the same whole read as the tiles; null when there is none to judge by.
+// WORK-CONNECT-01: the 연결 check's counts from the whole read of the year; null when there is none to judge by.
 function attendanceConnectWork() {
   const year = currentClassYear();
   if (!attendanceTileVisible() || year?.phase !== "ready" || year.stale || !window.TMAttendance?.connectWork) return null;
@@ -8010,34 +7027,6 @@ function attendanceConnectWork() {
     console.error(error);
     return null;
   }
-}
-// TILE-TEXT-01 (owner 2026-12-01): a tile with nothing to do, or not read yet, still says what its window holds,
-// in words taken from that window's tab names, so the sub-line is never empty and the tile keeps its height.
-const ATTENDANCE_TILES = [
-  { which: "att", id: "attendance-tile", title: "출결", icon: "calendar-check", idle: "출결기록하기 · 직접 신고한 출결 기록 · 종합" },
-  { which: "chat", id: "chat-tile", title: "Google Chat 보내기", icon: "message-square", idle: "출결서류 독려 · Brity messenger 내용 · 출결신고 링크" },
-];
-function attendanceTileHtml(tile = ATTENDANCE_TILES[0]) {
-  if (!attendanceTileVisible()) return "";
-  const year = currentClassYear();
-  const reading = googleAuthCheckFailed(S.google) ? false : !isGoogleReady(S.google) || !year || year.phase === "pending";
-  // SIGNOUT-CARD-01: a confirmed logout is amber 로그인 필요; anything not confirmed stays grey 확인 중….
-  const summary = signedOutConfirmed() ? { tone: "warn", text: "로그인 필요", detail: "" }
-    : reading ? { tone: "muted", text: "확인 중…", detail: "" }
-    : attendanceTileSummary(year?.phase === "ready" && !year.stale ? year.answer : null, tile.which);
-  const kind = summary.tone === "ok" ? "g" : summary.tone === "warn" ? "y" : "n";
-  return `<button class="tile" id="${tile.id}" data-action="open-attendance" data-window="${tile.which}">
-      <span class="icbox">${icon(tile.icon)}</span>
-      <span class="tx"><span class="tt"><span class="tn">${esc(tile.title)}</span> ${badge(kind, summary.text)}</span>
-      <span class="ds">${esc(summary.detail || tile.idle)}</span></span></button>`;
-}
-// The two tiles share the first row: 출결 at the left, Google Chat 보내기 immediately to its right.
-function attendanceTilesHtml() { return ATTENDANCE_TILES.map(attendanceTileHtml).join(""); }
-function paintAttendanceTile() {
-  ATTENDANCE_TILES.forEach((tile) => {
-    const element = document.querySelector(`#${tile.id}`);
-    if (element) replaceIfChanged(element, attendanceTileHtml(tile));
-  });
 }
 function attendancePcInfo() { return attendancePcInfoValue; }
 function readAttendancePcInfo() {
@@ -8053,91 +7042,33 @@ function readAttendancePcInfo() {
       const chosen = aiProvider(saved || {});
       attendancePcInfoValue = { ...attendancePcInfoValue,
         hasGeminiKey: aiIsCli(chosen) || Boolean(String(saved?.[`${chosen}_api_key`] || "").trim()) };
+      toolChannel.post({ type: "home-pc-info", token: accountWireToken, pcInfo: attendancePcInfoValue });
     })
     .catch(reportBackgroundFailure);
 }
-function mountAttendanceWindow() {
-  if (attendanceMount) return;  // One window, one tree.
-  const year = currentClassYear();
-  const jump = attendanceJump || {};
-  attendanceJump = null;
-  attendanceMount = window.TMAttendance.mount(document.getElementById("att-root"), {
-    window: attendanceWindowKind, startTab: jump.tab || "",
-    dataCall, readChatStatus: readClassChat, watchChatStatus: watchClassChat,
-    // CHAT-IMAGE-01: the app's own screenshot of the class-notice card the window drew (PNG, memory only).
-    captureCard: (clips, scale) => call("capture_card_images", clips, scale),
-    // CHAT-IMAGE-01: today's notices out of the saved 종합 정리, and this PC's record of what was sent of them.
-    dailyNotices: (today) => call("daily_notices", today),
-    // LOG-VIEW-01: the notes this PC still has for the note keys of a send in the log (to draw its pages again).
-    noticeNotes: (keys) => call("notice_notes", keys),
-    // SENT-LOG-GROUP-01: the pictures of a notice send, kept on this PC only.
-    noticeImagesSave: (requestId, images, names, year) => call("notice_images_save", requestId, images, names || [], year || 0),
-    noticeImagesList: (requestIds) => call("notice_images_list", requestIds),
-    noticeImagesRead: (requestId) => call("notice_images_read", requestId),
-    noticeImagesPrune: (keep, year, olderThan) => call("notice_images_prune", keep, year, olderThan),
-    noticeBegin: (keys, reader, today, more, students, sig) => call("notice_begin", keys, reader, today, more, students || null, sig || ""),
-    noticeFinish: (keys, reader, requestId, outcome, counts, students) => call("notice_finish", keys, reader, requestId, outcome, counts, students || null),
-    // NOTICE-TAB-01 [삭제]: a notice is taken off today's list for one reader (this PC's record only).
-    noticeSkip: (key, reader, students) => call("notice_skip", key, reader, students || null),
-    saveCard: (images, name) => call("save_card_images", images, name),
-    chatSetup: attendanceChatSetupPending,
-    aiInput: args => call("attendance_ai_input", args),
-    aiProgress: token => call("attendance_ai_progress", token),
-    diagnostic: logAttendanceUiDiagnostic,
-    openLinked: openAttendanceLink,
-    openSms: (number, text) => call("open_sms", number, text),
-    // 모든 학년도 출결 기록 엑셀로 내보내기 lives in the 종합 tab (owner 2026-11-17).
-    exportAll: () => call("attendance_export"),
-    // NEIS-SAVE-01: the 나이스 모양 month as xlsx or PDF where the teacher chooses, and Explorer on that file.
-    neisSave: (kind, name, doc) => call("neis_save", kind, name, doc),
-    neisOpenFolder: () => call("neis_open_folder"),
-    // VOICE-WINH-01: the program sends Win+H so Windows voice typing turns on for the AI box.
-    voiceTyping: () => call("voice_typing_press"),
-    onClose: () => closeWindow(),
-    pcInfo: attendancePcInfo,
-    initialRead: year?.phase === "ready" && !year.stale && year.answer?.year ? year.answer : undefined,
-    onRead: answer => { adoptClassYearAnswer(answer); paintAttendanceTile(); loadClassChat(true).catch(reportBackgroundFailure); },
-  });
-  attendanceChatSetupPending = false;
-}
-function unmountAttendanceWindow() {
-  const mounted = attendanceMount;
-  attendanceMount = null;
-  if (mounted) mounted.unmount();
-  if (mounted) loadHomeNotices(true);   // what was sent or taken off in the window shows on the tile
-}
 function leaveAttendanceWindow() {
-  unmountAttendanceWindow();
   if (S.mode === "attendance") { S.mode = "home"; S.edit = null; }
 }
 function openAttendanceWindow(kind = attendanceWindowKind, jump = null) {
-  if (S.mode === "attendance" || !window.TMAttendance) return;
-  attendanceWindowKind = kind === "chat" ? "chat" : "att";
-  attendanceJump = jump;
+  // WIN-TOOL-01: 출결관리 and 도우미 open as windows of their own, or come to the front when open. Home's overlay
+  // ("chat", Google Chat 보내기) is gone (stage 3): its 안내 screen is in the 도우미 window.
+  const tool = kind === "notes" || kind === "chat" ? "notes" : "attendance";
+  attendanceWindowKind = tool === "notes" ? "notes" : "att";
   attendanceReturnPending = false;
-  attendanceMemoAccount = verifiedGoogleAccount(S.google) || attendanceMemoAccount;
-  S.timetableTab = "timetable";  // A link's roster tab ends with that link.
-  S.banner = null;
-  S.firstHomeNotice = false;
-  clearProblemIssue();
-  readAttendancePcInfo();
-  S.mode = "attendance";
-  S.edit = null;
-  render();
-  mountAttendanceWindow();
+  openToolWindow(tool, jump);
 }
 // One window at a time: a link closes this window and opens the target, and closing the target
 // comes back here, on the same tab, scroll and filters (SCREENS, Q27 default).
-async function openAttendanceLink(target) {
+async function openAttendanceLink(target, fromTool = false) {
   const kind = String(target?.kind || "");
   if (kind === "external") { await call("open_url", String(target.url || "")); return; }
   // A link pressed inside the embedded 연결 → 출결 card has no attendance window to come back to.
   const fromWindow = S.mode === "attendance";
-  // WIN-SPLIT-01: a jump between the two windows (a tab of the other one).
-  if (kind === "chat-window" || kind === "attendance-window") {
-    if (!fromWindow) return;
+  // WIN-SPLIT-01: a jump between the two windows (a tab of the other one). WIN-TOOL-01: 출결관리 or 도우미.
+  if (kind === "note-window" || kind === "chat-window" || kind === "attendance-window") {
+    if (!fromWindow && !fromTool) return;
     leaveAttendanceWindow();
-    openAttendanceWindow(kind === "chat-window" ? "chat" : "att", { tab: String(target.tab || "") });
+    openAttendanceWindow(kind === "attendance-window" ? "att" : "notes", { tab: String(target.tab || "") });
     return;
   }
   // During setup a link inside an embedded card moves between wizard steps; it never opens a dashboard card.
@@ -8158,24 +7089,22 @@ async function openAttendanceLink(target) {
     return;
   }
   leaveAttendanceWindow();
-  attendanceReturnPending = fromWindow;
+  attendanceReturnPending = fromWindow || fromTool;
   try {
     if (kind === "roster") {
       const student = target.studentId && currentClassYear()?.answer?.students?.find(row => row.id === target.studentId);
       const label = student ? `${String(student.number || "").trim()}${String(student.name || "").trim()}`
         : String(target.label || "").replace(/^(\d{1,3})번\s+(.+)$/, (_match, number, name) => number + name.trim());
       if (target.focusEmail && label) S.rosterEmailFix = { labels: new Set([label]), originals: null, focusPending: true };
-      S.timetableTab = "roster";
-      await openCard("timetable");
+      await openCard("timetable", "roster");
     } else if (kind === "holidays") {
-      S.timetableTab = "holidays";
-      await openCard("timetable");
+      await openCard("timetable", "holidays");
     } else if (kind === "attendance-connect") {
-      await openCard("connect"); S.connectTab = "attendance"; render();
+      await openCard("connect", "attendance");
     } else if (kind === "brity") {
-      await openCard("connect");   // opens on the AI 연결 tab, where the missing key is entered (CONNECT-AI-TAB-01)
+      await openCard("connect", "ai");   // the AI 연결 row, where the missing key is entered
     } else if (kind === "profile") {
-      await openCard("identity");
+      await openCard("identity", "identity");
     } else if (kind === "reapprove") {
       await actions["reauthorize-google"]();
     } else if (kind === "relogin") {
@@ -8190,6 +7119,58 @@ async function openAttendanceLink(target) {
     handleCaughtError(error);
   }
 }
+/* ---------- WIN-TOOL-01 (owner 2026-12-08): the tool windows (출결관리) and Home ----------
+   Home opens, fronts and closes them through the bridge (dashboard/tool_windows.py). Sign-in stays here: a tool
+   window never signs in, and Home closes it when the account on screen ends or changes. Page data crosses on the
+   channel of tm-wire.js: what the tool window read goes to Home's year read, a link to a card that lives on Home
+   opens that card here, and Home tells the tool window what this PC knows (class label, whether an AI key is here). */
+let toolWindowsOpen = false;
+function openToolWindow(kind, jump = null) {
+  if (signedOutConfirmed()) return;   // the sign-in card covers Home; nothing opens over it
+  toolWindowsOpen = true;
+  readAttendancePcInfo();
+  // jump: { tab?, note?: { sourceHash, when }, chatSetup? } — plain values only.
+  call("open_tool_window", kind, jump ? JSON.parse(JSON.stringify(jump)) : null).catch(handleCaughtError);
+}
+function closeToolWindows() {
+  if (!toolWindowsOpen) return;
+  toolWindowsOpen = false;
+  // No account token: the windows of an ended session close whatever the new session is.
+  try { Promise.resolve(window.TMWire.request("close_tool_windows", [], null)).catch(reportBackgroundFailure); }
+  catch (error) { reportBackgroundFailure(error); }
+}
+// A link pressed in a tool window whose target lives on Home: Home comes to the front and opens it, through the
+// same door as a link of the overlay. A card that cannot close now (a save failed) stays, with its reason.
+async function openToolLink(target, kind) {
+  call("focus_home_window").catch(reportBackgroundFailure);
+  if (["wizard", "loading"].includes(S.mode) || signoutCardVisible()) return;
+  if (S.mode !== "home") {
+    let closed = false;
+    try { closed = await closeWindow(true); } catch (error) { console.error(error); }
+    if (closed !== true || S.mode !== "home") return;
+  }
+  attendanceWindowKind = kind === "notes" ? "notes" : "att";
+  await openAttendanceLink(target, true);
+}
+const toolChannel = window.TMWire.channel((message) => {
+  if (message.type === "tool-hello") {
+    const year = currentClassYear();
+    toolChannel.post({ type: "home-welcome", kind: message.kind, token: accountWireToken, pcInfo: attendancePcInfo(),
+      initialRead: year?.phase === "ready" && !year.stale && year.answer?.year ? year.answer : null });
+    return;
+  }
+  if (message.type === "tool-pc-info") { readAttendancePcInfo(); return; }
+  if (!window.TMWire.sameToken(message.token, accountWireToken)) return;   // another session's window
+  if (message.type === "tool-read" && message.answer?.year && isGoogleReady(S.google)) {
+    adoptClassYearAnswer(message.answer); loadClassChat(true).catch(reportBackgroundFailure);
+  } else if (message.type === "tool-link") openToolLink(message.target, message.kind).catch(handleCaughtError);
+  else if (message.type === "tool-notes-started") startCapturePoll();   // a merge started in the 도우미 window
+  else if (message.type === "tool-session-ended") checkGoogleOnReturn().catch(reportBackgroundFailure);
+});
+// tool_windows.py tells Home that a tool window closed: the year read follows what was done there.
+window.TMHomeWindows = {
+  closed() { toolWindowsOpen = false; scheduleYearRevisionCheck(); },
+};
 // 다시 로그인: the status read signs this PC out if the session really ended, then the sign-in starts.
 async function signInAgainFromAttendance() {
   attendanceSessionEnded = false;
@@ -8206,8 +7187,8 @@ function returnToAttendanceAfterSignin() {
   else if (S.mode === "home") openAttendanceWindow();
   else attendanceReturnPending = false;
 }
-// MAIN §6.5: on focus return and on the 30-minute refresh the tile reloads when `revision`
-// changed. The open window runs the same check itself, and the wizard has no tile.
+// MAIN §6.5: on focus return and on the 30-minute refresh Home's year read reloads when `revision`
+// changed. The open window runs the same check itself, and the wizard has none.
 let yearRevisionTimer = null;
 function scheduleYearRevisionCheck() {
   // Deferred, so the click that brought the window back lands first (OBS-07).
@@ -8222,7 +7203,7 @@ async function checkYearRevision() {
   const reply = await dataCall("/v1/data/check", {});
   if (year !== currentClassYear()) return;
   if (reply?.status !== 200 || !reply.body) {
-    if (reply?.status !== 401) { S.classYear = { ...year, stale: true }; paintAttendanceTile(); }
+    if (reply?.status !== 401) S.classYear = { ...year, stale: true };
     return;
   }
   const a = year.answer;
@@ -8231,7 +7212,6 @@ async function checkYearRevision() {
     await loadClassYear(true);
   } else if (year.stale) {
     S.classYear = { ...year, stale: false };
-    paintAttendanceTile();
   }
 }
 
@@ -8245,7 +7225,6 @@ document.addEventListener("click", (event) => {
   if (!backdropPressed) return;
   backdropPressed = false;
   // A double-click on a board row: its second click lands on the backdrop of the window just opened.
-  if (S.mode === "message" && Date.now() - capDetailOpenedAt < 500) return;
   if (event.target.classList && event.target.classList.contains("win-overlay")) closeWindow();
 });
 // REG-DETAIL-POPUP-01: Enter or Space on a focused block of the 등록내역 list opens its text window
@@ -8264,10 +7243,8 @@ document.addEventListener("keydown", (event) => {
   if (hotkeyCapture.active) return;
   if (attendanceCardMount?.hasDialog()) return;
   if (S.workspaceGuideOpen) { S.workspaceGuideOpen = false; render(); return; }
-  if (S.mergeAsk && S.mode === "home") { S.mergeAsk = null; render(); return; }   // NOTE-MERGE-01: Esc is [취소]
-  if (S.mode === "message" && S.capDetail && S.capDetail.itemView) { closeCaptureItemView(); return; }   // REG-DETAIL-POPUP-01: Esc is [닫기]
   // The attendance window decides for itself: an open dialog or the selection first (SCREENS).
-  if (S.mode !== "edit" && S.mode !== "about" && S.mode !== "message") return;
+  if (S.mode !== "edit" && S.mode !== "about") return;
   closeWindow();
 });
 
@@ -8393,15 +7370,15 @@ function mountAttendanceCard() {
   const card = S.mode === "wizard" ? "connect" : S.edit === "timetable" ? "holidays" : "connect";
   attendanceCardMount = window.TMAttendance.mountCard(container, { card, dataCall, readChatStatus: readClassChat, watchChatStatus: watchClassChat,
     openLinked: openAttendanceLink, onClose: () => closeWindow(),
-    onRead: answer => { adoptClassYearAnswer(answer); paintAttendanceTile(); loadClassChat(true).catch(reportBackgroundFailure); } });
+    onRead: answer => { adoptClassYearAnswer(answer); loadClassChat(true).catch(reportBackgroundFailure); } });
 }
 let lastScreenKey = "";
 function render() {
   unmountAttendanceCard();
   // No window tree outlives its mode, whichever path changed the mode.
-  if (S.mode !== "attendance") unmountAttendanceWindow();
   if (S.problemIssue && problemIssueOwner !== screenKey()) clearProblemIssue();
-  const onLoginScreen = (S.mode === "wizard" && S.step === 2) || (S.mode === "edit" && S.edit === "settings");
+  // SIGNIN-STANDALONE-01: a sign-in started on Home's card lives on that card while Home stays.
+  const onLoginScreen = (S.mode === "wizard" && S.step === 2) || (S.mode === "edit" && S.edit === "settings") || signinOnHomeCard();
   if (S.login && !S.login.logging_out && !onLoginScreen) {
     googleLoginEpoch += 1;
     stopLoginPoll();
@@ -8410,8 +7387,8 @@ function render() {
     googleLoginResumeContext = null;
     call("gws_login_cancel").catch(() => {});
   }
-  if (S.mode !== "home") { stopCapturePoll(); S.mergeAsk = null; }
-  document.body.classList.toggle("win-open", S.mode === "edit" || S.mode === "about" || S.mode === "attendance" || S.mode === "message");
+  if (S.mode !== "home") stopCapturePoll();
+  document.body.classList.toggle("win-open", S.mode === "edit" || S.mode === "about" || S.mode === "attendance");
   if (S.mode === "loading") {
     root().innerHTML = `<div class="boot">${bootGoogleRecheckWaiting ? esc(BOOT_GOOGLE_RECHECK_MESSAGE) : "여는 중이에요…"}</div>`;
     return;
@@ -8429,7 +7406,6 @@ function render() {
   if (S.mode === "wizard") renderWizard();
   else if (S.mode === "edit") renderEdit(S.edit);
   else if (S.mode === "about") renderAbout();
-  else if (S.mode === "message") renderCaptureWindow();
   else if (S.mode === "attendance") root().innerHTML = homeHtml(true) + toastHtml();  // #app only, never #att-root
   else renderHome();
   lastScreenKey = screenKey();
@@ -8472,110 +7448,6 @@ const SYNC_TEXT = {
   SYNC_READ_AGAIN: "다시 확인",
   SYNC_RESTORE_FAILED: "저장된 설정을 이 컴퓨터에 적용하지 못했어요. 아래 칸은 저장된 설정으로 채워 두었어요. 확인한 뒤 계속 진행해 주세요.",
 };
-/* ---------- NOTE-SYNC-01 (W6): a note processed on another computer of the account ----------
-   The list and the note window draw such a note like any note (capture_view.board_page / detail).
-   What this block adds, all from the bridge's answer:
-   - Home list: one grey line while the restore pass is alive (board page `restore`);
-   - note window: once a grey line under the title after a newer record was taken (synced.updated_at;
-     an adopted note itself gets no line there: owner decision 2026-12-07), the fetch of the files for [다시 분석] (synced.files), and the
-     gate of [AI로 처음부터 다시 등록] (synced.gate): "unchecked" asks the bridge for one read of
-     the server when the window opens (capture_note_check). Until that read allowed it the button
-     is off; a read that failed is never "allowed" (C6, C8, C11).
-   Sentences the bridge returns (`text`) are drawn as they come. The ones held here are the final
-   Korean of docs/superpowers/specs/2026-12-06-account-sync-strings.ko.md, by ID. */
-const NOTE_TEXT = {
-  NOTES_RESTORING_LINE: "다른 컴퓨터에서 처리한 쪽지를 Google Drive에서 가져오는 중이에요. 이 목록에 하나씩 추가돼요.",
-  NOTE_REGISTER_STATE_UNVERIFIED: "이 쪽지를 처리한 컴퓨터에 기록된 상태예요. 이 컴퓨터에서는 아직 확인하지 않았어요. ↻를 누르면 확인해요.",
-  NOTE_CHECKING_LINE: "이 쪽지가 다른 컴퓨터에서 바뀌었는지 확인 중…",
-  NOTE_CHECK_FAILED: "이 쪽지가 다른 컴퓨터에서 바뀌었는지 확인하지 못해 아무것도 시작하지 않았어요. 잠시 뒤 다시 눌러 주세요.",
-  NOTE_UPDATED_FROM_OTHER: "다른 컴퓨터에서 바꾼 내용을 이 쪽지에 반영했어요.",
-  NOTE_FILES_FETCHING: "Google Drive에서 첨부파일 내려받는 중 ({done}/{total})",
-};
-// A newer record's line is shown in the first window opened after it was taken, once per program run.
-const noteUpdatedSeen = new Set();
-// {state: here | ok | off | checking, text}: what [AI로 처음부터 다시 등록] follows for the opened note.
-function noteGate(d) {
-  const gate = d?.synced?.gate;
-  const state = typeof gate?.state === "string" && gate.state ? gate.state : "here";
-  const check = S.capDetail?.gateCheck;
-  if (state === "here") return { state: "here", text: "" };
-  if (check?.state === "checking") return { state: "checking", text: NOTE_TEXT.NOTE_CHECKING_LINE };
-  if (state === "ok") return { state: "ok", text: "" };
-  if (state === "off") return { state: "off", text: String(gate.text || "") || NOTE_TEXT.NOTE_CHECK_FAILED };
-  // "unchecked" (or a state this screen does not know): only this window's own read can open it.
-  if (!check) return { state: "checking", text: NOTE_TEXT.NOTE_CHECKING_LINE };
-  if (check.state === "ok" || check.state === "here") return { state: check.state, text: "" };
-  return { state: "off", text: String(check.text || "") || NOTE_TEXT.NOTE_CHECK_FAILED };
-}
-// One read of the server for the opened note. The detail is read again after it, so the window shows the
-// same answer the bridge keeps. A read that threw, or an answer of another shape, is a failed check.
-function startNoteGateCheck(detail) {
-  if (!detail || detail.gateCheck?.state === "checking") return;
-  const failed = { state: "off", code: "NOTE_CHECK_FAILED", text: NOTE_TEXT.NOTE_CHECK_FAILED };
-  detail.gateCheck = { state: "checking" };
-  const epoch = accountUiEpoch;
-  call("capture_note_check", detail.sourceHash).then((answer) => {
-    if (S.capDetail !== detail || epoch !== accountUiEpoch) return undefined;
-    const known = answer && ["here", "ok", "off"].includes(answer.state);
-    detail.gateCheck = known ? { state: answer.state, code: String(answer.code || ""), text: String(answer.text || "") } : failed;
-    return loadCaptureDetail();
-  }).catch(() => {
-    if (S.capDetail !== detail) return;
-    detail.gateCheck = failed;
-    if (S.mode === "message") render();
-  });
-}
-function noteSyncAfterRead(detail) {
-  const synced = detail.data?.synced;
-  if (!synced) return;
-  if (synced.gate?.state === "unchecked" && !detail.gateCheck) startNoteGateCheck(detail);
-  const key = synced.updated_at ? `${detail.sourceHash}|${synced.updated_at}` : "";
-  if (key && !noteUpdatedSeen.has(key)) { noteUpdatedSeen.add(key); detail.updatedKey = key; }
-}
-// Under the title. Grey: nothing for the teacher to do. On the grey window a small white card (NOTICE-GROUND-01).
-function noteSyncLinesHtml(d) {
-  const synced = d.synced || {};
-  const line = (text) => `<div class="banner muted cap-lead" role="status"><span>${esc(text)}</span></div>`;
-  const key = synced.updated_at ? `${d.source_hash || ""}|${synced.updated_at}` : "";
-  return key && S.capDetail?.updatedKey === key ? line(NOTE_TEXT.NOTE_UPDATED_FROM_OTHER) : "";
-}
-// 요약정리 card, under its heading: grey while the files come down, orange when the fetch stopped
-// (the teacher presses [다시 분석] again). The sentence is the bridge's.
-function noteFilesNoteHtml(d) {
-  const f = d.synced?.files || {};
-  if (f.state === "running") {
-    const text = String(f.text || "") || NOTE_TEXT.NOTE_FILES_FETCHING
-      .replace("{done}", String(Math.min(Number(f.done || 0) + 1, Number(f.total || 0)))).replace("{total}", String(Number(f.total || 0)));
-    return `<p class="cap-head-note" role="status">${esc(text)}</p>`;
-  }
-  return f.state === "stopped" && f.text ? `<p class="cap-head-note warn" role="status">${esc(f.text)}</p>` : "";
-}
-function noteFileWhyHtml(d, name) {
-  const files = d.synced?.files?.files;
-  const row = files && typeof files === "object" && typeof name === "string" && Object.prototype.hasOwnProperty.call(files, name) ? files[name] : null;
-  return row && row.text ? `<span class="cap-why">${esc(row.text)}</span>` : "";
-}
-// 등록내역 card, under its heading: why [AI로 처음부터 다시 등록] is off here, and that the rows are what the
-// other computer recorded. ↻ starts one real read of the server (C3); it never turns a row green by itself.
-function noteRegisterNotesHtml(d, items) {
-  const gate = noteGate(d);
-  const checking = gate.state === "checking";
-  const recorded = items.some((item) => item && item.elsewhere);
-  if (!recorded && !["checking", "off"].includes(gate.state)) return "";
-  const label = checking ? "확인 중…" : "다시 확인";
-  const again = `<button type="button" class="win-refresh${checking ? " checking" : ""}" data-action="cap-note-check" title="${label}" aria-label="${label}" aria-busy="${checking}"${checking ? " disabled" : ""}>${icon("refresh", "small")}</button>`;
-  const why = checking || gate.state === "off" ? `<p class="cap-head-note" role="status">${esc(gate.text)}</p>` : "";
-  const noted = recorded ? `<p class="cap-head-note">${esc(NOTE_TEXT.NOTE_REGISTER_STATE_UNVERIFIED)}</p>` : "";
-  return `<div class="cap-head-notes cap-note-sync"><div class="tx">${noted}${why}</div>${again}</div>`;
-}
-bindActions({
-  "cap-note-check": () => {
-    const detail = S.capDetail;
-    if (!detail || detail.phase !== "ready" || S.mode !== "message") return;
-    startNoteGateCheck(detail);
-    render();
-  },
-});
 const SYNC_POLL_MS = 700;
 // The bridge gives the read of an unfinished folder 25 s (UNFINISHED_READ_SECONDS); the start screen
 // waits a little longer and then opens the wizard, whose line keeps following the read.
@@ -8886,9 +7758,9 @@ async function boot() {
     else root().innerHTML = `<div class="boot">${esc(error.message)}</div>`;
   }
 }
-const SIGNED_OUT_HOME_TEXT = "로그아웃했어요. [설정]에서 Google로 로그인하면 다시 쓸 수 있어요.";
+const SIGNED_OUT_HOME_TEXT = "로그아웃했어요. [기본 설정 → Google 계정 로그인]에서 Google로 로그인하면 다시 쓸 수 있어요.";
 // No logout happened here: an update from the sheet version or an ended session needs one sign-in.
-const SIGNIN_AGAIN_HOME_TEXT = "Google 로그인을 한 번 다시 해 주세요. 업데이트 뒤나 로그인이 오래되면 필요해요. [설정]에서 로그인하면 저장한 자료를 그대로 이어서 써요.";
+const SIGNIN_AGAIN_HOME_TEXT = "Google 로그인을 한 번 다시 해 주세요. 업데이트 뒤나 로그인이 오래되면 필요해요. [기본 설정 → Google 계정 로그인]에서 로그인하면 저장한 자료를 그대로 이어서 써요.";
 function adoptAppInfo(info) {
   S.info = info;
   S.mode = info.mode;

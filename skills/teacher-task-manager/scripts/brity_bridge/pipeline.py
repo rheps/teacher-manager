@@ -119,14 +119,29 @@ def _attachment_unread_note(names) -> str:
     return ATTACHMENT_UNREAD_NOTE.format(names=", ".join(names)) + "\n" + ATTACHMENT_UNREAD_FOLLOWUP
 # Checked notices are queued on the server (P6). The sheet tabs the old sentence named are gone (C11).
 NOTICE_QUEUED_NOTE = (
+    "학생 안내는 경기도교육청 Brity messenger 도우미 창의 [학생·학부모 알림장 발송]에 넣었어요. "
+    "학생에게 보내는 것은 거기에서 해요."
+)
+# NOTES-WIN-01: the sentence before the 도우미 window; saved results that hold it are shown with the one above.
+OLD_NOTICE_QUEUED_NOTE = (
     "학생 안내는 Google Chat 보내기 창의 [Brity messenger 내용 학생·학부모에게 발송하기] 탭에 넣었어요. "
     "학생에게 보내는 것은 그 탭에서 해요."
+)
+# HOME-CARDS-01 (owner 2026-12-08): Home has no notes list any more; the notes list is in the 도우미 window.
+# Saved results that hold the old sentence are shown with the new one (capture_view._LEGACY_SENTENCES).
+RESULT_UNKNOWN_TEXT = (
+    "이 메시지의 이전 등록 결과를 확인하지 못해 다시 처리하지 않았어요. "
+    "경기도교육청 Brity messenger 도우미 창의 쪽지 목록에서 확인해 주세요."
+)
+OLD_RESULT_UNKNOWN_TEXT = (
+    "이 메시지의 이전 등록 결과를 확인하지 못해 다시 처리하지 않았어요. "
+    "Teacher Manager 홈의 [경기도교육청 Brity messenger 쪽지]에서 확인해 주세요."
 )
 # HOTKEY-OUT-01: every kind the hotkey can register is turned off. Not a failure: the note is
 # kept, no analysis request is sent and nothing is written that would stop a later registration.
 OUTPUTS_ALL_OFF_MESSAGE = (
     "등록은 모두 꺼 두었어요. 쪽지는 [경기도교육청 Brity messenger 쪽지]에 보관했어요. "
-    "[연결] → Brity 메신저의 [경기도교육청 Brity messenger에서 단축키를 눌렀을 때 생성할 것]에서 켤 수 있어요."
+    "[기본 설정 → 메신저 내 단축키 입력 후 생성]에서 켤 수 있어요."
 )
 OUTPUTS_ALL_OFF_SUMMARY = "등록은 모두 꺼 둠 (보관만 함)"
 OUTPUTS_NOTHING_LEFT_MESSAGE = "켜 둔 종류로는 등록할 것이 없는 메시지입니다. 꺼 둔 종류는 만들지 않았어요."
@@ -959,7 +974,7 @@ def retry_saved_capture(
             )
     capture = capture_store.find_capture(state_dir, source_hash, capture_when)
     if not capture or capture.get("ok") is not False:
-        return FlowResult(False, "retry", "이 메시지의 이전 등록 결과를 확인하지 못해 다시 처리하지 않았어요. Teacher Manager 홈의 [경기도교육청 Brity messenger 쪽지]에서 확인해 주세요.")
+        return FlowResult(False, "retry", RESULT_UNKNOWN_TEXT)
     document = message_archive.load(state_dir, source_hash)
     session = account_sessions.read_state(config_dir)
     if session.get("managed") and (not isinstance(document, dict) or document.get("account_owner") != session.get("account")):
@@ -973,7 +988,7 @@ def retry_saved_capture(
         and bool(recovery.get("checked_actions"))
     )
     if not capture.get("retry") and not has_checked_resume:
-        return FlowResult(False, "retry", "이 메시지의 이전 등록 결과를 확인하지 못해 다시 처리하지 않았어요. Teacher Manager 홈의 [경기도교육청 Brity messenger 쪽지]에서 확인해 주세요.")
+        return FlowResult(False, "retry", RESULT_UNKNOWN_TEXT)
     message = document.get("message") if isinstance(document, dict) else None
 
     profile = _load_profile(config_dir)

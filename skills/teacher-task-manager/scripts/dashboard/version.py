@@ -120,7 +120,9 @@
 # account, same-day same-title events get their own keys, AI-written refusal reasons, signed-out card.
 # v5.10: the AI writes the summary card and a second request checks it (OUTLINE-WRITE-01), bullet levels,
 # structured Calendar descriptions and Tasks notes (8,192 cap), no "processed on another computer" line.
-APP_VERSION = "5.10"
+# v5.11: signing in again with the same account reads the profile and the notes board again, the sign-out
+# card signs in on Home without opening settings, Google-style sign-in button, no log-out-all-other-PCs button.
+APP_VERSION = "5.11"
 
 BRANDING = {
     "name": "Teacher Manager",

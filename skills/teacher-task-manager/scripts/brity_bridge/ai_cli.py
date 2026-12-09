@@ -37,7 +37,7 @@ from brity_bridge.settings import CLI_DEFAULT_MODEL, CLI_PROVIDERS
 # Model names offered on the screen. A fixed list with its date: neither program has a command
 # that lists the models a signed-in plan may use. Read the two pages again with the price pages
 # (AI-PROVIDER-01 periodic check) and update MODEL_TABLE_DATE in the same change.
-MODEL_TABLE_DATE = "2026-12-07"
+MODEL_TABLE_DATE = "2026-12-09"
 MODEL_TABLE_STALE_DAYS = 60
 MODEL_PAGES = {
     "claude_cli": "https://code.claude.com/docs/en/model-config",
@@ -949,8 +949,7 @@ def failure_message(reason: str, provider: str, detail: str = "", capture: bool 
     spec = _SPECS.get(provider)
     if spec is None:
         return None
-    name, where = spec["name"], "[연결] → AI 연결"  # CONNECT-AI-TAB-01
-    setup = "[설정]의 AI CLI 설치하기"
+    name, where = spec["name"], "[기본 설정 → AI 연결]"  # SETUP-WIN-01
     exit_code = re.search(r"exit (-?\d+)", detail or "")
     reset = re.search(r"reset (\d{1,6})m\b", detail or "")
     minutes = int(reset.group(1)) if reset else 0
@@ -961,9 +960,9 @@ def failure_message(reason: str, provider: str, detail: str = "", capture: bool 
     # reason: (what happened, what the teacher does first; "" = nothing to do but enter by hand)
     texts = {
         # AI-INSTALL-01: the install is in 설정 ([설치하기]); the sign-in button is in 연결.
-        "cli-missing": (f"{name}가 이 컴퓨터에 설치되어 있지 않아요.", f"{setup}에서 [설치하기]를 누른"),
+        "cli-missing": (f"{name}가 이 컴퓨터에 설치되어 있지 않아요. Teacher Manager가 자동으로 설치해요.", "설치가 끝난"),
         "cli-unverified": (f"{name} 실행 파일이 {spec['signer']}의 서명으로 확인되지 않아 실행하지 않았어요.",
-                           f"{setup}에서 [설치하기]를 누른"),
+                           f"{where}에서 다른 AI를 고른"),
         # The check itself did not finish: nothing is said about the signature, nothing to reinstall.
         "cli-unchecked": (f"{name} 실행 파일의 서명을 확인하지 못했어요(확인 자체가 끝나지 않음). 실행하지 않았어요.", "잠시"),
         "cli-login": (f"{name} 로그인이 필요해요.", f"{where}에서 [로그인하러 가기]를 누른"),

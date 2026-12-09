@@ -1,0 +1,153 @@
+/* WIN-TOOL-01 (owner 2026-12-08): the page of a tool window: 출결관리 (attendance-window.html) or, from stage 3, 경기도교육청
+   Brity messenger 도우미 (notes-window.html). The page says which with <body data-tool>. It mounts the screens in their
+   window frame and connects them to the program. It knows nothing of app.js. The 도우미 window also draws the notes
+   (notes.js) in the frame's note views.
+
+   Account: the window shows the session it was opened in. Its requests carry that session's token, so the bridge
+   refuses them once the session ended or the account changed (bridge.py `guarded`). This page never signs in and
+   never switches account: when its session is over it tells Home and closes. Home closes it too (C6·C8).
+
+   Home <-> this window (the channel of tm-wire.js; a message of another session is ignored):
+     tool-hello        -> Home answers home-welcome { token, pcInfo, initialRead } (the read Home already has)
+     tool-read         -> every read answer, for Home's year read
+     tool-link         -> a link whose target is a card or a sign-in on Home
+     tool-session-ended-> Home reads the Google status once
+     tool-pc-info      -> Home reads what this PC knows again and answers home-pc-info
+     tool-notes-started-> (도우미) a merge started: Home's poll looks now
+     home-notes-changed<- (도우미) Home's poll saw the notes change: the list and the chosen note are read again
+   The bridge (dashboard/tool_windows.py) calls window.TMToolWindow: jump({ tab, note, chatSetup }) when Home opens this
+   window on a screen (a note, the welcome dialog) while it is already open, requestClose() when the window's own close
+   button is pressed. */
+(function () {
+  "use strict";
+  const KIND = document.body.dataset.tool === "notes" ? "notes" : "attendance";
+  const W = window.TMWire;
+  const HOME_WAIT_MS = 400;
+  W.watchPageErrors();
+
+  let token = null;          // [account, generation] of the session this window shows
+  let ended = false;
+  let probing = false;
+  let mounted = null;
+  let welcomed = null;       // resolves the wait for Home's first answer
+  let pcInfo = { hasGeminiKey: null, profile: null };
+  let notes = null;          // 도우미: the notes of notes.js, made when the frame gives them their box
+  class SessionEnded extends Error {}
+
+  const bridge = (name, args) => Promise.resolve(W.request(name, args, null, 0));
+  const closeNow = () => bridge("close_tool_window", [KIND]).catch(error => console.error(error));
+
+  const channel = W.channel((message) => {
+    if (message.type === "home-welcome" && message.kind === KIND && welcomed) { welcomed(message); return; }
+    if ((message.type === "home-welcome" || message.type === "home-pc-info") && W.sameToken(message.token, token) && message.pcInfo) pcInfo = message.pcInfo;
+    if (message.type === "home-notes-changed" && token && W.sameToken(message.token, token) && notes) notes.notesChanged(message.finished);
+  });
+
+  // The session this window showed is over. What is on screen belongs to it, so the window closes; Home shows what comes next.
+  function end() {
+    if (ended) return;
+    ended = true;
+    channel.post({ type: "tool-session-ended", token });
+    closeNow();
+  }
+  // A refused request carries no session. One light request without a token tells whether the session changed.
+  function probe() {
+    if (probing || ended || !token) return;
+    probing = true;
+    bridge("tool_window_start", [KIND])
+      .then((res) => { if (Array.isArray(res?.session) && !W.sameToken(token, res.session)) end(); })
+      .catch(() => {})
+      .finally(() => { probing = false; });
+  }
+  async function call(name, ...args) {
+    if (ended) throw new SessionEnded();
+    const res = await W.request(name, JSON.parse(JSON.stringify(args)), token ? [...token] : null, 0);
+    if (ended) throw new SessionEnded();
+    if (Array.isArray(res?.session)) {
+      if (!token) token = res.session;
+      else if (!W.sameToken(token, res.session)) { end(); throw new SessionEnded(); }
+    }
+    if (!res || res.ok !== true) {
+      if (!Array.isArray(res?.session)) probe();
+      throw new W.AppIssueError(res?.issue);
+    }
+    return res.data;
+  }
+  // The one door to the server's data routes: {status, body, unknown}. A 401 means this PC's session ended:
+  // the screens keep their band and last data (G1) and Home reads the status, which is where signing in happens.
+  async function dataCall(route, body) {
+    const reply = await call("data_call", route, body);
+    if (reply?.status === 401) channel.post({ type: "tool-session-ended", token });
+    return reply;
+  }
+  async function openLinked(target) {
+    if (String(target?.kind || "") === "external") { await call("open_url", String(target.url || "")); return; }
+    channel.post({ type: "tool-link", kind: KIND, token, target: JSON.parse(JSON.stringify(target || {})) });
+  }
+
+  window.TMToolWindow = {
+    jump(where) {
+      if (!where) return;
+      if (where.chatSetup) mounted?.welcome();
+      // A note named by Home is shown in the view the window shows now (or in the one named).
+      if (where.note && notes) { mounted?.jump(typeof where.tab === "string" && where.tab ? where.tab : notes.current()); notes.open(where); return; }
+      if (typeof where.tab === "string") mounted?.jump(where.tab);
+    },
+    // true: the page took the press (it saves the open row, or says why it stays). Anything else closes the window.
+    requestClose() {
+      if (!mounted) return false;
+      mounted.close();
+      return true;
+    },
+  };
+
+  async function boot() {
+    const root = document.getElementById("att-root");
+    let start;
+    try { start = await call("tool_window_start", KIND); }
+    catch (error) {
+      console.error(error);
+      root.textContent = "화면을 표시하지 못했어요. 창을 닫고 다시 열어 주세요.";
+      return;
+    }
+    const hello = await new Promise((resolve) => {
+      welcomed = resolve;
+      channel.post({ type: "tool-hello", kind: KIND });
+      setTimeout(() => resolve(null), HOME_WAIT_MS);
+    });
+    welcomed = null;
+    const same = Boolean(hello) && W.sameToken(hello.token, token);
+    if (same && hello.pcInfo) pcInfo = hello.pcInfo;
+    if (ended) return;
+    const jump = start?.jump || {};
+    mounted = window.TMAttendance.mount(root, {
+      ...W.attendanceBridge(call),
+      window: KIND === "notes" ? "note" : "att", frame: "window", startTab: typeof jump.tab === "string" ? jump.tab : "",
+      chatSetup: jump.chatSetup ? {} : undefined,
+      notes: KIND !== "notes" ? undefined : {
+        attach(box) {
+          if (notes) return;
+          notes = window.TMNotes.create({ state: {}, root: box, call, ended: error => error instanceof SessionEnded,
+            notesStarted: () => channel.post({ type: "tool-notes-started", token }) });
+          notes.start(jump);
+        },
+        view(tab) { if (notes) notes.setView(tab); },
+      },
+      dataCall, openLinked,
+      onClose: closeNow,
+      pcInfo: () => pcInfo,
+      initialRead: same && hello.initialRead?.year ? hello.initialRead : undefined,
+      onRead: answer => channel.post({ type: "tool-read", token, answer }),
+    });
+    // What this PC knows (an AI key entered on Home meanwhile) is asked again when the teacher comes back here.
+    window.addEventListener("focus", () => channel.post({ type: "tool-pc-info" }));
+    // 도우미: Esc closes the notes' open menu, text window or 통합 confirm (not the window).
+    if (KIND === "notes") document.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape" || event.defaultPrevented || !notes || mounted?.hasDialog()) return;
+      if (document.querySelector(".nt-host:not([hidden])") && notes.escape()) event.preventDefault();
+    });
+  }
+
+  if (window.pywebview && window.pywebview.api) boot();
+  else window.addEventListener("pywebviewready", boot, { once: true });
+})();

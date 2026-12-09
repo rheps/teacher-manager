@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>경기도교육청 Brity messenger 도우미</title>
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="attendance.css">
+</head>
+<body class="att-win-page" data-tool="notes">
+<!-- WIN-TOOL-01 (owner 2026-12-08, stage 3): 경기도교육청 Brity messenger 도우미, a top-level window of its own. This page
+     never loads app.js: Home (index.html) owns sign-in and the cards; this page draws the notes (notes.js), the 안내
+     screen and the log of the notices it sent (attendance.js). -->
+<div id="att-root"></div>
+<script src="vendor/preact-10.29.8.min.umd.js"></script>
+<script src="vendor/preact-hooks-10.29.8.umd.js"></script>
+<script src="vendor/htm-3.1.1.umd.js"></script>
+<script src="tm-wire.js"></script>
+<script src="attendance.js"></script>
+<script src="notes.js"></script>
+<script src="tool-window.js"></script>
+</body>
+</html>

@@ -438,7 +438,7 @@ class TrayApp:
         try:
             session = account_sessions.peek_state(self.config_dir)
             if session.get("managed") and (session.get("phase") not in {"active", "signed_out"} or not session.get("account")):
-                raise account_sessions.AccountSessionError("설정에서 Google 로그인을 마친 뒤 쪽지를 등록해 주세요.")
+                raise account_sessions.AccountSessionError("[기본 설정 → Google 계정 로그인]에서 Google 로그인을 마친 뒤 쪽지를 등록해 주세요.")
             session_token = (session["account"], session["generation"])
         except account_sessions.AccountSessionError as error:
             self._show_batch_text(str(error))
@@ -1637,7 +1637,7 @@ class TrayApp:
             if not registered:
                 self.notify(
                     "Teacher Manager",
-                    f"단축키 {self.settings.hotkey}을(를) 사용할 수 없어요. Teacher Manager의 [설정]에서 [단축키 바꾸기]를 눌러 다른 조합을 저장해 주세요.",
+                    f"단축키 {self.settings.hotkey}을(를) 사용할 수 없어요. Teacher Manager의 [기본 설정 → 동작 · 단축키 설정]에서 [다른 조합 직접 누르기]로 다른 조합을 저장해 주세요.",
                 )
             else:
                 self.notify(

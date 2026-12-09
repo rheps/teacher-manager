@@ -34,15 +34,23 @@ DEV_RESET_WARNING_MESSAGE = (
     "기존 설정을 준비하는 중 문제가 생겼지만 Teacher Manager는 계속 열어요.\n"
     "옮기던 설정은 백업 폴더에 그대로 보관되어 있습니다."
 )
+# HOME-FIXED-01 (owner 2026-12-09 「그거는 전체 화면 확대 안 되게 해. 그거는 그냥 예쁘게 딱 그 비율, 제일 예쁜 비율로
+# 고정시켜줘.」): Home is one fixed size and cannot be maximized or resized. Its content (greeting, 기본 설정 bar, the two
+# square cards, footer) measures 964 x 670 inside, so the window is 980 x 720 outside. A screen shorter than that gets the
+# height it has (the page then scrolls). The tool windows stay resizable.
 INITIAL_WINDOW_WIDTH = 980
-INITIAL_WINDOW_HEIGHT_FALLBACK = 700
-INITIAL_WINDOW_HEIGHT_RATIO = 0.88
+INITIAL_WINDOW_HEIGHT = 720
+INITIAL_WINDOW_HEIGHT_FALLBACK = 720
 MINIMUM_WINDOW_WIDTH = 900
 MINIMUM_WINDOW_HEIGHT = 640
 
 
-def _usable_screen_height() -> int | None:
-    """Windows 작업표시줄을 뺀 기본 화면의 세로 길이를 읽는다."""
+def _work_area() -> tuple[int, int, int, int] | None:
+    """작업표시줄을 뺀 기본 화면의 (왼쪽, 위, 가로, 세로)를 창 크기와 같은 논리 화소로 읽는다.
+
+    HOME-FIXED-01: 홈 창을 이 자리의 가운데에 둔다. 프로그램이 DPI를 모르는 상태면 Windows가 이미 논리 화소로
+    답하고 GetDpiForSystem은 96이라 나눗셈이 그대로이고, DPI를 아는 상태면 실제 화소를 배율로 나눈다.
+    """
     if sys.platform != "win32":
         return None
     try:
@@ -53,17 +61,42 @@ def _usable_screen_height() -> int | None:
         success = ctypes.windll.user32.SystemParametersInfoW(
             0x0030, 0, ctypes.byref(work_area), 0
         )
-        height = work_area.bottom - work_area.top
-        return height if success and height > 0 else None
+        if not success:
+            return None
+        try:
+            scale = ctypes.windll.user32.GetDpiForSystem() / 96.0
+        except Exception:  # noqa: BLE001 - 옛 Windows에는 이 함수가 없다
+            scale = 1.0
+        scale = scale if scale > 0 else 1.0
+        width = round((work_area.right - work_area.left) / scale)
+        height = round((work_area.bottom - work_area.top) / scale)
+        if width <= 0 or height <= 0:
+            return None
+        return round(work_area.left / scale), round(work_area.top / scale), width, height
     except Exception:  # noqa: BLE001 - 화면 크기를 못 읽어도 기존 크기로 열 수 있다
         return None
+
+
+def _usable_screen_height() -> int | None:
+    """Windows 작업표시줄을 뺀 기본 화면의 세로 길이를 읽는다(논리 화소)."""
+    area = _work_area()
+    return area[3] if area else None
 
 
 def _initial_window_height() -> int:
     usable_height = _usable_screen_height()
     if usable_height is None:
         return INITIAL_WINDOW_HEIGHT_FALLBACK
-    return max(1, round(usable_height * INITIAL_WINDOW_HEIGHT_RATIO))
+    return max(1, min(INITIAL_WINDOW_HEIGHT, usable_height))
+
+
+def _initial_window_position(height: int) -> tuple[int | None, int | None]:
+    """HOME-FIXED-01 (사장님 2026-12-09 「가운데로」): 홈 창을 작업 영역 한가운데에 둔다. 못 읽으면 Windows에 맡긴다."""
+    area = _work_area()
+    if area is None:
+        return None, None
+    left, top, width, usable = area
+    return left + max(0, (width - INITIAL_WINDOW_WIDTH) // 2), top + max(0, (usable - height) // 2)
 
 
 def _default_notify(title: str, body: str) -> None:
@@ -436,13 +469,17 @@ def _run_app(args, app_name, webview_module, notify, background) -> int:
 
     try:
         initial_height = _initial_window_height()
+        initial_x, initial_y = _initial_window_position(initial_height)
         window = webview_module.create_window(
             app_name,
             url=str(WEB_INDEX),
             js_api=api,
             width=INITIAL_WINDOW_WIDTH,
             height=initial_height,
-            maximized=True,
+            x=initial_x,
+            y=initial_y,
+            resizable=False,
+            maximized=False,
             min_size=(
                 MINIMUM_WINDOW_WIDTH,
                 min(MINIMUM_WINDOW_HEIGHT, initial_height),
@@ -453,10 +490,21 @@ def _run_app(args, app_name, webview_module, notify, background) -> int:
         except Exception:  # noqa: BLE001 - 이벤트 미지원 환경에서도 실행은 계속
             pass
         try:
+            # WIN-TOOL-01: Home is remembered (tool windows close with it) and its caption takes the window ground.
+            from dashboard import tool_windows, window_chrome
+
+            tool_windows.watch_home(webview_module, window)
+            window.events.shown += lambda: window_chrome.dress(window) and None
+        except Exception:  # noqa: BLE001 - 창 꾸미기 실패가 실행을 막으면 안 된다
+            pass
+        try:
             background(Path(args.config_dir))
         except Exception:  # noqa: BLE001 - 배경 준비 실패가 화면 실행을 막으면 안 된다
             pass
-        webview_module.start(gui="edgechromium")
+        # LEFT-MENU-02 (owner 2026-12-09): 출결 신고서 만들기 shows the Google Docs editor inside the window, so a Google
+        # sign-in made there must outlive a restart (pywebview's default private mode clears it at every exit). The
+        # profile sits under the config folder, apart from the protected session files.
+        webview_module.start(gui="edgechromium", private_mode=False, storage_path=str(Path(args.config_dir) / "webview-profile"))
     except Exception as error:  # noqa: BLE001 - WebView2 부재 등 환경 문제를 사람 말로
         print(WEBVIEW2_HELP_MESSAGE)
         print(f"(자세한 원인: {error})")

@@ -46,7 +46,7 @@ The returned dict::
     unknown           True when the write may have happened and could not be confirmed
     code              the server's code, or ""
     fix               the one fix for "blocked" and "signin_required", or "":
-                      gemini-key   연결 → AI 연결 열기
+                      gemini-key   기본 설정 → AI 연결 열기
                       class-settings   학급 설정 열기
                       roster       학생·학부모 명단 고치기
                       holidays     휴일 추가

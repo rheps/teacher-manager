@@ -184,3 +184,38 @@ def press_voice_typing(*, own_pid: int | None = None, sleep=time.sleep, clock=ti
         if clock() >= deadline:
             break
     return {"sent": True, "panel": "unknown"}
+
+
+VK_P = 0x50
+PRINT_NOT_FRONT = "Teacher Manager 창이 맨 앞에 있지 않아 인쇄를 시작하지 않았어요. 문서를 한 번 누른 뒤 다시 눌러 주세요."
+PRINT_KEYS_HELD = "Ctrl·Alt·Shift·Windows 키가 눌려 있어 인쇄를 시작하지 않았어요. 키에서 손을 떼고 다시 눌러 주세요."
+PRINT_REFUSED = "Windows가 인쇄 키(Ctrl+P)를 받지 않았어요. 문서를 누른 뒤 키보드에서 Ctrl과 P를 함께 눌러 주세요."
+
+
+def press_print(*, own_pid: int | None = None, sleep=time.sleep, clock=time.monotonic) -> dict:
+    """LEFT-MENU-02 (owner 2026-12-09): [인쇄] of the 출결 신고서 만들기 screen.
+
+    The page has already put the keyboard focus in the Google Docs frame (another site's page, which the
+    program's page cannot tell to print); this sends Ctrl+P once to the program's own front window, so
+    Google Docs opens its own print window. {"sent": True} or {"sent": False, "why": sentence}.
+    """
+    if sys.platform != "win32":
+        return {"sent": False, "why": WHY_NOT_WINDOWS}
+    win = _Win()
+    front = win.user32.GetForegroundWindow()
+    if not front or _window_pid(win, front) != (own_pid if own_pid is not None else os.getpid()):
+        return {"sent": False, "why": PRINT_NOT_FRONT}
+    deadline = clock() + HELD_WAIT_SECONDS
+    while _modifier_held(win):
+        if clock() >= deadline:
+            return {"sent": False, "why": PRINT_KEYS_HELD}
+        sleep(0.05)
+    keys = ((VK_CONTROL, 0), (VK_P, 0), (VK_P, KEYEVENTF_KEYUP), (VK_CONTROL, KEYEVENTF_KEYUP))
+    inputs = (_INPUT * len(keys))()
+    for item, (vk, flags) in zip(inputs, keys):
+        item.type = INPUT_KEYBOARD
+        item.u.ki = _KEYBDINPUT(vk, 0, flags, 0, INJECT_MARK)
+    if int(win.user32.SendInput(len(keys), inputs, ctypes.sizeof(_INPUT))) != 4:
+        return {"sent": False, "why": PRINT_REFUSED}
+    return {"sent": True}
+

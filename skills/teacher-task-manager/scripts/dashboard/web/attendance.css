@@ -72,7 +72,9 @@
 .att-btn{background:var(--tm-blue);color:#fff;cursor:pointer}
 .att-btn:hover{filter:brightness(.95)}
 .att-btn-quiet:hover,.att-btn-tonal:hover{filter:brightness(.97)}
-.att-btn[aria-disabled="true"],.att-btn:disabled{background:var(--tm-fill);color:var(--tm-faint);cursor:default;filter:none;border-color:var(--tm-frame)}
+/* MORE-MENU-01 (owner 2026-12-08): a blue main button that cannot act now is the light-blue disabled primary of app.css
+   (.btn:disabled), not grey. Grey-disabled is for secondary buttons (BTN-SURFACE-01). */
+.att-btn[aria-disabled="true"],.att-btn:disabled{background:var(--tm-blue-line);color:var(--tm-white);cursor:default;filter:none;border-color:transparent}
 /* BTN-SURFACE-01 (owner 2026-12-01, 시안 F 「아주 딱 좋다. 모든 버튼을 이렇게 바꾸자」, DESIGN.md): a secondary button
    takes its look from the surface under it. On the grey window: white, a --tm-frame edge, --tm-ink text. On a white card,
    table, list or dialog: grey (--tm-fill), a --tm-frame edge, --tm-ink2 text. Disabled: the same ground and edge, faint text.
@@ -743,3 +745,301 @@ button.att-chip.att-rem:focus-visible{outline:2px solid var(--tm-blue);outline-o
 .att-nk-list{margin-top:6px;max-height:220px;overflow-y:auto;font-size:13.5px;line-height:1.5}
 .att-nk-list p{margin:0 0 4px;overflow-wrap:anywhere}
 .att-nk-list b{font-weight:600}
+
+/* ---------- WIN-TOOL-01 · MENU-LEFT-01 (owner 2026-12-08): 출결관리 as a top-level window ----------
+   The page is the window: no dim layer, no rounded box, no tab row. Three parts side by side: the left menu
+   (240px since owner 2026-12-08 「메뉴를 넓히자」, a 56px rail when folded), then the screen (its full name as the title, read time and ↻ at the right, the content).
+   Colours are the app's tokens only. */
+.att-win.att-overlay{background:var(--tm-window)}
+.att-win .att-modal{position:absolute;inset:0;margin:0;width:auto;height:auto;border:0;border-radius:0;box-shadow:none;flex-direction:row}
+.att-win-main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
+.att-win .att-head{min-height:51px;padding:11px var(--tm-space-7) 10px var(--tm-space-5)}
+/* the title is the screen's full name and may take two lines; it is never cut */
+.att-win .att-title{white-space:normal;overflow:visible;text-overflow:clip;line-height:1.35;word-break:keep-all}
+/* the screens follow their frame here (beside the menu a half-screen window leaves less than the overlay's 893px) */
+.att-win .att-body:not(.att-body-rec) > *{min-width:0}
+/* the log is this window's own screen: the list is not shut in a low box */
+.att-win .att-slog{max-height:none;overflow:visible}
+.att-slog-own > .att-card-h{justify-content:flex-start}
+.att-menu{flex:none;width:240px;padding:var(--tm-space-1) var(--tm-space-3) var(--tm-space-4);overflow:hidden auto;background:var(--tm-window);transition:width .18s ease}
+@media (prefers-reduced-motion:reduce){.att-menu{transition:none}}
+/* the three-line glyph: no box at rest, a soft round fill under the pointer, a ring for keyboard focus only */
+.att-menu-ham{width:36px;height:36px;margin:0 0 var(--tm-space-1) 2px;display:flex;align-items:center;justify-content:center;border:0;border-radius:50%;background:none;padding:0;cursor:pointer}
+.att-menu-ic{flex:none;width:18px;height:18px;fill:none;stroke:var(--tm-sub);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;display:block}
+.att-menu-ham .att-menu-ic{stroke:var(--tm-ink2)}
+.att-menu-ham:hover{background:var(--tm-day-shade)}
+.att-menu-ham:focus-visible,.att-menu-row:focus-visible{outline:2px solid var(--tm-blue);outline-offset:-2px}
+.att-menu-cap{height:16px;margin:var(--tm-space-4) 0 var(--tm-space-1);padding:0 var(--tm-space-4);font-size:12px;font-weight:600;line-height:16px;color:var(--tm-faint);white-space:nowrap;overflow:hidden}
+.att-menu-ham + .att-menu-cap{margin-top:var(--tm-space-1)}
+/* a row is 36px high and one line, always */
+.att-menu-row{position:relative;width:100%;height:36px;display:flex;align-items:center;gap:var(--tm-space-3);padding:0 var(--tm-space-4);border:0;border-radius:var(--tm-radius-pill);background:none;font-size:13.5px;font-weight:500;line-height:1.3;color:var(--tm-ink2);text-align:left;white-space:nowrap;cursor:pointer}
+/* NO REFLOW ON SELECT: the name is drawn twice in one grid cell, as shown and as an unseen bold copy, so the cell is
+   always as wide as the bold name and a row's box is the same selected or not. */
+.att-menu-nm{flex:1;min-width:0;display:grid;overflow:hidden}
+.att-menu-nm > *{grid-area:1/1}
+.att-menu-b{font-weight:700;visibility:hidden}
+.att-menu-row:hover{background:var(--tm-day-shade)}
+.att-menu-row.att-on{background:var(--tm-blue-soft);color:var(--tm-blue-deep)}
+.att-menu-row.att-on .att-menu-t{font-weight:700}
+.att-menu-row.att-on .att-menu-ic{stroke:var(--tm-blue-deep)}
+.att-menu-row .att-cnt{flex:none}
+/* folded: a 56px rail of icons; names and group names are not drawn, a count is a dot at the icon's corner */
+.att-menu-rail{width:56px}
+.att-menu-rail .att-menu-cap{visibility:hidden;height:0;margin-top:var(--tm-space-3)}
+.att-menu-rail .att-menu-row{width:40px;height:36px;padding:0;justify-content:center}
+.att-menu-rail .att-menu-nm{display:none}
+.att-menu-rail .att-menu-row .att-cnt{position:absolute;top:5px;right:5px;min-width:8px;width:8px;height:8px;padding:0;font-size:0;line-height:0;border:0;border-radius:50%;background:var(--tm-amber)}
+/* NARROW WINDOW (under 1100px): the menu never squeezes the content. The rail keeps its 56px in the layout and the
+   open menu comes out OVER the content, with a dim layer on the content. */
+.att-win-narrow{padding-left:56px}
+.att-win-narrow > .att-menu{position:absolute;left:0;top:0;bottom:0;z-index:30}
+.att-win-narrow > .att-menu-drawer{box-shadow:var(--tm-shadow-pop)}
+.att-win-scrim{position:absolute;inset:0;z-index:29;background:var(--tm-overlay);opacity:.35}
+/* the page of a tool window before its screens are drawn */
+.att-win-page{margin:0;background:var(--tm-window)}
+
+/* WIN-TOOL-01 · MENU-LEFT-01 (stage 3): the 도우미 window. Its menu is wider for the three view names; a view of the
+   chosen note is one step further in than 「쪽지 목록」, which turns bold (not blue) while one of its views is shown. */
+.att-menu-note{width:240px}
+.att-menu-note.att-menu-rail{width:56px}
+.att-menu-row.att-menu-sub{height:34px;padding-left:26px;padding-right:var(--tm-space-3);gap:var(--tm-space-2)}
+.att-menu-rail .att-menu-row.att-menu-sub{width:40px;height:36px;padding:0}
+.att-menu-row.att-menu-par{color:var(--tm-ink)}
+.att-menu-row.att-menu-par .att-menu-t{font-weight:700}
+/* the chosen note in the middle, the list of notes at the right edge; each scrolls on its own */
+.nt-host{flex:1;min-height:0;display:flex;flex-direction:column;position:relative}
+.nt-host[hidden]{display:none}
+.nt-split{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 292px;gap:14px;padding:4px var(--tm-space-5) 16px;container-type:inline-size}
+@media (min-width:1500px){.nt-split{grid-template-columns:minmax(0,1fr) 440px}}
+.nt-note{min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:12px;scrollbar-gutter:stable}
+.nt-note > .fill-center{min-height:240px}
+.nt-headcard .cap-card-head{margin:0}
+.nt-note-title{margin:0;font-size:17px;font-weight:700;line-height:1.4;color:var(--tm-ink);word-break:keep-all;overflow-wrap:anywhere}
+.nt-list{min-width:0;min-height:0;display:flex;flex-direction:column;border:1px solid var(--tm-line);border-radius:var(--tm-radius-lg);background:var(--tm-white);overflow:hidden}
+.nt-listhead{flex:none;display:flex;align-items:center;gap:10px;padding:10px 12px}
+.nt-listhead .ds{flex:1;min-width:0;font-size:13px;color:var(--tm-faint)}
+.nt-selcnt{font-size:13px;font-weight:700;color:var(--tm-ink2);white-space:nowrap}
+.nt-selcnt:empty{display:none}
+.nt-list .cap-restoring{margin:0 12px 8px}
+.nt-rows{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+.nt-row{display:grid;grid-template-columns:20px minmax(0,1fr);column-gap:8px;padding:9px 12px;border-top:1px solid var(--tm-line);cursor:pointer}
+.nt-row:hover{background:var(--tm-surface)}
+.nt-row.sel{background:var(--tm-blue-soft)}
+.nt-row .mg-ck{margin:0;padding:0;align-self:start;justify-content:flex-start}
+.nt-row .mg-ck input{margin:2px 0 0}
+.nt-rowbtn{min-width:0;display:flex;flex-direction:column;padding:0;border:0;background:none;font:inherit;color:inherit;text-align:left;cursor:pointer}
+.nt-rowbtn:focus-visible{outline:2px solid var(--tm-blue);outline-offset:2px;border-radius:var(--tm-radius-sm)}
+.nt-row .l1{display:flex;align-items:center;gap:7px;min-width:0}
+.nt-row .l1 b{flex:1;min-width:0;font-size:14px;font-weight:600;color:var(--tm-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nt-row .l1 .chip,.nt-row .l1 .badge{flex:none}
+.nt-row .l2{margin-top:3px;font-size:12.5px;color:var(--tm-sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.nt-empty{margin:0;padding:16px 12px;font-size:13.5px;color:var(--tm-sub);border-top:1px solid var(--tm-line)}
+.nt-list .cap-pages{flex:none;margin:8px 0;gap:8px}
+.nt-head .att-mwrap{margin-left:auto}
+.nt-listhead .att-mwrap{margin-left:0}
+
+/* ---------- 출결관리 screens after the mockup (owner 2026-12-08) ---------- */
+/* MORE-MENU-01: the one [더보기] of a row or card head. Items are one line, 34px. */
+.att-mwrap{position:relative;display:inline-flex;flex:none}
+.att-more{width:30px;height:30px;display:inline-grid;place-items:center;padding:0;border:0;border-radius:var(--tm-radius-md);background:none;color:var(--tm-ink2);cursor:pointer}
+.att-more:hover,.att-more[aria-expanded="true"]{background:var(--tm-line)}
+.att-more:focus-visible{outline:2px solid var(--tm-blue);outline-offset:1px}
+.att-more svg{width:18px;height:18px;fill:currentColor}
+.att-mmenu{position:absolute;top:calc(100% + 4px);right:0;z-index:20;min-width:max-content;display:flex;flex-direction:column;padding:var(--tm-space-1);background:var(--tm-white);border:1px solid var(--tm-line);border-radius:var(--tm-radius-lg);box-shadow:var(--tm-shadow-pop)}
+.att-mi{height:34px;min-height:34px;padding:0 var(--tm-space-4);border:0;border-radius:var(--tm-radius-md);background:none;font:inherit;font-size:13.5px;font-weight:500;color:var(--tm-ink2);text-align:left;white-space:nowrap;cursor:pointer}
+.att-mi:hover,.att-mi:focus-visible{background:var(--tm-fill);outline:0}
+.att-mi[aria-disabled="true"],.att-mi[aria-disabled="true"]:hover{color:var(--tm-faint);background:none;cursor:default}
+.att-mi-danger{color:var(--tm-red-text)}
+.att-msep{height:1px;margin:var(--tm-space-1) var(--tm-space-2);background:var(--tm-line)}
+.att-recrow .att-mwrap,.att-fbar .att-mwrap,.att-missbar .att-mwrap{margin-left:2px}
+.att-scard-h .att-mwrap{margin-left:auto}
+.att-selcnt{margin-left:var(--tm-space-3);font-size:13px;font-weight:700;color:var(--tm-ink2);white-space:nowrap}
+.att-recbar .att-ta{flex-wrap:nowrap}
+/* LIST-PAGE-01: number buttons; 이전·다음 are plain words. */
+.att-card > .att-pages{margin:10px 0 0}
+.att-pages .att-pgn{min-width:30px;min-height:30px;padding:0 6px}
+.att-pages .att-pgt,.att-pages .att-pgt:hover{min-width:0;min-height:30px;padding:0 6px;border:0;background:none;color:var(--tm-ink2);font-weight:600}
+.att-pages .att-pgt:hover{color:var(--tm-blue-deep);text-decoration:underline}
+.att-pages .att-pgt[aria-disabled="true"],.att-pages .att-pgt[aria-disabled="true"]:hover{color:var(--tm-faint);text-decoration:none;cursor:default}
+/* REPORT-CARD-01 · REPORT-LIST-01 (owner 2026-12-08, design C): the new reports as a list at the left, the pressed one
+   in full at the right. Under 760px of screen the two stack (the list first). Colours are the app's tokens only. */
+.att-ckl.att-pick-ck{width:auto;min-height:0;flex:none}
+.att-rl-acts{display:inline-flex;align-items:center;gap:var(--tm-space-1);flex:none}
+.att-rl{display:grid;grid-template-columns:minmax(250px,320px) minmax(0,1fr);gap:var(--tm-space-4);align-items:start}
+@container (max-width:760px){.att-rl{grid-template-columns:minmax(0,1fr)}.att-rl-det{position:static;max-height:none}}
+.att-rl-below{margin-top:var(--tm-space-4)}
+.att-rl-ic{width:13px;height:13px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:-2px}
+.att-chip.att-blue{background:var(--tm-blue-soft);color:var(--tm-blue-deep)}
+.att-rl-list{padding:0;overflow:hidden;min-width:0}
+.att-rl-h{display:flex;align-items:center;gap:var(--tm-space-3);padding:12px 14px;border-bottom:1px solid var(--tm-line)}
+.att-rl-h h3{font-size:15px;font-weight:700}
+.att-rl-cnt{font-size:12.5px;font-weight:600;color:var(--tm-sub);white-space:nowrap}
+.att-rl-row{display:flex;align-items:flex-start;gap:10px;padding:11px 14px 11px 14px;border-top:1px solid var(--tm-line);box-shadow:inset 3px 0 0 transparent}
+.att-rl-h + .att-rl-row{border-top:0}
+.att-rl-row > .att-pick-ck{margin-top:2px}
+.att-rl-row:hover{background:var(--tm-surface)}
+.att-rl-row.att-rl-foc{background:var(--tm-blue-soft);box-shadow:inset 3px 0 0 var(--tm-blue)}
+.att-rl-btn{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;padding:0;border:0;background:none;font:inherit;color:inherit;text-align:left;cursor:pointer}
+.att-rl-btn:focus-visible{outline:2px solid var(--tm-blue);outline-offset:2px;border-radius:var(--tm-radius-sm)}
+.att-rl-l1{display:flex;align-items:baseline;gap:var(--tm-space-3);min-width:0}
+.att-rl-l1 b{flex:1;min-width:0;font-size:14px;font-weight:700;color:var(--tm-ink);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.att-rl-t{flex:none;font-size:12px;color:var(--tm-faint);white-space:nowrap}
+.att-rl-l2{font-size:12.5px;color:var(--tm-sub);overflow-wrap:anywhere}
+.att-rl-l3{display:flex;flex-wrap:wrap;gap:4px;margin-top:3px}
+.att-rl-foot{display:flex;align-items:center;gap:var(--tm-space-2);padding:10px 14px;border-top:1px solid var(--tm-line);font-size:12px;color:var(--tm-sub)}
+.att-rl-foot .att-link{font-size:12px;padding:0}
+.att-rl-det{position:sticky;top:var(--noteh);max-height:calc(100vh - 100px);overflow:auto;min-width:0;padding:16px 18px}
+.att-rl-dh{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px}
+.att-rl-dh h3{font-size:16px;font-weight:700;margin-right:2px}
+.att-rl-pick{display:inline-flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:var(--tm-ink2);cursor:pointer;white-space:nowrap}
+.att-rl-pick input{width:15px;height:15px;margin:0;accent-color:var(--tm-blue)}
+.att-rl-sec{margin-top:16px}
+.att-rl-sec h4{display:flex;align-items:center;gap:6px;margin:0 0 8px;font-size:12.5px;font-weight:600;color:var(--tm-sub)}
+.att-rl-sent{display:flex;align-items:center;gap:12px;padding:12px 14px;border:1px solid var(--tm-line);border-radius:var(--tm-radius-lg);background:var(--tm-surface)}
+.att-rl-sic{flex:none;width:30px;height:30px;display:grid;place-items:center;border:1px solid var(--tm-line);border-radius:var(--tm-radius-md);background:var(--tm-white);color:var(--tm-sub)}
+.att-rl-sic .att-rl-ic{width:15px;height:15px}
+.att-rl-sent b{display:block;font-size:13.5px;font-weight:700;color:var(--tm-ink);overflow-wrap:anywhere}
+.att-rl-sent small{display:block;margin-top:2px;font-size:12px;color:var(--tm-sub)}
+.att-rl-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 12px}
+.att-rl-wide{grid-column:1/-1}
+.att-rl-dates{display:flex;align-items:center;gap:6px;min-width:0}
+.att-rl-dates > span{flex:none;color:var(--tm-sub);font-weight:400}
+.att-rl-dates input{flex:0 1 170px}
+.att-fld select.att-rl-need{border-color:var(--tm-amber-text);color:var(--tm-amber-text);font-weight:700;background:var(--tm-amber-soft)}
+.att-fld select option{color:var(--tm-ink);font-weight:400;background:var(--tm-white)}
+.att-rl-warn{margin:8px 0 0;font-size:12.5px;font-weight:600;color:var(--tm-amber-text)}
+.att-rl-note{margin:8px 0 0;font-size:12.5px;color:var(--tm-sub)}
+.att-rl-note .att-link{padding:0}
+.att-rl-rows{display:flex;flex-direction:column;gap:6px}
+.att-rl-line{display:flex;border:1px solid var(--tm-line);border-radius:var(--tm-radius-md);font-size:13px;overflow:hidden}
+.att-rl-line > span{flex:none;padding:7px 10px;border-left:1px solid var(--tm-line);white-space:nowrap}
+.att-rl-line > span:first-child{border-left:0}
+.att-rl-line > .att-rl-why{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.att-rl-diff{background:var(--tm-amber-soft);color:var(--tm-amber-text);font-weight:700}
+.att-rl-cmps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.att-rl-cmp{padding:10px 12px;border:1px solid var(--tm-line);border-radius:var(--tm-radius-lg)}
+.att-rl-cmp-me{border-color:var(--tm-blue-line)}
+.att-rl-cmph{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 8px;margin-bottom:6px;font-size:13px}
+.att-rl-cmph .att-link{margin-left:auto;padding:0}
+.att-rl-cmp dl{display:grid;grid-template-columns:auto minmax(0,1fr);gap:5px 12px;margin:0;font-size:13px}
+.att-rl-cmp dt{color:var(--tm-sub)}
+.att-rl-cmp dd{margin:0;justify-self:start;padding:0 4px;border-radius:var(--tm-radius-xs);font-weight:600;overflow-wrap:anywhere}
+.att-rl-empty{text-align:center;padding:40px 16px}
+.att-rl-emic{display:inline-grid;place-items:center;width:44px;height:44px;border-radius:50%;background:var(--tm-fill);margin-bottom:10px}
+.att-rl-empty h3{font-size:15px;font-weight:700;margin:0 0 6px}
+.att-rl-empty p{margin:4px 0 0;font-size:13px;color:var(--tm-sub)}
+.att-rl-empty .att-link{font-size:13px;padding:0}
+.att-note{display:block;padding:10px 0;border-top:1px solid var(--tm-line)}
+.att-wcard-h + .att-note{border-top:0;padding-top:2px}
+.att-note:last-child{padding-bottom:0}
+.att-note-h{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:13.5px}
+.att-note-h > span{color:var(--tm-sub)}
+.att-note-h .att-why-note{flex:1 1 100%;margin:0;font-size:12.5px;line-height:1.5;white-space:normal;overflow-wrap:anywhere;color:var(--tm-amber-text)}
+.att-note-x{margin-left:auto;align-self:center;display:inline-flex;border:0;background:none;padding:2px;border-radius:var(--tm-radius-xs);color:var(--tm-sub);cursor:pointer}
+.att-note-x:hover{color:var(--tm-ink)}
+.att-note-x:focus-visible{outline:2px solid var(--tm-blue);outline-offset:1px}
+.att-note-x[aria-disabled="true"]{color:var(--tm-ghost);cursor:default}
+.att-note-x svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+.att-note-e{display:flex;align-items:flex-start;gap:8px;margin-top:6px}
+.att-note-e .att-entry-box{background:var(--tm-white)}
+.att-note-tip{margin:4px 0 0;font-size:12px;color:var(--tm-faint)}
+.att-note-q .att-resl{margin-top:6px}
+/* LINK-CELL-01: the link card's head and the tri-state boxes of its grid. */
+.att-lhead{display:flex;flex-direction:column;gap:8px;margin:0 0 10px}
+.att-lrow{display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap}
+.att-lrow > .att-ta{margin-left:auto;flex-wrap:nowrap}
+.att-ltitle{font-size:15px;font-weight:700}
+.att-ldesc{font-size:12.5px;color:var(--tm-sub)}
+.att-lcnt{margin-left:auto;font-size:13.5px}
+.att-lgrid.att-lfull{user-select:none}
+.att-lfull .att-lg-tail{white-space:normal;overflow:visible;overflow-wrap:anywhere}
+.att-lgrid > .att-lg-h,.att-lgrid > .att-lg-n{display:flex;align-items:center;gap:7px}
+.att-lgrid > .att-lg-all{border-left:0}
+.att-lgrid > .att-lg-h.att-on{color:var(--tm-blue-deep)}
+.att-lgrid > .att-lg-off{cursor:default}
+.att-hn{font-weight:500;color:var(--tm-faint)}
+.att-cb{width:15px;height:15px;flex:none;box-sizing:border-box;border:1.5px solid var(--tm-frame);border-radius:var(--tm-radius-xs);background:var(--tm-white);display:inline-grid;place-items:center}
+.att-cb.att-cb-on,.att-cb.att-cb-mid{background:var(--tm-blue);border-color:var(--tm-blue)}
+.att-cb.att-cb-on::after{content:"";width:8px;height:4px;border:2px solid var(--tm-white);border-top:0;border-right:0;transform:translateY(-1px) rotate(-45deg)}
+.att-cb.att-cb-mid::after{content:"";width:8px;height:2px;border-radius:1px;background:var(--tm-white)}
+/* LEFT-MENU-02 (owner 2026-12-09): the left menus of 출결관리 and 도우미 at 15px; group names are rows of the same size,
+   bold, with the group's icon; the rows under them are indented and keep their icons; 「AI」 after the name of an AI
+   screen and after its title. The title over the content is 20px (owner: it grows with the menu). */
+.att-menu:not(.att-menu-rail){width:320px}
+.att-menu-row{height:40px;font-size:15px;gap:10px}
+.att-menu-row .att-menu-ic{width:19px;height:19px}
+.att-menu-nm{flex:0 1 auto}
+.att-menu-row .att-cnt{margin-left:auto}
+.att-menu-grp{cursor:default;color:var(--tm-ink);font-weight:700;margin-top:var(--tm-space-3)}
+.att-menu-grp:hover{background:none}
+.att-menu-ham + .att-menu-grp{margin-top:0}
+.att-menu-grp .att-menu-ic{stroke:var(--tm-ink2)}
+.att-menu-row.att-menu-sub{height:38px;padding-left:34px;gap:10px}
+.att-menu-row.att-menu-parent .att-menu-t{font-weight:700;color:var(--tm-ink)}
+.att-menu-rail .att-menu-grp{display:none}
+.att-menu-rail .att-ai{display:none}
+.att-ai{flex:none;display:inline-block;margin-left:6px;padding:0 5px;border-radius:5px;font-size:10.5px;font-weight:800;line-height:15px;letter-spacing:.3px;vertical-align:middle;background:var(--tm-blue-soft);color:var(--tm-blue-deep);border:1px solid var(--tm-blue-line)}
+.att-win .att-title{font-size:20px}
+.att-win .att-title .att-ai{font-size:11.5px;line-height:17px;padding:0 6px;margin-left:4px;position:relative;top:-2px}
+/* 월별 출결 나이스 자동 입력 */
+.att-neis-soon{display:flex;flex-direction:column;gap:2px;margin:0 0 12px;padding:12px 16px;border:1px solid var(--tm-blue-line);border-radius:var(--tm-radius-lg);background:var(--tm-blue-soft);color:var(--tm-blue-deep);font-size:13.5px}
+.att-neis-soon b{font-size:15px}
+.att-neis-screen{padding:12px 16px 16px}
+.att-neis-screen .att-recbar{margin:0 0 10px}
+.att-neis-screen .att-neis-body{max-height:none;overflow:visible}
+.att-neis-acts{margin-left:auto;display:flex;gap:var(--tm-space-3)}
+.att-neis-screen .att-neis-bar{display:flex;align-items:center;gap:10px}
+/* 출결 신고서 만들기 */
+.att-mk-months{margin:0 0 10px}
+.att-mk{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:14px;min-height:max(620px,calc(100vh - 150px))}
+.att-mk-main{display:flex;flex-direction:column;min-width:0;padding:12px 14px 14px}
+.att-mk-bar{display:flex;align-items:center;gap:8px;margin:0 0 10px;min-height:30px}
+.att-mk-what{flex:1;min-width:0;font-size:13.5px;color:var(--tm-sub);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.att-mk-acts{flex:none;display:flex;align-items:center;gap:var(--tm-space-3)}
+.att-mk-doc{flex:1;min-height:560px;width:100%;border:1px solid var(--tm-line);border-radius:var(--tm-radius-md);background:var(--tm-white)}
+.att-mk-paper{flex:1;display:flex;justify-content:center;padding:18px;border-radius:var(--tm-radius-md);background:var(--tm-fill)}
+.att-mk-a4{width:440px;padding:30px 32px;background:var(--tm-white);box-shadow:var(--tm-shadow-card);font-size:12.5px;color:var(--tm-ink)}
+.att-mk-a4 h3{margin:0 0 18px;text-align:center;font-size:20px;letter-spacing:10px}
+.att-mk-a4 table{width:100%;border-collapse:collapse;margin:0 0 12px}
+.att-mk-a4 th,.att-mk-a4 td{border:1px solid var(--tm-frame);padding:7px 8px;text-align:left}
+.att-mk-a4 th{width:76px;background:var(--tm-fill);font-weight:600;text-align:center}
+.att-mk-reason{height:56px;vertical-align:top}
+.att-mk-note{margin:14px 0 0;font-size:12.5px;color:var(--tm-sub);line-height:1.6}
+.att-mk-list{display:flex;flex-direction:column;min-width:0;overflow:hidden;padding:0}
+.att-mk-lhead{display:flex;align-items:center;gap:8px;padding:12px 14px 10px;border-bottom:1px solid var(--tm-line);font-size:14px}
+.att-mk-lhead .att-faint{margin-left:auto;font-size:12.5px}
+.att-mk-rows{flex:1;min-height:0;overflow:auto}
+.att-mk-row{width:100%;display:flex;align-items:center;gap:10px;padding:10px 14px;border:0;border-bottom:1px solid var(--tm-line);background:none;font:inherit;font-size:13.5px;text-align:left;color:var(--tm-ink);cursor:pointer}
+.att-mk-row:hover{background:var(--tm-surface)}
+.att-mk-row.att-on{background:var(--tm-blue-soft)}
+.att-mk-d{flex:none;width:56px;font-size:12.5px;color:var(--tm-sub)}
+.att-mk-nm{flex:1;min-width:0;display:flex;flex-direction:column}
+.att-mk-nm b{font-weight:600}
+.att-mk-nm small{font-size:12px;color:var(--tm-sub);margin-top:2px}
+.att-mk-empty{padding:16px 14px;margin:0}
+.att-mk-foot{margin:0;padding:10px 14px;border-top:1px solid var(--tm-line);font-size:12px;line-height:1.55}
+/* 도우미 쪽지 목록: [쪽지 통합] and a pager that fits the 292px list (「이전」·「다음」 never break letter by letter). */
+.nt-listhead .nt-merge{flex:none}
+.nt-listhead .nt-merge[aria-disabled="true"]{color:var(--tm-faint);cursor:default}
+.nt-list .cap-pages{gap:4px;flex-wrap:nowrap}
+.nt-list .cap-pages .att-pgn{min-width:28px;min-height:28px;height:28px;padding:0 6px;font-size:12.5px}
+.nt-list .cap-pages .att-pgt,.nt-list .cap-pages .att-pgt:hover{white-space:nowrap;min-height:28px;padding:0 6px}
+.nt-list .cap-page-gap{color:var(--tm-faint);font-size:12px}
+/* WIDE-CAP-01 (owner 2026-12-09 「너무 커지니까 오히려 가독성이 떨어지거든 … 이런 현상이 없도록 전체적으로」): a window
+   made wider than the screens need does not stretch them. The title row and the screen beside the menu stop at
+   1200px and sit in the middle of what is left; a narrower window still scrolls as before. */
+.att-win-main > *{box-sizing:border-box;width:100%;max-width:1200px;margin-left:auto;margin-right:auto}
+/* WIDE-CAP-01 (owner 2026-12-09, second word 「그 메인 화면이 가운데가 돼야 돼. 한가운데가 돼야 하고, 그리고 나서 옆에 목록이
+   붙어야 되는」): in the 도우미 note views the note itself (at most 800px) sits in the middle of the space right of the menu
+   and the list hangs on at its right, 14px away. To stay in the middle the note narrows first (to 560px); only when
+   even that does not fit does the list keep its width and the note move left as before. The title row and band line up with the note. */
+.att-win-main > .nt-host{max-width:none}
+.nt-host{--nt-list:292px;--nt-gap:14px;--nt-cap:800px;--nt-pad:var(--tm-space-5);
+  --nt-n:min(var(--nt-cap),max(560px,calc(100% - 2 * var(--nt-pad) - 2 * (var(--nt-list) + var(--nt-gap)))),calc(100% - 2 * var(--nt-pad) - var(--nt-list) - var(--nt-gap)));
+  --nt-left:max(0px,min(calc((100% - 2 * var(--nt-pad) - var(--nt-n)) / 2),calc(100% - 2 * var(--nt-pad) - var(--nt-n) - var(--nt-list) - var(--nt-gap))))}
+@media (min-width:1500px){.nt-host{--nt-list:440px}}
+.nt-split{grid-template-columns:minmax(0,1fr) minmax(0,min(var(--nt-cap),max(560px,calc(100% - 2 * (var(--nt-list) + var(--nt-gap)))),calc(100% - var(--nt-list) - var(--nt-gap)))) minmax(calc(var(--nt-list) + var(--nt-gap)),1fr);column-gap:0}
+.nt-split > .nt-note{grid-column:2}
+.nt-split > .nt-list{grid-column:3;width:var(--nt-list);margin-left:var(--nt-gap);justify-self:start}
+.nt-host > .nt-head{padding-left:calc(var(--nt-pad) + var(--nt-left));padding-right:calc(100% - var(--nt-pad) - var(--nt-left) - var(--nt-n))}
+.nt-host > .att-band{margin-left:calc(var(--nt-pad) + var(--nt-left));margin-right:calc(100% - var(--nt-pad) - var(--nt-left) - var(--nt-n))}

@@ -217,7 +217,7 @@ def work(config_dir, expected_token=None, require_active=True, timeout=10.0):
         if expected_token is not None and tuple(expected_token) != (state['account'], state['generation']):
             raise AccountSessionError()
         if require_active and state['managed'] and state['phase'] != 'active':
-            raise AccountSessionError('설정에서 Google 연결을 확인한 뒤 다시 진행해 주세요.')
+            raise AccountSessionError('[기본 설정 → Google 계정 로그인]에서 Google 연결을 확인한 뒤 다시 진행해 주세요.')
         yield state
 
 

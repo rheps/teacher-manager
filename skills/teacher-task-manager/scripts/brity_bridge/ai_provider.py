@@ -437,7 +437,7 @@ def cached_key_check(provider: str, api_key: str) -> tuple[str, str]:
 # PRICE_PAGES again and update this table and PRICE_TABLE_DATE in the same change. Never from
 # memory. The screen always shows the date, and after PRICE_STALE_DAYS it shows no amount.
 
-PRICE_TABLE_DATE = "2026-12-07"
+PRICE_TABLE_DATE = "2026-12-09"
 PRICE_STALE_DAYS = 60
 PRICE_KRW_PER_USD = 1400  # assumed rate for the rough range, not a quote
 PRICE_PAGES = {
@@ -545,7 +545,7 @@ def estimate_won(model: str, today: date | None = None) -> list[int] | None:
 # table and EFFORT_TABLE_DATE in the same change. Never from memory. Level names are the exact
 # strings each company's API takes; a level means different things at different companies.
 
-EFFORT_TABLE_DATE = "2026-12-07"
+EFFORT_TABLE_DATE = "2026-12-09"
 EFFORT_PAGES = {
     "gemini": "https://ai.google.dev/gemini-api/docs/thinking",
     "openai": "https://developers.openai.com/api/docs/guides/reasoning",
@@ -696,7 +696,7 @@ def daily_limit_message(model: str, detail: str = "") -> str:
 # It is not a key, network or school-firewall problem (owner 2026-11-23).
 OVERLOADED_TEXT = "Google 쪽에 이 모델을 쓰려는 요청이 몰려 받지 못했어요. 키나 인터넷 문제가 아니에요."
 OVERLOADED_NEXT_CAPTURE = (
-    "잠시 뒤 같은 메시지에서 단축키를 다시 누르거나 [연결] → AI 연결에서 다른 AI 모델을 골라 주세요."
+    "잠시 뒤 같은 메시지에서 단축키를 다시 누르거나 [기본 설정 → AI 연결]에서 다른 AI 모델을 골라 주세요."
 )
 # Gemini has one model (AI-KEY-04): only the retry is offered.
 OVERLOADED_NEXT_CAPTURE_GEMINI = "잠시 뒤 같은 메시지에서 단축키를 다시 눌러 주세요."
@@ -704,7 +704,7 @@ OVERLOADED_NEXT_CAPTURE_GEMINI = "잠시 뒤 같은 메시지에서 단축키를
 def failure_message(reason: str, provider: str) -> str | None:
     """Plain words for one failure reason; None when the caller's own text applies."""
     label = LABELS.get(provider, "AI")
-    where = "연결 → AI 연결"  # CONNECT-AI-TAB-01
+    where = "[기본 설정 → AI 연결]"  # SETUP-WIN-01
     if provider == "gemini":  # AI-KEY-04: one Gemini model, so no "choose another model"
         gemini = {
             "model-unavailable": f"이 키로 Gemini 3.5 Flash-Lite를 쓸 수 없어요. 등록하지 않았습니다. {where}에서 [키 확인]을 눌러 주세요.",

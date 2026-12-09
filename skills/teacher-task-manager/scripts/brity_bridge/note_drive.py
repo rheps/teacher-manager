@@ -38,10 +38,10 @@ _locks_guard = threading.Lock()
 # teacher has to act, green only for a folder the server answered as there now; C6, C8, C11).
 STATE_TEXTS = {
     "ready": "Google Drive에 이 쪽지의 폴더(원문 · 첨부파일 · 요약정리)를 만들었어요.",
-    "partial": "Google Drive 폴더는 만들었지만 일부를 아직 넣지 못했어요. [다시 분석]을 누르면 남은 것을 이어서 넣어요.",
+    "partial": "Google Drive 폴더는 만들었지만 일부를 아직 넣지 못했어요. [첨부파일 포함 내용 요약정리]의 [더보기] → [다시 분석]을 누르면 남은 것을 이어서 넣어요.",
     "off": "[단축키를 눌렀을 때 생성할 것]에서 Google Drive를 꺼 두어 폴더를 만들지 않았어요.",
     "signed-out": "Teacher Manager에 로그인되어 있지 않아 Google Drive 폴더를 만들지 못했어요.",
-    "permission": "Google Drive 권한이 승인되어 있지 않아 폴더를 만들지 못했어요. [설정]의 [권한 다시 승인]을 눌러 주세요.",
+    "permission": "Google Drive 권한이 승인되어 있지 않아 폴더를 만들지 못했어요. [기본 설정 → Google 계정 로그인]의 [권한 다시 승인]을 눌러 주세요.",
     "storage-full": "Google Drive 저장 공간이 부족해 폴더를 채우지 못했어요.",
     "not-supported": "서버에서 쪽지별 Google Drive 폴더를 아직 만들 수 없어요.",
     "unknown": "Google Drive 폴더가 만들어졌는지 아직 확인하지 못했어요. 같은 폴더를 다시 만들지 않고 다음에 다시 확인해요.",
@@ -1729,7 +1729,7 @@ def view(config_dir, source_hash: str) -> dict:
         if waiting:
             return {"state": f"backfill-{waiting}", "text": BACKFILL_TEXTS[waiting], "tone": "muted", "url": "", "name": "", "at": ""}
     if not state:
-        return {"state": "", "text": "아직 이 쪽지의 Google Drive 폴더를 만들지 않았어요. [다시 분석]을 누르면 만들어요.",
+        return {"state": "", "text": "아직 이 쪽지의 Google Drive 폴더를 만들지 않았어요. [첨부파일 포함 내용 요약정리]의 [더보기] → [다시 분석]을 누르면 만들어요.",
                 "tone": "muted", "url": "", "name": "", "at": ""}
     tone = "g" if state == "ready" else "warn" if state in ("permission", "storage-full", "partial") else "muted"
     text = STATE_TEXTS.get(state, STATE_TEXTS["failed"])

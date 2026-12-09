@@ -56,12 +56,12 @@ UNREAD = "등록 기록을 읽지 못한 쪽지가 있어 통합하지 않았어
 DECIDE_FIRST = "등록 결과를 확인하지 못한 항목이 있는 쪽지(상태 「확인 필요」)는 통합할 수 없어요."
 # Older than 7 days: the note's registration list asks [보내기] / [보내지 않기] at its top.
 OLD_FIRST = ("7일 넘게 등록하지 못한 쪽지가 있어요(상태 「확인 필요」). 그 쪽지를 열어 "
-             "[Google Calendar & Tasks 등록내역] 탭에서 지금 보낼지 고른 뒤 통합해 주세요.")
+             "[등록내역 Calendar · Tasks]에서 지금 보낼지 고른 뒤 통합해 주세요.")
 WAITING = "아직 등록을 기다리는 쪽지가 있어요(상태 「등록 대기」). 등록이 끝난 뒤 통합해 주세요."
-UNFINISHED = ("통합을 끝내지 못한 쪽지가 있어요. 그 쪽지를 열어 [Google Calendar & Tasks 등록내역] 탭의 "
+UNFINISHED = ("통합을 끝내지 못한 쪽지가 있어요. 그 쪽지를 열어 [등록내역 Calendar · Tasks]의 "
               "[AI로 처음부터 다시 등록]으로 마친 뒤 통합해 주세요.")
 HELPER_OFF = ("메신저 단축키 도우미가 꺼져 있어 통합하지 못했어요. "
-              "Teacher Manager의 [설정]에서 [메신저 단축키 다시 켜기]를 누른 뒤 다시 눌러 주세요.")
+              "Teacher Manager의 [기본 설정 → 동작 · 단축키 설정]에서 [메신저 단축키 다시 켜기]를 누른 뒤 다시 눌러 주세요.")
 SIGNED_OUT = "로그인되어 있지 않아 앞서 등록한 일정과 할 일을 지우지 못했어요. 로그인한 뒤 다시 통합해 주세요."
 QUEUED_TEXT = "통합할 쪽지를 받아두었어요"
 
@@ -683,8 +683,8 @@ def removal_stop_text(outcome: dict, document, listed: bool = True) -> tuple[str
     if rows:
         tail = (f" 앞서 등록한 {len(rows)}건 가운데 {done}건은 지웠고 {len(rows) - done}건이 남았어요." if done
                 else f" 앞서 등록한 {len(rows)}건은 아직 하나도 지우지 않았어요.")
-    again = (" 이 쪽지의 [Google Calendar & Tasks 등록내역] 탭에서 [AI로 처음부터 다시 등록]을 누르면 남은 것부터 이어서 해요."
-             if listed else " 같은 쪽지를 다시 골라 [통합]을 누르면 이어서 해요.")
+    again = (" 이 쪽지의 [등록내역 Calendar · Tasks]에서 [AI로 처음부터 다시 등록]을 누르면 남은 것부터 이어서 해요."
+             if listed else " 같은 쪽지를 다시 골라 쪽지 목록의 [더보기] → [통합]을 누르면 이어서 해요.")
     if outcome.get("signed_out"):
         return SIGNED_OUT, summary
     if not outcome.get("saved", True):
@@ -696,7 +696,7 @@ def removal_stop_text(outcome: dict, document, listed: bool = True) -> tuple[str
         return ("앞서 등록한 항목 가운데 등록 결과가 아직 확정되지 않은 것이 있어 지우지 않고 멈췄어요." + tail + again), summary
     if states & {"rejected", "refused"}:
         permission = any(row.get("code") == "GOOGLE_PERMISSION_REQUIRED" for row in rows)
-        return (("Google 권한이 없어 앞서 등록한 항목을 지우지 못했어요. [연결]에서 권한을 다시 승인한 뒤 이어서 해 주세요."
+        return (("Google 권한이 없어 앞서 등록한 항목을 지우지 못했어요. [기본 설정 → Google 계정 로그인]에서 권한을 다시 승인한 뒤 이어서 해 주세요."
                  if permission else "Google이 앞서 등록한 항목을 지우는 것을 받아들이지 않아 멈췄어요.") + tail + again), summary
     return ("앞서 등록한 일정·할 일을 지금 지우지 못해 멈췄어요. 원인은 아직 확인하지 못했어요." + tail + again), summary
 

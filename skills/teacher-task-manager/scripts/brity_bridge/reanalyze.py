@@ -25,9 +25,11 @@ QUEUED_TEXT = "다시 분석할 쪽지를 받아두었어요"
 HINT = "첨부파일을 오늘의 방법으로 다시 읽고 요약정리와 Google Drive 폴더를 다시 만들어요. Google Calendar·Tasks에는 다시 등록하지 않아요."
 # ONE-AGAIN-BUTTON-01: the same line for a note that came without attachments.
 HINT_PLAIN = "요약정리와 Google Drive 폴더를 다시 만들어요. Google Calendar·Tasks에는 다시 등록하지 않아요."
-AGAIN_TEXT = "요약정리를 다시 만들지 못했어요. [다시 분석]을 다시 눌러 주세요."
+# NOTES-WIN-01 (stage 3): [다시 분석] is an item of the 도우미 window's title-row [더보기].
+AGAIN_TEXT = "요약정리를 다시 만들지 못했어요. [더보기] → [다시 분석]을 다시 눌러 주세요."
+OLD_AGAIN_TEXT = "요약정리를 다시 만들지 못했어요. [다시 분석]을 다시 눌러 주세요."
 HELPER_OFF_TEXT = ("메신저 단축키 도우미가 꺼져 있어 다시 분석하지 못했어요. "
-                   "[연결] → Brity 메신저에서 도우미를 켠 뒤 다시 눌러 주세요.")
+                   "Teacher Manager의 [기본 설정 → 동작 · 단축키 설정]에서 [메신저 단축키 다시 켜기]를 누른 뒤 다시 눌러 주세요.")
 REASON_UNSAVED = "원문이 저장되지 않았어요"
 REASON_RUNNING = "처리 중이에요"
 REASON_AI_WAIT = "AI 대기 중이에요"

@@ -100,12 +100,6 @@ def _timetable_check(config_dir: Path) -> CheckResult:
     )
 
 
-_READINESS_ROWS = [
-    ("python", "프로그램 실행 기능"),
-    ("documents", "문서 읽기 기능"),
-    ("screen", "화면 표시 기능"),
-]
-
 def home_checks(config_dir: Path, deps: HomeCheckDeps | None = None, *, identity: dict | None = None,
                 target_statuses: dict | None = None) -> list[CheckResult]:
     """Setup checks only (SCREENS 'Home tile'). The attendance tile has its own read."""
@@ -137,20 +131,15 @@ def home_checks(config_dir: Path, deps: HomeCheckDeps | None = None, *, identity
         ))
     results.append(_timetable_check(config_dir))
 
-    readiness = computer_readiness(document_probe=deps.document_probe)
-    for key, label in _READINESS_ROWS:
-        row = readiness[key]
-        results.append(CheckResult(
-            f"settings.{key}", label, bool(row["ready"]), str(row["detail"]),
-            "" if row["ready"] else "설정에서 컴퓨터 준비 항목을 설치해 주세요.",
-            card="settings", target=key,
-        ))
+    # SETUP-WIN-01 (owner 2026-12-08 「그냥 다 지우자. 어차피 설치될 때 무조건 설치되는 거라면은」): no check rows
+    # for 프로그램 실행 기능 · 문서 읽기 기능 · 화면 표시 기능. They are part of the installed program (two of them are
+    # always true), and a failure would leave the teacher nothing to do.
 
     saved = load_settings(paths.settings_path(config_dir))
     folder = attachment_folder_status(saved.brity_download_dir)
     results.append(CheckResult(
         "settings.attachment-folder", "첨부파일 다운로드 폴더", bool(folder["ready"]), folder["detail"],
-        "" if folder["ready"] else "설정에서 첨부파일 다운로드 폴더를 다시 골라 주세요.",
+        "" if folder["ready"] else "[기본 설정 → 동작 · 단축키 설정]에서 첨부파일 다운로드 폴더를 다시 골라 주세요.",
         card="settings", target="brity_download_dir",
     ))
 

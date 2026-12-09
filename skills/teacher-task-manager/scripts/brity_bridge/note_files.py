@@ -57,9 +57,9 @@ FILE_CODES = {"absent": "NOTE_FILE_ABSENT", "too-large": "NOTE_FILE_TOO_LARGE", 
 STOP_CODES = {"drive": "NOTE_FILES_DRIVE_UNAVAILABLE", "rate": "NOTE_FILES_RATE_LIMITED", "stopped": "NOTE_FILES_STOPPED"}
 TEXTS = {
     "NOTE_FILES_FETCHING": "Google Drive에서 첨부파일 내려받는 중 ({done}/{total})",
-    "NOTE_FILES_STOPPED": "첨부파일을 내려받지 못했어요. [다시 분석]을 다시 누르면 멈춘 곳부터 이어서 내려받아요.",
-    "NOTE_FILES_DRIVE_UNAVAILABLE": "Google Drive가 응답하지 않아 첨부파일 내려받기를 멈췄어요. [다시 분석]을 다시 누르면 멈춘 곳부터 이어서 내려받아요.",
-    "NOTE_FILES_RATE_LIMITED": "짧은 시간에 내려받기 요청이 너무 많아 첨부파일 내려받기를 멈췄어요. 잠시 뒤 [다시 분석]을 다시 눌러 주세요.",
+    "NOTE_FILES_STOPPED": "첨부파일을 내려받지 못했어요. [더보기] → [다시 분석]을 다시 누르면 멈춘 곳부터 이어서 내려받아요.",
+    "NOTE_FILES_DRIVE_UNAVAILABLE": "Google Drive가 응답하지 않아 첨부파일 내려받기를 멈췄어요. [더보기] → [다시 분석]을 다시 누르면 멈춘 곳부터 이어서 내려받아요.",
+    "NOTE_FILES_RATE_LIMITED": "짧은 시간에 내려받기 요청이 너무 많아 첨부파일 내려받기를 멈췄어요. 잠시 뒤 [더보기] → [다시 분석]을 다시 눌러 주세요.",
     "NOTE_FILE_ABSENT": "이 파일이 쪽지의 Google Drive 폴더에 더 이상 없어서 다시 읽지 않았어요.",
     "NOTE_FILE_TOO_LARGE": "이 파일은 50MB보다 커서 내려받지 않았고, 다시 읽지도 않았어요.",
     "NOTE_FILE_CHANGED": "Google Drive에 있는 파일이 이 쪽지를 처리할 때의 파일과 달라서 쓰지 않았어요.",
@@ -75,7 +75,7 @@ DRAFTS = {
     # 429 DOWNLOAD_DAILY_LIMIT: the day's download allowance of the account is used up (design N2).
     "NOTE_FILES_DAILY_LIMIT": "오늘 첨부파일을 내려받을 수 있는 한도를 모두 써서 첨부파일 내려받기를 멈췄어요. 내일 다시 눌러 주세요.",
     # 403 GOOGLE_PERMISSION_REQUIRED on a download.
-    "NOTE_FILES_PERMISSION": "Google Drive 권한이 승인되어 있지 않아 첨부파일 내려받기를 멈췄어요. [설정]의 [권한 다시 승인]을 누른 뒤 다시 눌러 주세요.",
+    "NOTE_FILES_PERMISSION": "Google Drive 권한이 승인되어 있지 않아 첨부파일 내려받기를 멈췄어요. [기본 설정 → Google 계정 로그인]의 [권한 다시 승인]을 누른 뒤 다시 눌러 주세요.",
     # 401 / the session ended during a download.
     "NOTE_FILES_SIGNED_OUT": "Teacher Manager에 로그인되어 있지 않아 첨부파일 내려받기를 멈췄어요. 로그인한 뒤 다시 눌러 주세요.",
     # The server this PC talks to has no download route (an older server), or its feature list was not read.

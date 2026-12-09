@@ -108,7 +108,7 @@ def _code_state(code, sent: bool = False) -> str:
 # Sentences for the record. They speak about the upload only: what became of the files on the event
 # is told with each calendar item, once the registration has answered.
 _NOT_LINKED_TEXTS = {
-    "permission": "{subject} Google Drive에 올리지 못했어요. Google Drive 권한이 승인되어 있지 않아요. [설정]의 [권한 다시 승인]을 눌러 주세요.",
+    "permission": "{subject} Google Drive에 올리지 못했어요. Google Drive 권한이 승인되어 있지 않아요. [기본 설정 → Google 계정 로그인]의 [권한 다시 승인]을 눌러 주세요.",
     "storage-full": "{subject} Google Drive 저장 공간이 부족해 올리지 못했어요.",
     "unknown": "{subject} Google Drive에 올라갔는지 확인하지 못했어요. 같은 파일을 다시 올리지 않았어요.",
     "mismatch": "{subject} 올라간 파일이 원래 파일과 달라 일정에 붙이지 않았어요.",

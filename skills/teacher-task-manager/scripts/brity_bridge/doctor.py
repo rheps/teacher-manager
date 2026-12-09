@@ -18,11 +18,11 @@ GEMINI_KEY_MISSING_FIX = "Gemini API key가 입력되지 않았어요. 발급받
 GEMINI_KEY_INVALID_FIX = "Gemini API key가 맞지 않아요. AI Studio에서 다시 복사해 주세요."
 GEMINI_NETWORK_FIX = "Gemini 응답을 받지 못했어요. 잠시 후 다시 확인해 주세요."
 GEMINI_RATE_LIMIT_DETAIL = "Gemini 사용 한도에 도달했어요. 한도가 언제 다시 열리는지는 확인하지 못했습니다. AI Studio에서 사용량을 확인해 주세요."
-HOTKEY_FIX = "설정에서 메신저 단축키를 다시 눌러 주세요."
-GOOGLE_LOGIN_FIX = "설정에서 Google 계정으로 로그인해 주세요."
+HOTKEY_FIX = "[기본 설정 → 동작 · 단축키 설정]에서 메신저 단축키를 다시 눌러 주세요."
+GOOGLE_LOGIN_FIX = "[기본 설정 → Google 계정 로그인]에서 Google 계정으로 로그인해 주세요."
 GRANT_MISSING_TEXT = "Google 권한을 다시 승인해 주세요."
 # The settings window saves automatically; it has no [저장] button (C11, R5-3).
-HELPER_FIX = "Teacher Manager의 [설정]에서 [메신저 단축키 다시 켜기]를 눌러 주세요."
+HELPER_FIX = "Teacher Manager의 [기본 설정 → 동작 · 단축키 설정]에서 [메신저 단축키 다시 켜기]를 눌러 주세요."
 
 
 @dataclass
@@ -265,7 +265,7 @@ def _ai_key_check(deps: DoctorDeps, bridge_settings, provider: str) -> CheckResu
     return CheckResult("connect.gemini-key", label, False, detail, fix, **common)
 
 
-AI_MODEL_FIX = "Teacher Manager의 [연결] → [AI 연결]에서 [모델 목록 새로 받기]를 누른 뒤 AI 모델을 골라 주세요."
+AI_MODEL_FIX = "Teacher Manager의 [기본 설정 → AI 연결]에서 [모델 목록 새로 받기]를 누른 뒤 AI 모델을 골라 주세요."
 
 
 def _ai_model_check(bridge_settings, settings_path: Path) -> CheckResult | None:
@@ -294,18 +294,17 @@ def _ai_cli_check(provider: str) -> CheckResult:
 
     name = ai_cli.LABELS[provider]
     common = {"card": "connect", "tab": "ai", "target": f"{provider}_status"}
-    where = "Teacher Manager의 [연결] → [AI 연결]"  # CONNECT-AI-TAB-01
+    where = "Teacher Manager의 [기본 설정 → AI 연결]"  # SETUP-WIN-01
     form = ai_cli.installed_form(provider)
     # A [확인] older than this is not evidence of the state now: the row goes back to grey (C6, C8).
     state = (ai_cli.cached_status(provider, max_age=AI_CLI_CHECK_MAX_AGE_SECONDS) or {}).get("state")
     # AI-INSTALL-01: the install is in 설정; the sign-in state is read when the 연결 screen opens.
-    setup = "Teacher Manager의 [설정] → AI CLI 설치하기"
     if not form or state == "missing":
         return CheckResult("connect.gemini-key", name, False, "설치되지 않았어요",
-                           f"{setup}에서 [설치하기]를 눌러 주세요.", **common)
+                           "Teacher Manager가 자동으로 설치해요.", **common)
     if form == "wrapper" or state == "unverified":
         return CheckResult("connect.gemini-key", name, False, "확인할 수 없는 설치예요",
-                           f"{setup}에서 [설치하기]를 눌러 주세요.", **common)
+                           f"{where}에서 다른 AI를 골라 주세요.", **common)
     if state == "login":
         return CheckResult("connect.gemini-key", name, False, "로그인이 필요해요",
                            f"{where}에서 [로그인하러 가기]를 눌러 주세요.", **common)

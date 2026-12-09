@@ -45,7 +45,7 @@ def main(argv=None) -> int:
         try:
             session = account_sessions.read_state(config_dir)
             if session.get("managed") and session.get("phase") != "active":
-                raise account_sessions.AccountSessionError("설정에서 현재 Google 연결을 확인해 주세요.")
+                raise account_sessions.AccountSessionError("[기본 설정 → Google 계정 로그인]에서 현재 Google 연결을 확인해 주세요.")
             expected = (session["account"], session["generation"])
             current = account_sessions.active_config_dir(config_dir, session)
             if args.command == "doctor":

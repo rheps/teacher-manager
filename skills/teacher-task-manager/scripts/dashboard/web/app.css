@@ -254,7 +254,7 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
    size: the --tm-btn-* values of :root. Every one has a 1px edge (transparent on a blue button), so a bordered and an
    unbordered button are the same size. Labels only change the width. A rule elsewhere may fix a width; none sets a
    height, padding, font size or radius of its own (exception: the two long buttons that may wrap, below). */
-.btn,.btn-tonal,.btn-quiet,.att-btn,.att-btn-tonal,.att-btn-quiet {
+.btn,.btn-tonal,.btn-quiet,.btn-google,.att-btn,.att-btn-tonal,.att-btn-quiet {
   display:inline-flex; align-items:center; justify-content:center; gap:5px; box-sizing:border-box;
   height:var(--tm-btn-h); min-height:var(--tm-btn-h); max-height:var(--tm-btn-h); padding:0 var(--tm-btn-px);
   border:1px solid transparent; border-radius:var(--tm-btn-r);
@@ -262,6 +262,16 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 }
 /* The blue main button keeps its bold label (owner 2026-11-12: bold rather than a darker blue). */
 .btn,.att-btn { font-weight:700; }
+/* BTN-GOOGLE-01 (owner 2026-12-07 「파란 버튼 말고 … 구글 하면 떠오르는 그 색깔, 그걸로 해줘야지」): every button that
+   starts a Google sign-in (Home's sign-out card, the 설정 and wizard step 2 login row) has Google's own sign-in look:
+   white, a #747775 edge, #1F1F1F label, the four-colour G at the left. These three values and the logo's four are
+   Google's, not --tm-* tokens, and are used here only. The size is the shared one above (BTN-SIZE-01). The logo is a
+   background of ::before, so the busy label (textContent) does not remove it. An owner-approved exception to
+   BTN-SURFACE-01 (a white button on a white card). */
+.btn-google { background:#FFFFFF; color:#1F1F1F; border-color:#747775; font-family:inherit; cursor:pointer; gap:8px; }
+.btn-google::before { content:""; flex:none; width:16px; height:16px; background:center / contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 18'%3E%3Cpath fill='%234285F4' d='M17.64 9.2c0-.637-.057-1.251-.164-1.84H9v3.481h4.844c-.209 1.125-.843 2.078-1.796 2.716v2.259h2.908c1.702-1.567 2.684-3.875 2.684-6.615z'/%3E%3Cpath fill='%2334A853' d='M9 18c2.43 0 4.467-.806 5.956-2.18l-2.908-2.259c-.806.54-1.837.86-3.048.86-2.344 0-4.328-1.584-5.036-3.711H.957v2.332A8.997 8.997 0 0 0 9 18z'/%3E%3Cpath fill='%23FBBC05' d='M3.964 10.71A5.41 5.41 0 0 1 3.682 9c0-.593.102-1.17.282-1.71V4.958H.957A8.996 8.996 0 0 0 0 9c0 1.452.348 2.827.957 4.042l3.007-2.332z'/%3E%3Cpath fill='%23EA4335' d='M9 3.58c1.321 0 2.508.454 3.44 1.345l2.582-2.58C13.463.891 11.426 0 9 0A8.997 8.997 0 0 0 .957 4.958L3.964 7.29C4.672 5.163 6.656 3.58 9 3.58z'/%3E%3C/svg%3E"); }
+.btn-google:disabled { opacity:.55; cursor:default; }
+.btn-google:focus-visible { outline:2px solid var(--tm-blue); outline-offset:2px; }
 /* Wizard [이전] is a text button, not a button shape. */
 .btn-prev {
   display:inline-flex; align-items:center; justify-content:center; gap:5px;
@@ -430,7 +440,7 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 
 /* 홈 카드 */
 .hero { display:flex; align-items:center; margin-bottom:20px; }
-.hero .hi { font-size:22px; font-weight:700; }
+.hero .hi { font-size:26px; font-weight:700; } /* HOME-RATIO-01 (owner 2026-12-09, D): greeting 26 > titles 18 > slide name 15 > slide line 13.5 */
 .hero .pill { margin-left:auto; }
 /* minmax(0,1fr)이라야 칸이 내용보다 작게 줄어든다 — 1fr만 두면 `확인 필요`와
    `4/5 정상` 딱지가 함께 붙었을 때 창 너비 375에서 홈이 옆으로 밀린다. */
@@ -439,31 +449,17 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .tile:hover { border-color:var(--tm-frame); }
 .tile.warn { border:1.5px solid var(--tm-amber-line); background:#FFFDF7; }
 .tile .tx { flex:1; min-width:0; }
-/* One type for the Home tile title and the Home notes card title (LIST-HEAD-01, HOME-GROUP-01). */
-.tile .tt, .home-notes-head .tt { font-size:15.5px; font-weight:700; }
-/* HOME-GROUP-01 (owner 2026-11-30): two groups with a small grey label each. The notes card's head is a
-   tile's head that is not a button: same icon box, title and sub-line, no pointer, no hover. */
-.home-group { font-size:13px; font-weight:600; color:var(--tm-ink2); margin:0 2px 8px; }
-.tiles + .home-group { margin-top:24px; }
-.home-notes { margin-top:13px; border:1px solid var(--tm-line); border-radius:18px; background:var(--tm-white); box-shadow:0 2px 8px rgba(25,31,40,.05); overflow:hidden; }
-.home-group + .home-notes { margin-top:0; }
-.home-notes-head { display:flex; gap:13px; align-items:flex-start; padding:16px 18px 12px; cursor:default; }
-/* The same text colour by one rule: a tile is a button and had the button's own colour; the head is a div. */
-.tile, .home-notes-head { color:buttontext; }
-.home-notes-head .tx { flex:1; min-width:0; }
-.home-notes-head .tt { display:block; margin:1px 0 4px; }
-.home-notes-head .ds { font-size:13px; color:var(--tm-faint); }
-.home-notes .panel.cap-board { border:0; border-top:1px solid var(--tm-line); border-radius:0; }
-/* NOTE-SYNC-01 (W6): the grey line while notes of another computer are brought in; grey on the white card (NOTICE-GROUND-01). */
-.home-notes > .banner.cap-restoring { margin:0 18px 12px; background:var(--tm-fill); box-shadow:none; word-break:keep-all; overflow-wrap:anywhere; }
+/* One type for the Home tile title (LIST-HEAD-01). */
+.tile .tt { font-size:15.5px; font-weight:700; }
+.tile { color:buttontext; }
 .tile .tt { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin:1px 0 4px; }
 .tile .tt .badge { margin-left:auto; }
 .tile .tt .badge + .badge { margin-left:0; }
 .tile .ds { font-size:13px; color:var(--tm-faint); }
-/* HOME-TILE-SIZE-01 (owner 2026-12-01): the six Home tiles are one size whatever their text or chips say. The title
-   line and the sub-line are one line each; a chip never wraps, a long title or sub-line ends in "…" instead of
-   taking a second line, and every tile has the height of a one-line tile (75px, border-box, also with the
-   1.5px warn border). The two groups are separate grids, so the height is fixed, not left to the grid row. */
+/* HOME-TILE-SIZE-01 (owner 2026-12-01): the Home setup tiles (four since HOME-CARDS-01) are one size whatever their
+   text or chips say. The title line and the sub-line are one line each; a chip never wraps, a long title or sub-line
+   ends in "…" instead of taking a second line, and every tile has the height of a one-line tile (75px, border-box,
+   also with the 1.5px warn border). The height is fixed, not left to the grid row. */
 .tile { height:75px; overflow:hidden; }
 .tile .tt { flex-wrap:nowrap; }
 .tile .tt .tn { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -483,6 +479,67 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .infobar b { color:var(--tm-sub); font-weight:600; }
 .infobar .links { margin-left:auto; display:flex; gap:10px; }
 .infobar button { background:none; border:none; color:var(--tm-blue); font-weight:600; font-size:12.5px; font-family:inherit; cursor:pointer; padding:0; }
+
+/* HOME-CARDS-01 (owner 2026-12-08, UI stage 4): Home is the 기본 설정 bar and two square window cards.
+   The bar is one tile-shaped button; it opens downward onto the four setup tiles (unchanged; hidden, never removed,
+   while folded). Amber when a setup tile needs the teacher, like a warn tile. */
+.home-setup { border:1px solid var(--tm-line); border-radius:18px; background:var(--tm-white); box-shadow:var(--tm-shadow-card); margin:0 0 13px; overflow:hidden; }
+.home-setup-bar { width:100%; display:flex; gap:13px; align-items:center; padding:14px 18px; border:0; background:none; text-align:left; font-family:inherit; cursor:pointer; color:var(--tm-ink); }
+.home-setup-bar:hover { background:var(--tm-fill); }
+.home-setup-bar:focus-visible { outline:2px solid var(--tm-blue); outline-offset:-2px; border-radius:18px; }
+/* The two cards: square, side by side (one card alone keeps the left column). Each card is ONE button; the title row
+   has the bar's type, the small cue says a new window opens. No status badge, no count. */
+.home-cards { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:13px; }
+.home-card { aspect-ratio:1 / 1; min-width:0; min-height:0; display:flex; flex-direction:column; border:1px solid var(--tm-line); border-radius:18px; background:var(--tm-white); box-shadow:var(--tm-shadow-card); padding:14px 18px 18px; text-align:left; font-family:inherit; color:var(--tm-ink); cursor:pointer; }
+.home-card:hover { border-color:var(--tm-frame); }
+.home-card:focus-visible { outline:2px solid var(--tm-blue); outline-offset:2px; }
+.home-card-head { flex:none; display:flex; align-items:center; gap:13px; }
+.home-card-head .tn { flex:1; min-width:0; font-size:18px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.home-card-cue { width:18px; height:18px; stroke:var(--tm-faint); }
+.home-card:hover .home-card-cue { stroke:var(--tm-ink2); }
+/* HOME-SLIDES-01 (owner 2026-12-08, 「이야 죽인다」; mockup prototype-2026-12-08-home-card-slides.html): under the title
+   row each card shows one feature at a time, centred (icon in a soft disc, name, sentence), moving right to left, with
+   five dots that are not buttons. The motion is app.js homeSlides; CSS holds the layout. The slide text is not a
+   control: a press anywhere is a press on the card. Sizes follow the card's own content width (the container is the
+   content box: 411px in the 449px card at 958px, 475.5px in the 514px card at 1920px). Single blue: the disc is --tm-blue-soft, the icon goes --tm-frame -> --tm-blue. */
+.home-card { container-type:inline-size; position:relative; }
+.home-card-body { flex:1; min-height:0; display:flex; flex-direction:column; justify-content:center; }
+.home-slides { flex:1; min-height:0; display:flex; flex-direction:column; justify-content:center; margin:0 -18px;
+  --sl-mark:96px; --sl-icon:46px; --sl-name:15px; --sl-line:13.5px; --sl-lh:21px; --sl-gap1:14px; --sl-gap2:6px; --sl-pad:34px; }
+@container (min-width:460px) {
+  .home-slides { --sl-mark:110px; --sl-icon:53px; --sl-name:15.5px; --sl-line:14px; --sl-lh:22px; --sl-gap1:16px; --sl-gap2:7px; --sl-pad:40px; }
+}
+/* stage = room above the disc + disc + gap + name line + gap + three sentence lines; the icon never moves between slides */
+.home-slides-stage { position:relative; overflow:hidden; --sl-room:calc(var(--sl-mark) * .17);
+  height:calc(var(--sl-room) + var(--sl-mark) + var(--sl-gap1) + var(--sl-name) * 1.35 + var(--sl-gap2) + var(--sl-lh) * 3); }
+.home-slide { position:absolute; inset:0; display:flex; flex-direction:column; align-items:center; padding:var(--sl-room) var(--sl-pad) 0; text-align:center; visibility:hidden; will-change:transform; }
+.home-slide.show { visibility:visible; }
+.home-slide-mark { position:relative; flex:none; width:var(--sl-mark); height:var(--sl-mark); display:flex; align-items:center; justify-content:center; }
+.home-slide-halo { position:absolute; inset:0; border-radius:50%; background:var(--tm-blue-soft); opacity:0; }
+.home-slide-ic { position:absolute; width:var(--sl-icon); height:var(--sl-icon); overflow:visible; fill:none; stroke:var(--tm-frame); stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
+.home-slide-name { margin-top:var(--sl-gap1); font-size:var(--sl-name); line-height:1.35; font-weight:600; color:var(--tm-ink); white-space:nowrap; }
+.home-slide-line { margin-top:var(--sl-gap2); max-width:400px; font-size:var(--sl-line); line-height:var(--sl-lh); color:var(--tm-sub); word-break:keep-all; text-wrap:balance; } /* HOME-WRAP-01: one or two lines of even length, never inside a word */
+.home-slide-keep { white-space:nowrap; }
+.home-slides-dots { display:flex; justify-content:center; align-items:center; gap:6px; margin-top:16px; height:6px; }
+.home-slides-dots i { display:block; width:6px; height:6px; border-radius:var(--tm-radius-pill); background:var(--tm-frame); transition:width .3s, background-color .3s; }
+.home-slides-dots i.on { width:18px; background:var(--tm-blue); }
+/* the five features once, for screen readers only */
+.home-card-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+/* The still five-row list (HOME-CARDS-01) is the look with prefers-reduced-motion: one block in the vertical middle,
+   content not controls. On hover a row turns blue (transform only, so no neighbour moves). */
+.home-card-rows { display:none; flex-direction:column; gap:13px; }
+.home-card-row { display:flex; align-items:center; gap:var(--tm-space-4); transition:transform .16s cubic-bezier(.34,1.56,.64,1); }
+.home-card-row .ic { width:22px; height:22px; margin-top:1px; stroke:var(--tm-sub); stroke-width:1.6; transition:stroke .12s; }
+.home-card-tx { min-width:0; display:flex; flex-direction:column; gap:2px; }
+.home-card-tx b { font-size:14.5px; font-weight:600; line-height:1.35; color:var(--tm-ink2); transition:color .12s; }
+.home-card-tx > span { font-size:12.5px; line-height:1.45; color:var(--tm-sub); word-break:keep-all; }
+.home-card-row:hover b { color:var(--tm-blue-deep); }
+.home-card-row:hover .ic { stroke:var(--tm-blue-deep); }
+@media (prefers-reduced-motion: reduce) {
+  .home-setup-bar .chev, .home-card-row { transition:none; }
+  .home-slides { display:none; }
+  .home-card-rows { display:flex; }
+}
 
 /* 진행 로그(마무리) */
 .apply-list { list-style:none; margin:14px 0 0; padding:0; }
@@ -523,30 +580,10 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .live-msg.ok { color:var(--tm-green-text); }
 .live-msg.bad { color:var(--tm-red-text); }
 
-/* 처리한 메시지 게시판 (owner 2026-11-20). 홈의 목록은 메시지 한 건이 한 줄이고, 줄을 누르면 메시지 창이 뜬다. */
-.panel.cap-board { padding:4px 0; overflow:hidden; }
-.cap-board > .row { padding:14px 18px; }
-/* X2 (owner 2026-12-02): 상태 | 메시지 | 발신자 | 수신자 | 첨부. 메시지가 가장 넓고, 발신자·수신자는 한 줄이며 길면 "…". */
-.cap-line { display:grid; grid-template-columns:104px minmax(0,1fr) minmax(0,150px) minmax(0,130px) 40px; column-gap:10px; align-items:center;
-  width:100%; padding:11px 18px; border:0; border-top:1px solid var(--tm-line); background:none;
-  font-family:inherit; font-size:13px; line-height:1.4; color:var(--tm-ink2); text-align:left; }
-.cap-line:first-child { border-top:0; }
-button.cap-line { cursor:pointer; }
-.cap-filler { visibility:hidden; }
-button.cap-line:hover { background:var(--tm-fill); }
-button.cap-line:focus-visible { outline:2px solid var(--tm-blue); outline-offset:-2px; }
-/* NOTE-MERGE-01 (owner 2026-12-02 쪽지 통합): a tick box leads each row; the rest of the row is one button on the
-   row's own columns (subgrid). A picked row is light blue. [통합] sits at the right end of the card's head row. */
-.cap-line.mg-line { grid-template-columns:20px 104px minmax(0,1fr) minmax(0,150px) minmax(0,130px) 40px; }
-div.cap-line.mg-line[data-action] { cursor:pointer; }
-div.cap-line.mg-line[data-action]:hover { background:var(--tm-fill); }
-.cap-line.mg-line.picked, div.cap-line.mg-line.picked[data-action]:hover { background:var(--tm-blue-line); }
+/* NOTE-MERGE-01 (owner 2026-12-02 쪽지 통합): the tick box of a notes-list row. */
 .mg-ck { display:flex; align-items:center; justify-content:center; align-self:stretch; margin:-11px 0 -11px -18px; padding-left:18px; cursor:pointer; }
 .mg-ck input { width:17px; height:17px; margin:0; accent-color:var(--tm-blue); cursor:pointer; }
 .mg-ck input:disabled { cursor:default; }
-.cap-rowbtn { grid-column:2 / -1; display:grid; grid-template-columns:subgrid; align-items:center; min-width:0; margin:0; padding:0; border:0; background:none;
-  font:inherit; color:inherit; text-align:left; cursor:pointer; }
-.cap-rowbtn:focus-visible { outline:2px solid var(--tm-blue); outline-offset:4px; border-radius:var(--tm-radius-xs); }
 .mg-acts { margin-left:auto; align-self:center; display:flex; align-items:center; gap:8px; }
 .mg-acts .btn { min-width:64px; }
 /* 통합 쪽지 창: 제목 아래 번호 붙인 원래 쪽지 줄, 첨부 표의 「①에서 온 파일」 줄. */
@@ -574,11 +611,11 @@ div.cap-line.mg-line[data-action]:hover { background:var(--tm-fill); }
 /* SIGNOUT-CARD-01 (owner 2026-12-07 「카드 글 가운데 정렬로 고쳐」): this card only; other dialogs stay left-aligned. */
 .signout-card .mg-dialog { text-align:center; }
 .signout-card .mg-btns { justify-content:center; }
-.cap-headline { padding-top:9px; padding-bottom:9px; font-size:12px; font-weight:600; color:var(--tm-sub); }
-.cap-c { min-width:0; word-break:keep-all; overflow-wrap:anywhere; }
-.cap-cut { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.cap-msg { display:flex; align-items:center; gap:8px; }
-.cap-preview { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:14px; font-weight:600; color:var(--tm-ink); }
+/* SIGNIN-STANDALONE-01: the sign-in's wait panel and its answers are drawn on the card; those read left-aligned. */
+.signout-card :is(.panel, .banner, .problem-panel, .external-link-fallback) { text-align:left; }
+.signout-card .banner { margin:12px 0 0; }
+.signout-card .panel { padding:14px 18px; }
+.signout-card .signout-wait { color:var(--tm-sub); margin-top:12px; }
 .badge.b { background:var(--tm-fill); color:var(--tm-ink2); }
 .sheet-guide { margin:8px 0 13px; padding:10px 12px; border-radius:10px; background:var(--tm-amber-soft); color:#8A5A10; font-size:12.5px; line-height:1.5; }
 .cap-pages { display:flex; align-items:center; justify-content:center; gap:6px; margin:12px 0 2px; }
@@ -1136,3 +1173,84 @@ body:has(.shell) { background:var(--tm-window); }
 .body-inner:has(> .page > .fill-center), .win-body:has(> .page > .fill-center), .att-body:has(> .fill-center) { display:flex; flex-direction:column; }
 .body-inner > .page:has(> .fill-center), .win-body > .page:has(> .fill-center) { flex:1 1 auto; display:flex; flex-direction:column; }
 .nowrap { white-space:nowrap; }
+
+/* SETUP-WIN-01 (owner 2026-12-08): the 기본 설정 window — the 출결관리 left menu (MENU-LEFT-01 look), one screen a
+   row, Google 계정 로그인 apart at the bottom. */
+.win-modal.setup-win { width:min(96%, 1180px); flex-direction:row; overflow:hidden; }
+.setup-win > .setup-menu { display:flex; flex-direction:column; padding-top:var(--tm-space-4); border-right:0; }
+.setup-menu-gap { flex:1; min-height:var(--tm-space-3); }
+/* LEFT-MENU-02 (2026-12-09): the menu rows are 15px like the two tool windows; this menu's longest name fits 280px. The title grows with them. */
+.setup-win > .setup-menu:not(.att-menu-rail) { width:280px; }
+.setup-win .win-title { font-size:20px; }
+.setup-menu-gap + .att-menu-row { position:relative; margin-top:var(--tm-space-2); }
+.setup-menu-gap + .att-menu-row::before { content:""; position:absolute; left:var(--tm-space-2); right:var(--tm-space-2); top:calc(var(--tm-space-2) * -1); height:1px; background:var(--tm-line); }
+.setup-main { flex:1; min-width:0; min-height:0; display:flex; flex-direction:column; }
+/* AI 연결: the row names take their own width, the answers the rest (owner: the right side was left empty). */
+#ai-section .form-table th { width:1%; padding-right:var(--tm-space-5); }
+.ai-key-line { display:flex; align-items:flex-start; gap:8px; }
+.ai-key-line > .field { flex:1; min-width:0; }
+.ai-key-btns { flex:none; display:flex; align-items:center; gap:8px; min-height:49px; }
+.tm-more { position:relative; display:inline-flex; }
+/* 메신저 내 단축키 입력 후 생성: four large accordion cards. Hovering the head greys it all, the box too. */
+.hk-accs { display:flex; flex-direction:column; gap:10px; }
+.hk-acc { background:var(--tm-white); border:1px solid var(--tm-line); border-radius:16px; box-shadow:var(--tm-shadow-card); overflow:hidden; }
+.hk-acc-head { display:flex; align-items:center; gap:4px; padding-left:18px; }
+.hk-acc-head:hover { background:var(--tm-fill); }
+.hk-acc-check { display:flex; cursor:pointer; }
+.hk-acc-check input { width:20px; height:20px; margin:0; accent-color:var(--tm-blue); cursor:pointer; }
+.hk-acc-btn { flex:1; min-width:0; display:flex; align-items:center; gap:14px; padding:16px 18px 16px 12px; border:0; background:none;
+  text-align:left; font-family:inherit; cursor:pointer; color:var(--tm-ink); }
+.hk-acc-btn:focus-visible { outline:2px solid var(--tm-blue); outline-offset:-2px; border-radius:12px; }
+.hk-acc-mark { flex:none; width:44px; height:44px; border-radius:12px; background:var(--tm-fill); display:grid; place-items:center; }
+.hk-acc-logo { width:26px; height:26px; }
+.hk-acc-mark .hk-acc-ic { width:22px; height:22px; stroke:var(--tm-blue); }
+.hk-acc-tx { flex:1; min-width:0; display:flex; flex-direction:column; gap:3px; }
+.hk-acc-tx b { font-size:16px; font-weight:700; }
+.hk-acc-tx small { font-size:13px; color:var(--tm-sub); }
+.hk-acc-btn .hk-acc-chev { flex:none; width:20px; height:20px; stroke:var(--tm-faint); transition:transform .2s; }
+.hk-acc.open .hk-acc-chev { transform:rotate(180deg); }
+@media (prefers-reduced-motion:reduce) { .hk-acc-btn .hk-acc-chev { transition:none; } }
+.hk-acc-body { display:none; border-top:1px solid var(--tm-line); padding:6px 18px 10px 80px; }
+.hk-acc.open .hk-acc-body { display:block; }
+.hk-acc-row { display:flex; align-items:center; flex-wrap:wrap; gap:4px 10px; min-height:44px; padding:6px 0; font-size:14.5px; cursor:pointer; border-bottom:1px solid var(--tm-line); }
+.hk-acc-row:last-child { border-bottom:0; }
+.hk-acc-row input { width:18px; height:18px; margin:0; accent-color:var(--tm-blue); }
+.hk-acc-row.off { color:var(--tm-faint); cursor:default; }
+.hk-acc-row .hk-why { flex-basis:100%; margin-left:28px; font-size:12.5px; color:var(--tm-faint); }
+.hk-acc-body .hk-note { margin:8px 0; font-size:14px; line-height:1.6; color:var(--tm-ink2); }
+/* SETUP-WIN-01: Home's 기본 설정 bar (나안) — plain colours; the rows run past on the right, orange only when one needs a check. */
+.home-setup-bar > .tt { flex:none; font-size:18px; font-weight:700; margin:0; }
+.home-setup-bar .home-card-cue { flex:none; width:16px; height:16px; stroke:var(--tm-faint); margin:0 6px; }
+.setup-run { flex:1; min-width:0; overflow:hidden; margin:0 4px 0 6px; padding-left:14px; border-left:1px solid var(--tm-line);
+  -webkit-mask-image:linear-gradient(90deg, transparent, #000 24px, #000 calc(100% - 24px), transparent);
+  mask-image:linear-gradient(90deg, transparent, #000 24px, #000 calc(100% - 24px), transparent); }
+.setup-run-track { display:inline-flex; gap:8px; white-space:nowrap; animation:setup-run 34s linear infinite; }
+.home-setup-bar:hover .setup-run-track, .home-setup-bar:focus-visible .setup-run-track { animation-play-state:paused; }
+@keyframes setup-run { to { transform:translateX(calc(-50% - 4px)); } }
+@media (prefers-reduced-motion:reduce) { .setup-run-track { animation:none; } }
+.setup-chip { display:inline-flex; align-items:center; gap:6px; height:28px; padding:0 11px; border-radius:14px; background:var(--tm-fill);
+  font-size:12.5px; font-weight:600; color:var(--tm-ink2); }
+.setup-chip .ic { width:14px; height:14px; stroke:var(--tm-blue); }
+.setup-chip i { font-style:normal; font-weight:700; color:var(--tm-sub); }
+.setup-chip i.ok { color:var(--tm-green-text); }
+.setup-chip.warn { background:var(--tm-amber-soft); }
+.setup-chip i.warn { color:var(--tm-amber-text); }
+.setup-win .seg label { white-space:nowrap; }
+.tm-more .att-mmenu[hidden] { display:none; }
+/* SETUP-WIN-01: the key's orange line stays one line (it runs on under the buttons), and the [⋮] menu is not cut by the
+   rounded table: the table shows its overflow and the left cells round their own corners. */
+.ai-key-line .field-error { display:block; white-space:nowrap; contain:inline-size; }
+#ai-section .form-table { overflow:visible; }
+#ai-section .form-table tr:first-child th { border-top-left-radius:13px; }
+#ai-section .form-table tr:last-child th { border-bottom-left-radius:13px; }
+.setup-win #ai-section > .section-head:first-child { display:none; }   /* the window title already says AI 연결 */
+/* SETUP-WIN-01 (owner 2026-12-08 「가로 스크롤 안생기게 길게 빼줘」): in the 기본 설정 window the roster has no
+   sideways scroll and no 440px box: the table takes the screen's width and grows down (the window body scrolls).
+   The short columns get narrower so the two email columns share the rest. */
+.setup-win .roster-scroll { overflow:visible; max-height:none; }
+.setup-win .roster-table { min-width:0; }
+.setup-win .roster-table th { top:-1px; }
+.setup-win .roster-table th:first-child, .setup-win .roster-table td:first-child { width:52px; }
+.setup-win .roster-table th:nth-child(2) { width:96px; }
+.setup-win .roster-table th:nth-child(4) { width:84px; }
+.setup-win .roster-table th:nth-child(5) { width:72px; }

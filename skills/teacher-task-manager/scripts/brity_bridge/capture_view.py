@@ -51,6 +51,14 @@ _REFUSED = frozenset({"rejected", "refused", "not-registered"})
 _PERMISSION_CODE = "GOOGLE_PERMISSION_REQUIRED"
 
 NOTICE_PLACE_TEXT = pipeline.NOTICE_QUEUED_NOTE
+# NOTES-WIN-01: the [다시 분석] result sentences as earlier versions saved them (reanalyze.py, note_files.py).
+_OLD_AGAIN_TEXT = "요약정리를 다시 만들지 못했어요. [다시 분석]을 다시 눌러 주세요."
+_AGAIN_TEXT = "요약정리를 다시 만들지 못했어요. [더보기] → [다시 분석]을 다시 눌러 주세요."
+_OLD_FILE_TEXTS = tuple((old, old.replace("[다시 분석]", "[더보기] → [다시 분석]")) for old in (
+    "첨부파일을 내려받지 못했어요. [다시 분석]을 다시 누르면 멈춘 곳부터 이어서 내려받아요.",
+    "Google Drive가 응답하지 않아 첨부파일 내려받기를 멈췄어요. [다시 분석]을 다시 누르면 멈춘 곳부터 이어서 내려받아요.",
+    "짧은 시간에 내려받기 요청이 너무 많아 첨부파일 내려받기를 멈췄어요. 잠시 뒤 [다시 분석]을 다시 눌러 주세요.",
+))
 # Sentences saved by earlier versions name sheet tabs that no longer exist (C11). The saved row stays as it is.
 _LEGACY_SENTENCES = (
     (
@@ -59,7 +67,15 @@ _LEGACY_SENTENCES = (
         NOTICE_PLACE_TEXT,
     ),
     # The two buttons of the 등록내역 tab were renamed (owner 2026-12-02); older saved sentences name them.
-    (f"[{reregister.RECORD_TAB}] 탭의 [다시 등록하기]를 다시 눌러 주세요", reregister.BUTTON_GUIDE),
+    (f"[{reregister.OLD_RECORD_TAB}] 탭의 [다시 등록하기]를 다시 눌러 주세요", reregister.BUTTON_GUIDE),
+    # NOTES-WIN-01 (owner 2026-12-08): the 도우미 window has menu rows and [더보기] where the note window had tabs and
+    # buttons. Saved sentences that name the old places are shown with the new ones.
+    (reregister.OLD_BUTTON_GUIDE, reregister.BUTTON_GUIDE),
+    (pipeline.OLD_NOTICE_QUEUED_NOTE, NOTICE_PLACE_TEXT),
+    # HOME-CARDS-01: Home has no notes list; the sentence names the 도우미 window's list.
+    (pipeline.OLD_RESULT_UNKNOWN_TEXT, pipeline.RESULT_UNKNOWN_TEXT),
+    (_OLD_AGAIN_TEXT, _AGAIN_TEXT),
+    *_OLD_FILE_TEXTS,
 )
 _ORIGINAL_MISSING = {
     "missing": "이 기록은 메시지 원문이 저장되지 않았어요.",
@@ -1024,7 +1040,7 @@ def _lead(latest, delivery, unread: bool, retryable: bool, ai_wait: str = "") ->
         return None
     if latest.get("ok") is True:
         return None
-    guide = (f"[{reregister.RECORD_TAB}]의 [못 한 등록만 다시 보내기]를 누르면 실패한 항목만 다시 등록해요."
+    guide = (f"[{reregister.RECORD_TAB}]의 [더보기] → [못 한 등록만 다시 보내기]를 누르면 실패한 항목만 다시 등록해요."
              if retryable else _shown_text(latest.get("retry")))
     text = "\n".join(part for part in (_shown_text(latest.get("reason")), guide) if part)
     return {"tone": "bad", "text": text} if text else None
@@ -1181,7 +1197,7 @@ _OFF_LABELS = {
     "student_notices": "학생 안내 초안",
 }
 _OFF_FIXED_NOTE = "꺼 둔 종류는 나중에 켜도 이미 처리한 이 메시지에는 추가로 만들지 않아요."
-_OFF_AGAIN_NOTE = "[연결] → Brity 메신저에서 켠 뒤 같은 쪽지에서 단축키를 다시 누르면 등록해요."
+_OFF_AGAIN_NOTE = "[기본 설정 → 메신저 내 단축키 입력 후 생성]에서 켠 뒤 같은 쪽지에서 단축키를 다시 누르면 등록해요."
 
 
 def _off_lines(document, latest, has_items: bool) -> list[str]:

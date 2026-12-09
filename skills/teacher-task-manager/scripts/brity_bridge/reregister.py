@@ -40,10 +40,14 @@ REASON_AI_WAIT = "AI 대기 중이에요"
 REASON_REGISTERED = "이미 등록했어요"
 REASON_PARTIAL = "일부는 이미 등록했어요"
 # MSG-NAMES-01: the third tab of the 처리한 메시지 window, as app.js CAP_NAMES.recordTab writes it.
-RECORD_TAB = "Google Calendar & Tasks 등록내역"
+# NOTES-WIN-01 (owner 2026-12-08): the 등록내역 view of the 도우미 window is a menu row, not a tab, and its name lost
+# 「Google」 and 「&」. OLD_* keep the earlier wording so sentences saved by earlier versions can be shown in the new one.
+RECORD_TAB = "등록내역 Calendar · Tasks"
+OLD_RECORD_TAB = "Google Calendar & Tasks 등록내역"
 # MSG-TAB-BUTTONS-01 (owner 2026-11-27): [다시 등록하기] is drawn only on that tab, so a sentence that sends the
 # teacher to the button names the tab too (C11). One wording for the window and for the run's own record.
-BUTTON_GUIDE = f"[{RECORD_TAB}] 탭의 [AI로 처음부터 다시 등록]을 다시 눌러 주세요"
+BUTTON_GUIDE = f"[{RECORD_TAB}]의 [AI로 처음부터 다시 등록]을 다시 눌러 주세요"
+OLD_BUTTON_GUIDE = f"[{OLD_RECORD_TAB}] 탭의 [AI로 처음부터 다시 등록]을 다시 눌러 주세요"
 REASON_DELIVERY = f"[{RECORD_TAB}]에서 확인해 주세요"
 REASON_NOTHING = "등록할 항목이 없어요"
 REASON_UNSAVED = "원문이 저장되지 않았어요"
@@ -52,7 +56,7 @@ REASON_NOT_FAILED = "등록 못 함인 메시지만 다시 등록해요"
 
 # What the helper says when it does not run the note (status window and the window's last result).
 HELPER_OFF_TEXT = ("메신저 단축키 도우미가 꺼져 있어 다시 등록하지 못했어요. "
-                   "Teacher Manager의 [설정]에서 [메신저 단축키 다시 켜기]를 누른 뒤 다시 눌러 주세요.")
+                   "Teacher Manager의 [기본 설정 → 동작 · 단축키 설정]에서 [메신저 단축키 다시 켜기]를 누른 뒤 다시 눌러 주세요.")
 ALREADY_TEXT = "이미 등록한 메시지예요. 다시 등록하지 않았어요."
 AI_WAIT_TEXT = "AI가 붐벼 잠시 뒤 스스로 다시 시도하는 중이에요. 다시 등록하지 않았어요."
 NOT_FAILED_TEXT = "등록하지 못한 메시지가 아니어서 다시 등록하지 않았어요."

@@ -52,6 +52,7 @@ from dashboard import engine
 from dashboard import external_url
 from dashboard import problem_guidance
 from dashboard import server_session
+from dashboard import tool_windows
 from dashboard import version
 
 SETUP_STATE_NAME = "setup-state.json"
@@ -556,10 +557,14 @@ _SESSION_GLOBAL = _SESSION_TRANSITIONS | frozenset({
     "log_attendance_ui_event",
     # VOICE-WINH-01: sends Win+H to this program's own front window; no account data is read or written.
     "voice_typing_press",
+    # LEFT-MENU-02: Ctrl+P to this program's own front window (the Google Docs frame prints itself).
+    "report_print_press",
     # CHAT-IMAGE-01: a screenshot of the card the page itself drew; no account data is read.
     "capture_card_images", "save_card_images",
     # NEIS-SAVE-01: the month the page drew, saved where the teacher chooses; no account data is read.
     "neis_save", "neis_open_folder",
+    # WIN-TOOL-01: opening, fronting and closing this program's own windows; no account data is read or written.
+    "open_tool_window", "tool_window_start", "close_tool_window", "close_tool_windows", "focus_home_window",
 })
 # AI-SHOWN-01: progress token of a running [AI로 입력] press -> "Claude (opus)" (memory only).
 _AI_INPUT_LABELS: dict[str, str] = {}
@@ -904,7 +909,7 @@ def guarded(method):
                         if name in _SESSION_EMPTY_READS and state.get("phase") == "signed_out":
                             return self._signed_out_read(name, request_token)
                         if name not in _SESSION_READS:
-                            raise account_sessions.AccountSessionError("설정에서 Google 연결을 확인한 뒤 다시 진행해 주세요.")
+                            raise account_sessions.AccountSessionError("[기본 설정 → Google 계정 로그인]에서 Google 연결을 확인한 뒤 다시 진행해 주세요.")
                 result = _ok(method(self, *args, **kwargs))
                 try:
                     current_token = account_sessions.token(self._account_root)
@@ -1581,6 +1586,7 @@ class Api:
             try:
                 import webview
 
+                tool_windows.close_all(webview)
                 for window in list(webview.windows):
                     window.destroy()
             except Exception:  # noqa: BLE001 - 닫기 실패는 설치기가 대신 닫아준다
@@ -1588,6 +1594,43 @@ class Api:
 
         threading.Timer(0.4, _close).start()
         return True
+
+    @guarded
+    def open_tool_window(self, kind="", jump=None):
+        """WIN-TOOL-01: open 출결관리 as its own window, or bring the open one to the front."""
+        import webview
+
+        if kind not in tool_windows.TOOLS:
+            raise ScreenSafeError("이 창을 열지 못했어요.")
+        return tool_windows.open_tool(webview, self, kind, jump)
+
+    @guarded
+    def tool_window_start(self, kind=""):
+        """WIN-TOOL-01: what a tool window's page opens on, asked once by that page."""
+        return tool_windows.start(kind)
+
+    @guarded
+    def close_tool_window(self, kind=""):
+        """WIN-TOOL-01: the tool page finished leaving (the open row is saved); its window closes."""
+        import webview
+
+        kind = kind or tool_windows.calling_kind()
+        threading.Timer(0.05, lambda: tool_windows.close_tool(webview, kind)).start()
+        return {"closing": bool(kind)}
+
+    @guarded
+    def close_tool_windows(self):
+        """WIN-TOOL-01: Home closes every tool window when the account on screen ends or changes (C6·C8)."""
+        import webview
+
+        return {"closed": tool_windows.close_all(webview)}
+
+    @guarded
+    def focus_home_window(self):
+        """WIN-TOOL-01: a tool window sent the teacher to a card that lives on Home."""
+        import webview
+
+        return {"focused": tool_windows.focus_home(webview)}
 
 
     @guarded
@@ -1837,6 +1880,7 @@ class Api:
                     switched = account_sessions.activate_verified(self._account_root, email, explicit_login=True)
                     if switched.get("changed"):
                         self._reset_account_results()  # Nothing of this answer is stored yet to revoke.
+                        self._clear_webview_cookies()
                     self._server_session_client().adopt_signin(answer, flow.device_id)
                     account_sessions.record_subject_key(self._account_root, email, answer["subjectKey"])
                     flow.forget_answer()
@@ -1906,6 +1950,7 @@ class Api:
                         account_sessions.begin_logout(self._account_root)
                         account_sessions.complete_logout(self._account_root)
                         self._reset_account_results()
+                        self._clear_webview_cookies()
                     session = account_sessions.read_state(self._account_root)
                 except account_sessions.AccountSessionStorageError as error:
                     self._local_settings_error = local_settings_error = str(error)
@@ -2563,9 +2608,10 @@ class Api:
         reply = call("/v1/data/export", {})
         if reply.get("status") != 200 or not isinstance((reply.get("body") or {}).get("years"), list):
             raise ScreenSafeError("전체 자료를 불러오지 못했어요. 잠시 뒤 다시 해 주세요.")
-        if not webview.windows:
+        asking = tool_windows.calling_window(webview)
+        if asking is None:
             raise ScreenSafeError("저장할 창을 확인하지 못했어요.")
-        selected = webview.windows[0].create_file_dialog(webview.FileDialog.SAVE, save_filename="출결 전체 자료.xlsx", file_types=("Excel (*.xlsx)",))
+        selected = asking.create_file_dialog(webview.FileDialog.SAVE, save_filename="출결 전체 자료.xlsx", file_types=("Excel (*.xlsx)",))
         if not selected:
             return {"saved": False}
         if account_sessions.token(self._account_root) != token:
@@ -2932,6 +2978,23 @@ class Api:
             return {}
         return {"timeout_seconds": float(timeout)}
 
+    @staticmethod
+    def _clear_webview_cookies():
+        # LEFT-MENU-02 (2026-12-09): the window keeps its WebView profile so the Google sign-in made in the
+        # 출결 신고서 만들기 document pane survives a restart. That sign-in must not outlive a confirmed Teacher Manager
+        # sign-out or a change of account (ACCT-01), so the cookies of the shared profile go here. Best effort: a
+        # failure leaves the pane signed in and never stops the sign-out.
+        try:
+            import webview
+            for window in list(getattr(webview, "windows", None) or []):
+                try:
+                    window.clear_cookies()
+                    return
+                except Exception:  # noqa: BLE001 - try the next window
+                    continue
+        except Exception:  # noqa: BLE001 - no WebView (tests, tools)
+            pass
+
     @guarded
     def gws_logout(self):
         with engine.attendance_remote_work_lock(
@@ -2940,6 +3003,7 @@ class Api:
             account_sessions.begin_logout(self._config_dir)
             self._reset_account_results()
             account_sessions.complete_logout(self._config_dir)
+            self._clear_webview_cookies()
             self._session_ended_code = ""
             message = "Teacher Manager에서 로그아웃했어요."
             if self._server_revocation_unconfirmed:
@@ -3405,10 +3469,11 @@ class Api:
             if not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data) > 5 * 1024 * 1024:
                 raise ScreenSafeError("이미지를 저장하지 못했어요.")
             pictures.append(data)
-        if not webview.windows:
+        asking = tool_windows.calling_window(webview)
+        if asking is None:
             raise ScreenSafeError("저장할 창을 확인하지 못했어요.")
         stem = "".join(ch for ch in str(name or "")[:40] if ch.isalnum() or ch in " -_()").strip() or "학부모 안내"
-        selected = webview.windows[0].create_file_dialog(webview.FileDialog.SAVE, save_filename=stem + ".png", file_types=("PNG (*.png)",))
+        selected = asking.create_file_dialog(webview.FileDialog.SAVE, save_filename=stem + ".png", file_types=("PNG (*.png)",))
         if not selected:
             return {"saved": 0}
         path = Path(selected if isinstance(selected, str) else selected[0])
@@ -3434,11 +3499,12 @@ class Api:
         import webview
         if kind not in ("xlsx", "pdf"):
             raise ScreenSafeError("저장할 파일 종류를 확인하지 못했어요.")
-        if not webview.windows:
+        asking = tool_windows.calling_window(webview)   # WIN-TOOL-01: the window that asked, not the first one
+        if asking is None:
             raise ScreenSafeError("저장할 창을 확인하지 못했어요.")
         stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", str(name or ""))[:120].strip().rstrip(".") or "출결 (나이스 모양)"
         label = "Excel (*.xlsx)" if kind == "xlsx" else "PDF (*.pdf)"
-        selected = webview.windows[0].create_file_dialog(webview.FileDialog.SAVE, save_filename=f"{stem}.{kind}", file_types=(label,))
+        selected = asking.create_file_dialog(webview.FileDialog.SAVE, save_filename=f"{stem}.{kind}", file_types=(label,))
         if not selected:
             return {"saved": False}
         path = Path(selected if isinstance(selected, str) else selected[0])
@@ -3449,7 +3515,7 @@ class Api:
                 engine.write_neis_xlsx(path, doc)
             else:
                 try:
-                    reply = _card_devtools(webview.windows[0], "Page.printToPDF", {
+                    reply = _card_devtools(asking, "Page.printToPDF", {
                         "printBackground": True, "preferCSSPageSize": True, "displayHeaderFooter": False,
                         "paperWidth": 8.27, "paperHeight": 11.69, "marginTop": 0.39, "marginBottom": 0.39,
                         "marginLeft": 0.39, "marginRight": 0.39}, timeout=60.0)
@@ -3490,6 +3556,13 @@ class Api:
         return presser()
 
     @guarded
+    def report_print_press(self):
+        """LEFT-MENU-02 [인쇄] of 출결 신고서 만들기: Ctrl+P into the Google Docs frame the page focused."""
+        from brity_bridge import voice_typing_win
+
+        return voice_typing_win.press_print()
+
+    @guarded
     def neis_open_folder(self):
         """NEIS-SAVE-01 [폴더 열기]: Explorer on the folder of the file this window just saved, with it selected."""
         path = getattr(self, "_neis_saved", None)
@@ -3508,9 +3581,10 @@ class Api:
         """
         try:
             import webview
-            if not webview.windows:
+            asking = tool_windows.calling_window(webview)   # WIN-TOOL-01: the card is in the window that asked
+            if asking is None:
                 raise CardCaptureError("no-window")
-            return {"images": capture_card_pictures(webview.windows[0], clips, scale)}
+            return {"images": capture_card_pictures(asking, clips, scale)}
         except CardCaptureError as error:
             return {"images": [], "failed": str(error)}
         except Exception as error:  # noqa: BLE001 - the fallback in the page takes over

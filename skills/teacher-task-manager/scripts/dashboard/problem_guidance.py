@@ -86,7 +86,7 @@ _GUIDANCE = {
     KIND_GOOGLE_READ: Guidance(
         reason="Google 자료를 읽어 오지 못했어요.",
         steps=(
-            "설정에서 Google 로그인 상태를 확인하고, 읽으려던 Google 자료가 현재 어떻게 보이는지 확인해 주세요.",
+            "[기본 설정 → Google 계정 로그인]에서 Google 로그인 상태를 확인하고, 읽으려던 Google 자료가 현재 어떻게 보이는지 확인해 주세요.",
             _PRESERVE_STEP,
         ),
         actions=(recovery.IssueAction("settings", "설정 열기"),),
@@ -120,7 +120,7 @@ _GUIDANCE = {
     KIND_LOGIN: Guidance(
         reason="Google 계정 로그인이 필요해요.",
         steps=(
-            "설정에서 Google 계정으로 로그인해 주세요.",
+            "[기본 설정 → Google 계정 로그인]에서 Google 계정으로 로그인해 주세요.",
             "로그인이 끝나면 프로그램이 자동으로 이어서 진행해요.",
         ),
         actions=(recovery.IssueAction("google-login", "Google 로그인 설정 열기"),),
@@ -156,7 +156,7 @@ _FINAL_GUIDANCE = {
     KIND_LOGIN: Guidance(
         reason="Google 로그인을 끝내지 못했어요.",
         steps=(
-            "설정에서 현재 Google 로그인 상태를 확인해 주세요.",
+            "[기본 설정 → Google 계정 로그인]에서 현재 Google 로그인 상태를 확인해 주세요.",
             _PRESERVE_STEP,
         ),
         actions=(recovery.IssueAction("google-login", "Google 로그인 설정 열기"),),

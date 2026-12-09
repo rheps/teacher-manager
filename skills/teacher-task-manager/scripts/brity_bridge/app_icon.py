@@ -90,3 +90,20 @@ def apply_to_window(title: str, *, find_window=None, send_message=None, load_ima
             send_message(hwnd, WM_SETICON, kind, handle)
             changed = True
     return changed
+
+
+def apply_to_hwnd(hwnd, *, path=None, send_message=None, load_image=None) -> bool:
+    """WIN-TOOL-01: 창 핸들을 아는 창(출결관리 같은 도구 창)에 그 창의 아이콘을 건다. path가 없으면 우리 로고."""
+    if not hwnd:
+        return False
+    if send_message is None:
+        if sys.platform != "win32":
+            return False
+        send_message = _user32().SendMessageW
+    changed = False
+    for kind, size in ((ICON_SMALL, 16), (ICON_BIG, 48)):
+        handle = load_hicon(size, load_image=load_image, path=path)
+        if handle:
+            send_message(hwnd, WM_SETICON, kind, handle)
+            changed = True
+    return changed
