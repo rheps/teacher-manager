@@ -300,7 +300,7 @@ def cancel_ai_cli_login(config_dir: Path, provider: str) -> dict:
 def set_ai_cli_auto_update(config_dir: Path, enabled) -> dict:
     """The box 새 버전이 나오면 자동으로 업데이트: this one value is saved and read back."""
     if not isinstance(enabled, bool):
-        raise ValueError("자동 업데이트 선택이 올바르지 않아요")
+        raise ValueError("CLI 자동 업데이트 선택이 올바르지 않아요")
     settings_path = paths.settings_path(Path(config_dir))
     saved = load_settings(settings_path)
     saved.ai_cli_auto_update = enabled
@@ -1365,7 +1365,7 @@ def save_and_verify_messenger(
 
 
 def save_gemini(config_dir: Path, updates: dict, *, push_key=None) -> dict:
-    checked = _checked_updates(updates, AI_FIELDS, "AI 연결")
+    checked = _checked_updates(updates, AI_FIELDS, "개인 구독 중인 AI 연결")
     settings_path = paths.settings_path(Path(config_dir))
     candidate = load_settings(settings_path)
     if "gemini_api_key" in checked and not isinstance(checked["gemini_api_key"], str):

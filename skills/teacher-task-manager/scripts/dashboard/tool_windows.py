@@ -151,9 +151,13 @@ def watch_home(webview, window) -> None:
 
 
 def _initial_size():
+    """(width, height, x, y). TOOL-WIN-PLACE-01 (owner 2026-12-09 「출결이든 메신저도우미든, 켜면, 화면 아래로 내려가있는
+    창 일부가 있네」): without x/y Windows cascaded each new window 26px further down, so after a few openings its bottom
+    went under the taskbar. The window is put in the middle of the work area, like Home (HOME-FIXED-01); x/y stay None
+    (Windows decides) only when the work area cannot be read."""
     width, height = TOOL_WINDOW_WIDTH, TOOL_WINDOW_HEIGHT_FALLBACK
     if sys.platform != "win32":
-        return width, height
+        return width, height, None, None
     try:
         import ctypes
         from ctypes import wintypes
@@ -170,9 +174,12 @@ def _initial_size():
                 height = max(TOOL_WINDOW_MIN_SIZE[1], round(usable_h * TOOL_WINDOW_HEIGHT_RATIO))
             if usable_w > 0:
                 width = max(TOOL_WINDOW_MIN_SIZE[0], min(width, round(usable_w)))
+            if usable_w > 0 and usable_h > 0:
+                left, top = area.left / scale, area.top / scale
+                return width, height, round(left + max(0, (usable_w - width) / 2)), round(top + max(0, (usable_h - height) / 2))
     except Exception:  # noqa: BLE001 - the fallback size opens too
         pass
-    return width, height
+    return width, height, None, None
 
 
 def _front(window) -> None:
@@ -201,10 +208,10 @@ def open_tool(webview, api, kind, jump=None) -> dict:
             _open.pop(spec.kind, None)
             entry = None
         if entry is None:
-            width, height = _initial_size()
+            width, height, x, y = _initial_size()
             window = webview.create_window(
                 spec.title, url=str(WEB_DIR / spec.page), js_api=ToolApi(api, spec.kind),
-                width=width, height=height,
+                width=width, height=height, x=x, y=y,
                 min_size=(TOOL_WINDOW_MIN_SIZE[0], min(TOOL_WINDOW_MIN_SIZE[1], height)),
             )
             entry = _Open(spec=spec, window=window, jump=jump)

@@ -35,3 +35,13 @@ They ship unchanged in scripts/dashboard/web/vendor/
 (_internal/dashboard/web/vendor/ in the installed program), beside their
 complete license texts preact-10.29.8-LICENSE-MIT.txt and
 htm-3.1.1-LICENSE-Apache-2.0.txt.
+
+Teacher Manager includes Hancom's 한글 automation security module
+(FilePathCheckerModuleExample.dll, from 보안모듈(Automation).zip on the official
+developer page https://developer.hancom.com/hwpautomation), unchanged, at
+assets/hwp/ (_internal/assets/hwp/ in the installed program).  The installer
+registers it for the current Windows user under
+HKCU\Software\HNC\HwpAutomation\Modules so 한글 can open e-mail attachments
+for reading without asking each time; uninstalling removes that value.
+
+Hancom does not sponsor or endorse Teacher Manager.

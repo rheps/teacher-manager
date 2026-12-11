@@ -265,7 +265,7 @@ def _ai_key_check(deps: DoctorDeps, bridge_settings, provider: str) -> CheckResu
     return CheckResult("connect.gemini-key", label, False, detail, fix, **common)
 
 
-AI_MODEL_FIX = "Teacher Manager의 [기본 설정 → AI 연결]에서 [모델 목록 새로 받기]를 누른 뒤 AI 모델을 골라 주세요."
+AI_MODEL_FIX = "Teacher Manager의 [기본 설정 → 개인 구독 중인 AI 연결]에서 [모델 목록 새로 받기]를 누른 뒤 AI 모델을 골라 주세요."
 
 
 def _ai_model_check(bridge_settings, settings_path: Path) -> CheckResult | None:
@@ -273,6 +273,8 @@ def _ai_model_check(bridge_settings, settings_path: Path) -> CheckResult | None:
     list this PC fetched): every analysis would end with model-unavailable. Saved settings and
     the cached list only, no request. The two earlier Gemini ids need no list."""
     provider = normalize_ai_provider(getattr(bridge_settings, "ai_provider", "gemini"))
+    if provider == "gemini":
+        return None  # the free path draws no model or key row any more (개인 구독 중인 AI 연결, owner 2026-12-11)
     if not str(getattr(bridge_settings, f"{provider}_api_key", "") or "").strip():
         return None  # no key is the optional key row's business
     model = getattr(bridge_settings, f"{provider}_model", "")
@@ -294,7 +296,7 @@ def _ai_cli_check(provider: str) -> CheckResult:
 
     name = ai_cli.LABELS[provider]
     common = {"card": "connect", "tab": "ai", "target": f"{provider}_status"}
-    where = "Teacher Manager의 [기본 설정 → AI 연결]"  # SETUP-WIN-01
+    where = "Teacher Manager의 [기본 설정 → 개인 구독 중인 AI 연결]"  # SETUP-WIN-01
     form = ai_cli.installed_form(provider)
     # A [확인] older than this is not evidence of the state now: the row goes back to grey (C6, C8).
     state = (ai_cli.cached_status(provider, max_age=AI_CLI_CHECK_MAX_AGE_SECONDS) or {}).get("state")
@@ -310,19 +312,34 @@ def _ai_cli_check(provider: str) -> CheckResult:
                            f"{where}에서 [로그인하러 가기]를 눌러 주세요.", **common)
     if state == "ready":
         return CheckResult("connect.gemini-key", name, True, "설치됨 · 로그인됨", **common)
-    return CheckResult("connect.gemini-key", name, None, f"설치되어 있어요. 로그인 상태는 {where}를 열면 확인해요.", **common)
+    return CheckResult("connect.gemini-key", name, None, f"설치되어 있어요. 로그인 상태는 {where}을 열면 확인해요.", **common)
 
 
-def _gemini_check(deps: DoctorDeps, bridge_settings) -> CheckResult:
+def _note_ai_both(identity: dict | None) -> bool:
+    """NOTE-AI-KEYS-01: this /v1/me answer says the server holds both 쪽지 AI keys (요약정리 and 등록)."""
+    note_ai = (identity or {}).get("noteAi")
+    return isinstance(note_ai, dict) and note_ai.get("summary") is True and note_ai.get("register") is True
+
+
+def _gemini_check(deps: DoctorDeps, bridge_settings, identity: dict | None = None) -> CheckResult | None:
     provider = getattr(bridge_settings, "ai_provider", "gemini")
     if provider in CLI_PROVIDERS:
         return _ai_cli_check(provider)
     if provider in ("openai", "anthropic"):
         return _ai_key_check(deps, bridge_settings, provider)
+    # Owner 2026-12-11 (개인 구독 중인 AI 연결): the free path ("gemini") is Teacher Manager's own AI and the screen
+    # draws no Gemini key box any more (AI-KEY-LOCK-01 keeps the stored key and its code). A row here would ask for a
+    # key the teacher can no longer enter, so the free path has no row and no colour (C6, C11).
+    if provider == "gemini":
+        return None
     key_status, key_detail = deps.gemini_checker(
         bridge_settings.gemini_api_key, bridge_settings.gemini_model
     )
     common = {"card": "connect", "tab": "ai", "target": "gemini_api_key"}
+    if key_status == "missing" and _note_ai_both(identity):
+        # The server sends both jobs with the admin's keys: no key is asked of this PC. No row, so no colour:
+        # nothing here confirms the server's keys work (C6).
+        return None
     if key_status == "unchecked":
         return CheckResult("connect.gemini-key", "Gemini API key", None, key_detail, **common)
     if key_status == "ok":
@@ -358,7 +375,9 @@ def run_doctor_checks(
     results.extend(_identity_checks(profile))
 
     bridge_settings = load_settings(paths.settings_path(config_dir))
-    results.append(_gemini_check(deps, bridge_settings))
+    ai_row = _gemini_check(deps, bridge_settings, identity)
+    if ai_row is not None:
+        results.append(ai_row)
     model_row = _ai_model_check(bridge_settings, paths.settings_path(config_dir))
     if model_row is not None:
         results.append(model_row)

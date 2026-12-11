@@ -124,7 +124,9 @@
 # card signs in on Home without opening settings, Google-style sign-in button, no log-out-all-other-PCs button.
 # v5.12: 출결 신고서 opens in its own Google Docs window (full editor), compact 신고서 page, the 도우미 note
 # title heads its first card, note body centred between menu and list, thin scrollbars, one row per PC.
-APP_VERSION = "5.12"
+# v5.13: record sheet [+] popup, right-click date change and drag to another day, 개인 구독 중인 AI 연결,
+# admin key [키 확인], goedu.kr sign-in only, smaller home cards, link popup, AI-off keeps notes, WebView cache.
+APP_VERSION = "5.13"
 
 BRANDING = {
     "name": "Teacher Manager",

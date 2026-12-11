@@ -65,6 +65,7 @@ from brity_bridge.message_operation import MessageOperationBusy, message_operati
 FIRST_WAIT = 60.0          # after the helper's start (the folder backfill starts at 45 s and goes first)
 POLL = 30.0                # how often sign-in and idleness are looked at
 LIST_PAUSE = 2.2           # between two pages of the list (under 30 requests a minute)
+VIEW_UPLOADS_PER_PASS = 10  # PHONE-STAGES-01: records sent again for the phone's screen text alone, a sweep
 SWEEP_EVERY = 300.0        # how often this PC's own changed notes are looked for after the pass (local files only)
 FRESH = note_drive.BACKFILL_FRESH
 MAX_LIST_PAGES = 200       # 20,000 records
@@ -940,16 +941,20 @@ def _stamp(config_dir: Path, state_dir: Path, source_hash: str, row_count: int) 
 
     return (changed_at(message_archive.message_path(state_dir, source_hash)),
             changed_at(config_dir / "brity-bridge" / "outbox" / f"{source_hash}.json"),
-            changed_at(note_drive.record_path(config_dir, source_hash)), row_count)
+            changed_at(note_drive.record_path(config_dir, source_hash)), row_count,
+            # PHONE-STAGES-01: an AI reason for a line (REG-REASON-AI-01) changes the phone's screen text too
+            changed_at(state_dir / "reg-reasons" / f"{source_hash}.json"))
 
 
 def sweep(config_dir, token, stop, idle=None, memo: dict | None = None, client=None) -> dict:
     """Write the records of the notes this PC changed since it last wrote them (a registration result that came a
     minute after the press, a decision, a repeated press). Only this PC's files are read to find them; the server
     is asked only for a note that did change. Stops like a pass. Never raises."""
+    from brity_bridge import capture_view   # (capture_view imports this module)
+
     config_dir = Path(config_dir)
     memo = memo if memo is not None else {}
-    counts = {"written": 0, "stop": ""}
+    counts = {"written": 0, "views": 0, "stop": ""}
     try:
         counts["stop"] = _live(config_dir, token, stop)
         if counts["stop"]:
@@ -957,6 +962,7 @@ def sweep(config_dir, token, stop, idle=None, memo: dict | None = None, client=N
         state_dir = paths.bridge_state_dir(config_dir)
         owner = _owner(config_dir, token)
         rows_all = None
+        later: list[tuple[str, int]] = []   # notes whose content is what this PC wrote: their phone text is looked at last
         for note, (document, found) in _local_notes(state_dir).items():
             if found != "saved" or (owner is not None and document.get("account_owner") != owner):
                 continue
@@ -970,7 +976,7 @@ def sweep(config_dir, token, stop, idle=None, memo: dict | None = None, client=N
             if not isinstance(state.get("rev"), int) or state.get("adopting") or not _folder_ready(config_dir, note):
                 continue   # never written or taken yet: the pass at the next start does that, not this
             if not _changed(config_dir, note, document, rows):
-                memo[note] = stamp
+                later.append((note, len(rows)))
                 continue
             while idle is not None and not idle():
                 if stop.wait(5.0):
@@ -998,6 +1004,48 @@ def sweep(config_dir, token, stop, idle=None, memo: dict | None = None, client=N
             if stop.wait(note_drive.BACKFILL_PAUSE):
                 counts["stop"] = "helper-closing"
                 break
+        # PHONE-STAGES-01: after the content writes, the notes whose phone screen text alone changed (a registration
+        # answer, an AI reason, or the first upload after this version came): at most VIEW_UPLOADS_PER_PASS a sweep,
+        # BACKFILL_PAUSE apart, only while the server serves the phone app. The rest wait for the next sweep.
+        for note, row_count in later:
+            if counts["stop"] or counts["views"] >= VIEW_UPLOADS_PER_PASS:
+                break
+            stamp = _stamp(config_dir, state_dir, note, row_count)
+            try:
+                due = note_drive.view_due(config_dir, note)
+            except capture_view.ViewBusy:
+                continue   # in use now: looked at again at the next sweep (no memo)
+            except Exception:  # noqa: BLE001 - one note whose screen cannot be made does not stop the others
+                memo[note] = stamp
+                continue
+            if not due:
+                memo[note] = stamp
+                continue
+            while idle is not None and not idle():
+                if stop.wait(5.0):
+                    break
+            counts["stop"] = _live(config_dir, token, stop)
+            if counts["stop"] or note_drive._backfill_busy(config_dir, note):
+                if counts["stop"]:
+                    break
+                continue
+            if client is None:
+                client, why = note_drive._client(config_dir)
+                if client is None:
+                    counts["stop"] = why
+                    break
+            if not note_drive.record_feature(config_dir, client) or not note_drive.phone_feature(config_dir, client):
+                break   # (no stop: the content writes above are not undone by an older server)
+            result = note_drive.write_record(config_dir, note, client, mark="restore sweep ")
+            if result.startswith("stop:"):
+                counts["stop"] = result[5:] or "stopped"
+                break
+            memo[note] = _stamp(config_dir, state_dir, note, row_count)
+            if result == "written-view":
+                counts["views"] += 1
+                if stop.wait(note_drive.BACKFILL_PAUSE):
+                    counts["stop"] = "helper-closing"
+                    break
     except Exception as error:  # noqa: BLE001
         counts["stop"] = f"error-{type(error).__name__}"
     return counts

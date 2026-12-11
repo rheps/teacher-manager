@@ -37,7 +37,7 @@ from brity_bridge.settings import CLI_DEFAULT_MODEL, CLI_PROVIDERS
 # Model names offered on the screen. A fixed list with its date: neither program has a command
 # that lists the models a signed-in plan may use. Read the two pages again with the price pages
 # (AI-PROVIDER-01 periodic check) and update MODEL_TABLE_DATE in the same change.
-MODEL_TABLE_DATE = "2026-12-09"
+MODEL_TABLE_DATE = "2026-12-11"
 MODEL_TABLE_STALE_DAYS = 60
 MODEL_PAGES = {
     "claude_cli": "https://code.claude.com/docs/en/model-config",
@@ -949,7 +949,7 @@ def failure_message(reason: str, provider: str, detail: str = "", capture: bool 
     spec = _SPECS.get(provider)
     if spec is None:
         return None
-    name, where = spec["name"], "[기본 설정 → AI 연결]"  # SETUP-WIN-01
+    name, where = spec["name"], "[기본 설정 → 개인 구독 중인 AI 연결]"  # SETUP-WIN-01
     exit_code = re.search(r"exit (-?\d+)", detail or "")
     reset = re.search(r"reset (\d{1,6})m\b", detail or "")
     minutes = int(reset.group(1)) if reset else 0

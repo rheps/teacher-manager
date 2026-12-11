@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from brity_bridge import atomic_io, account_sessions, capture_store, drive_attachments, message_archive, paths, screen_read, status_log
-from brity_bridge import ai_provider, note_merge
+from brity_bridge import ai_provider, note_ai_server, note_merge
 from brity_bridge.settings import (
     CLI_PROVIDERS, hotkey_outputs, hotkey_outputs_off, normalize_ai_provider, record_effort_dropped,
 )
@@ -58,8 +58,9 @@ from brity_bridge.proposal_check import (
 )
 
 GEMINI_FAILURE_MESSAGES = {
-    "key-missing": "Gemini API 키가 없습니다. 설정 대시보드에서 키를 넣어 주세요.",
-    "key-invalid": "API 키가 맞지 않습니다. 설정 대시보드에서 키를 다시 확인해 주세요.",
+    # The free path's screen has no key row any more (A4, AI-KEY-LOCK-01), so no screen step is named (C11).
+    "key-missing": "이 컴퓨터에 Gemini API 키가 없어 분석하지 못했어요. 등록하지 않았습니다.",
+    "key-invalid": "이 컴퓨터의 Gemini API 키를 Google이 받지 않았어요. 등록하지 않았습니다.",
     "rate-limited": "Gemini 사용 한도에 도달했어요. 한도가 언제 다시 열리는지는 확인하지 못했습니다. AI Studio에서 사용량을 확인해 주세요.",
     "network": "인터넷 연결(학교 방화벽)을 확인해 주세요.",
     # AI-RETRY-01 (2026-11-26): a 60-second wait that ran out and a Google 500/502/504 were told as "network".
@@ -72,6 +73,22 @@ GEMINI_FAILURE_MESSAGES = {
         "큰 첨부파일의 업로드 결과를 안전하게 확인하지 못했습니다. "
         "같은 파일을 다시 올리지 않았습니다."
     ),
+    # NOTE-AI-KEYS-01: sent through the server's 등록 key (note_ai_server). Not the free-key words.
+    "server-daily-limit": "오늘 쓸 수 있는 쪽지 분석 횟수를 모두 써서 등록하지 않았습니다. "
+                          "내일 같은 메시지에서 단축키를 다시 눌러 주세요.",
+    "key-daily-limit": "관리자가 저장한 AI 키의 오늘 한도를 모두 써서 등록하지 않았습니다. "
+                       "한도는 한국 시간으로 매일 오후 4~5시쯤 다시 채워집니다. 그 뒤 같은 메시지에서 단축키를 다시 눌러 주세요.",
+    "key-refused": "Google이 관리자가 저장한 AI 키를 받지 않아 등록하지 않았습니다. 관리자에게 알려 주세요.",
+    "signed-out": "Teacher Manager에 다시 로그인해 주세요. 등록하지 않았습니다.",
+    "server-refused": "Teacher Manager 서버가 분석 요청을 받지 않아 등록하지 않았습니다.",
+}
+# NOTE-AI-KEYS-01: "timeout" and "network" on the server's path name the server, not the AI or the school's internet
+# (the detail is the transport's error type, note_ai_server).
+SERVER_PATH_MESSAGES = {
+    "NoteAiNoAnswer": "Teacher Manager 서버의 답을 받지 못해 등록하지 않았습니다. "
+                      "잠시 뒤 같은 메시지에서 단축키를 다시 눌러 주세요.",
+    "NoteAiUnreached": "Teacher Manager 서버에 연결하지 못해 등록하지 않았습니다. "
+                       "잠시 뒤 같은 메시지에서 단축키를 다시 눌러 주세요.",
 }
 
 
@@ -86,6 +103,8 @@ def analysis_failure_message(reason: str, provider: str, model: str = "", detail
         return ai_provider.daily_limit_message(model, detail)
     if reason == "overloaded":
         return ai_provider.failure_message(reason, provider)
+    if provider == "gemini" and detail in SERVER_PATH_MESSAGES:
+        return SERVER_PATH_MESSAGES[detail]
     if provider == "gemini" and reason in GEMINI_FAILURE_MESSAGES:
         return GEMINI_FAILURE_MESSAGES[reason]
     return ai_provider.failure_message(reason, provider) or GEMINI_FAILURE_MESSAGES["shape"]
@@ -144,6 +163,16 @@ OUTPUTS_ALL_OFF_MESSAGE = (
     "[기본 설정 → 메신저 내 단축키 입력 후 생성]에서 켤 수 있어요."
 )
 OUTPUTS_ALL_OFF_SUMMARY = "등록은 모두 꺼 둠 (보관만 함)"
+# AI-OFF-01 (owner 2026-12-09 「아무 ai구독도없고 api키를 입력하지않으면 … ai기능만 깔끔하게 안되게하고, 나머지는
+# 되어야할텐데」): no AI to send to (an API company with no key; the teacher's own program is not this). Not a
+# failure: the note is kept with its 원문 and files (Drive as usual), no request is sent and nothing is written that
+# would stop the note being registered once an AI is connected.
+AI_OFF_MESSAGE = (
+    "쪽지를 저장했어요. AI가 연결되지 않아 일정·할 일 등록과 요약정리는 하지 않았어요. "
+    "[기본 설정 → 개인 구독 중인 AI 연결]에서 연결하면 같은 쪽지에서 단축키를 다시 눌러 등록할 수 있어요."
+)
+AI_OFF_SUMMARY = "AI 없이 저장 (AI 연결 안 됨)"
+AI_OFF_REASON = "ai-off"
 OUTPUTS_NOTHING_LEFT_MESSAGE = "켜 둔 종류로는 등록할 것이 없는 메시지입니다. 꺼 둔 종류는 만들지 않았어요."
 OUTPUTS_NOTHING_LEFT_SUMMARY = "등록할 것이 없는 메시지 (꺼 둔 종류는 만들지 않음)"
 ATTACHMENT_HELPER_FAILURE_MESSAGE = (
@@ -154,6 +183,23 @@ ATTACHMENT_HELPER_PORT_MESSAGE = (
     "일정은 등록했지만 첨부파일을 바로 여는 기능을 켜지 못했어요. "
     "파일은 Brity 다운로드 폴더에서 직접 열 수 있습니다."
 )
+
+def _ai_off(bridge_settings, config_dir=None, fetch=False) -> bool:
+    """AI-OFF-01: the chosen AI is a company reached by key and that key is empty (the same test the analysis
+    makes before it would fail with key-missing). The teacher's own signed-in program is never "off" here.
+    NOTE-AI-KEYS-01: with Gemini chosen, the server's 등록 key may send it. `fetch` (the capture itself) may read
+    /v1/me once; without it (the read paths, BOARD-01) only the last answer this program read counts."""
+    from brity_bridge.gemini_analyze import ai_selection
+
+    provider, api_key, _model, _effort = ai_selection(bridge_settings)
+    if provider in CLI_PROVIDERS or api_key:
+        return False
+    if provider == "gemini" and config_dir is not None:
+        if fetch:
+            return note_ai_server.sender(config_dir, "register", "") is None
+        return note_ai_server.covers(config_dir, "register") is False
+    return True
+
 
 @dataclass
 class CaptureContext:
@@ -711,6 +757,7 @@ def _finish(
     attachment_read_methods: tuple[str, ...] = (),
     outputs_off=None,
     outputs_all_off: bool = False,
+    ai_off: bool = False,
     ai_wait_next: int = 0,
 ) -> FlowResult:
     now_text = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -766,6 +813,8 @@ def _finish(
         entry["outputs_off"] = clean_off
     if outputs_all_off:
         entry["outputs_all_off"] = True
+    if ai_off:
+        entry["ai_off"] = True   # AI-OFF-01: kept without an AI (the list says AI 없이 저장)
     if isinstance(run, dict) and run.get("drive_files_off") is True:
         entry["drive_files_off"] = True   # DRIVE-ALWAYS-01: the Drive switch was off for this press
     if ai_wait_next:
@@ -1841,6 +1890,34 @@ def run_capture_flow(
             outputs_all_off=True,
             **_cloud_fields(cloud_rows),
         )
+    elif _ai_off(bridge_settings, config_dir, fetch=True):
+        # AI-OFF-01: as the all-off branch above: no analysis request, no checkpoint and no duplicate record.
+        run["outputs_off"] = list(outputs_off)
+        if _drive_files_on(bridge_settings):
+            _actions, cloud_rows, _client = _with_drive_attachments(
+                config_dir, bridge_settings, record, [], recovery_state, attempt_counts, progress
+            )
+        elif attachment_names:
+            run["drive_files_off"] = True
+        return _finish(
+            config_dir,
+            FlowResult(True, "done", _with_cloud_note(AI_OFF_MESSAGE, cloud_rows), reason=AI_OFF_REASON),
+            record.source_hash,
+            detail="ai=off",
+            summary=AI_OFF_SUMMARY,
+            progress=progress,
+            attachment_count=attachment_count,
+            identity=identity,
+            attachment_names=attachment_names,
+            attachment_analyzed_names=attachment_analyzed_names,
+            attachment_skipped_names=attachment_skipped_names, attachment_unread_names=attachment_unread_names,
+            attachment_read_methods=attachment_read_methods,
+            attachment_link_status="no-calendar" if attachment_names else "",
+            run=run,
+            outputs_off=outputs_off,
+            ai_off=True,
+            **_cloud_fields(cloud_rows),
+        )
     else:
         run["outputs_off"] = list(outputs_off)
         saved_summary_chunks = [
@@ -1917,24 +1994,34 @@ def run_capture_flow(
             except Exception:  # noqa: BLE001 - a failed save must not stop this analysis
                 pass
 
+        # NOTE-AI-KEYS-01: Gemini goes through the server's 등록 key while the server holds one; NOTE_AI_OFF (no key
+        # there now) sends it once more with this PC's own key, as before.
+        note_server = (note_ai_server.sender(config_dir, "register", getattr(bridge_settings, "gemini_api_key", ""))
+                       if ai_company == "gemini" else None)
         try:
-            proposal = run_gemini_analysis_with_recovery(
-                record,
-                {**profile, "hotkey_outputs": dict(outputs)} if outputs_off else profile,
-                bridge_settings,
-                paths.skill_root(),
-                transport=gemini_transport,
-                now=now,
-                on_analysis_text=remember_analysis_text,
-                on_attempt=remember_gemini_attempt,
-                summary_chunks=saved_summary_chunks,
-                on_summary_chunks=remember_summary_chunks,
-                known_models=ai_provider.cached_model_ids(paths.settings_path(config_dir), ai_company),
-                on_ai_meta=remember_ai_meta,
-                on_effort_dropped=save_default_effort,
-                on_ai_start=show_ai,
-                **({"cycles": (0.0,)} if background_send else {}),
-            )
+            for server in ((note_server, None) if note_server is not None else (None,)):
+                try:
+                    proposal = run_gemini_analysis_with_recovery(
+                        record,
+                        {**profile, "hotkey_outputs": dict(outputs)} if outputs_off else profile,
+                        bridge_settings,
+                        paths.skill_root(),
+                        transport=gemini_transport,
+                        now=now,
+                        on_analysis_text=remember_analysis_text,
+                        on_attempt=remember_gemini_attempt,
+                        summary_chunks=saved_summary_chunks,
+                        on_summary_chunks=remember_summary_chunks,
+                        known_models=ai_provider.cached_model_ids(paths.settings_path(config_dir), ai_company),
+                        on_ai_meta=remember_ai_meta,
+                        on_effort_dropped=save_default_effort,
+                        on_ai_start=show_ai,
+                        server_transport=server,
+                        **({"cycles": (0.0,)} if background_send else {}),
+                    )
+                    break
+                except note_ai_server.NoteAiOff:
+                    continue
         except AnalysisError as error:
             attempt_counts["gemini"] = min(3, max(0, int(error.attempt_count or 0)))
             message_archive.save_recovery_stage(
@@ -1953,7 +2040,9 @@ def run_capture_flow(
             # program: CLI_PROVIDERS never get these reasons). The last background send ends as before.
             wait_next = 0
             waitable = AI_WAIT_REASONS | (AI_WAIT_GEMINI_REASONS if ai_company == "gemini" else frozenset())
-            if str(error.reason or "") in waitable and ai_company not in CLI_PROVIDERS:
+            # NOTE-AI-KEYS-01: a send through the server whose answer was lost is not sent again by itself (C7).
+            if (str(error.reason or "") in waitable and ai_company not in CLI_PROVIDERS
+                    and error.detail != "NoteAiNoAnswer"):
                 if background_send and background_send < AI_WAIT_SENDS:
                     wait_next = background_send + 1
                 elif not background_send and ai_wait_ok:

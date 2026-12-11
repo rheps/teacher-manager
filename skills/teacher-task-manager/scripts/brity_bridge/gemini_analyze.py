@@ -12,7 +12,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from brity_bridge import ai_provider, gemini_files
+from brity_bridge import ai_provider, gemini_files, note_ai_server
 from brity_bridge.local_attachment_links import attachment_display_name
 from brity_bridge.message_parse import MediaPart, MessageRecord
 from brity_bridge.rules_loader import load_analysis_rules
@@ -527,8 +527,13 @@ def _summarize_long_text(
             ).encode("utf-8")
             try:
                 status, reply_body = transport(url, headers, body, TIMEOUT_SECONDS)
+            except ai_provider.AiFailure as failure:   # NOTE-AI-KEYS-01: a refusal of the server's key path
+                raise AnalysisError(failure.reason, failure.detail) from failure
+            except note_ai_server.NoteAiNoAnswer as error:   # lost on the server's path: never sent again (C7)
+                raise AnalysisError("timeout", type(error).__name__) from error
             except OSError as error:
-                raise AnalysisError("network", str(error)) from error
+                raise AnalysisError("network", type(error).__name__ if isinstance(error, note_ai_server.NoteAiUnreached)
+                                    else str(error)) from error
             _raise_daily_limit(status, reply_body)
             reason = _classify_status(status)
             if reason:
@@ -744,6 +749,8 @@ def _gemini_generate(url, headers, transport, prompt, prepared_parts, model, eff
         ).encode("utf-8")
         try:
             return transport(url, headers, body, ANALYSIS_TIMEOUT_SECONDS)
+        except ai_provider.AiFailure as failure:   # NOTE-AI-KEYS-01: a refusal of the server's key path
+            raise AnalysisError(failure.reason, failure.detail) from failure
         except OSError as error:
             # AI-RETRY-01: the wait for the answer ran out (the request reached Google) is "timeout";
             # a connection that never opened (name, TCP, TLS) stays "network".
@@ -799,6 +806,25 @@ def _checked_proposal(reply: str, record: MessageRecord, *, strip_nulls: bool = 
     return ensure_calendar_attachment_names(proposal, record.attachment_names)
 
 
+def _without_large_media(record: MessageRecord) -> tuple[MessageRecord, list[str]]:
+    """NOTE-AI-KEYS-01: the note as it goes through the server's key. A media part over gemini_files.INLINE_LIMIT is
+    left out (the Files API needs a key on this PC) and its marker in the text says so, as for the teacher's own
+    program (AI-CLI-01). Returns the record and the names left out."""
+    from brity_bridge import ai_cli
+
+    kept, names, text = [], [], record.plain_text
+    for part in record.media_parts:
+        if len(part.data) <= gemini_files.INLINE_LIMIT:
+            kept.append(part)
+            continue
+        marker = f"[첨부파일: {part.name}]\n(파일 화면을 함께 읽음)"
+        text = text.replace(marker, f"[첨부파일: {part.name}]\n{ai_cli.UNSENT_MEDIA_TEXT}")
+        names.append(part.name)
+    if not names:
+        return record, []
+    return replace(record, plain_text=text, media_parts=tuple(kept)), names
+
+
 def run_gemini_analysis(
     record: MessageRecord,
     profile: dict,
@@ -816,14 +842,18 @@ def run_gemini_analysis(
     effort_state=None,
     cli_runner=None,
     on_ai_start=None,
+    server_transport=None,
 ) -> dict:
     """Analyse one note with the company, model and effort the teacher chose (AI-PROVIDER-01).
 
     The name is kept from when Gemini was the only company. Prompt, date table, long-text
     summary and proposal checks are the same for every company; only the send differs.
-    `known_models` are the ids the chosen company's own list returned.
+    `known_models` are the ids the chosen company's own list returned. `server_transport` (NOTE-AI-KEYS-01,
+    note_ai_server.sender): Gemini is sent through the server's 등록 key; this PC's key is not needed then.
     """
     provider, api_key, model, effort = ai_selection(bridge_settings)
+    if server_transport is not None and provider == "gemini":
+        api_key, transport = note_ai_server.PLACEHOLDER_KEY, server_transport
     now = now or datetime.now().astimezone()
     if provider in CLI_PROVIDERS:
         # The teacher's own signed-in program: no key, no fetched model list (AI-CLI-01).
@@ -945,6 +975,7 @@ def run_gemini_analysis_with_recovery(
     cli_runner=None,
     cycles=(0.0, 2.0, 5.0),
     on_ai_start=None,
+    server_transport=None,
 ) -> dict:
     """Analyze over three safe cycles, but never repeat a user-action failure.
 
@@ -972,6 +1003,17 @@ def run_gemini_analysis_with_recovery(
         if on_attempt is not None:
             on_attempt(1, "ok")
         return result
+    if server_transport is not None and provider == "gemini":
+        # NOTE-AI-KEYS-01: the server's 등록 key. The server takes no uploaded file, so a picture or PDF over the
+        # inline limit is not sent and the note says so (IMG-NOT-SENT-01); nothing is uploaded with any key.
+        api_key = note_ai_server.PLACEHOLDER_KEY
+        record, not_sent = _without_large_media(record)
+        if not_sent and on_ai_meta is not None:
+            told = on_ai_meta
+
+            def on_ai_meta(meta):
+                told({**meta, "attachments_not_read": [*(meta.get("attachments_not_read") or ()), *not_sent],
+                      "not_sent_why": note_ai_server.LARGE_NOT_SENT})
     if not api_key:
         raise AnalysisError("key-missing", f"settings.json의 {provider}_api_key가 비어 있음")
     # A Gemini model with a small free day quota (about 20) sends each note once: a request that
@@ -1061,6 +1103,7 @@ def run_gemini_analysis_with_recovery(
                     on_ai_meta=on_ai_meta,
                     effort_state=effort_state,
                     on_ai_start=on_ai_start,
+                    server_transport=server_transport,
                 )
             except AnalysisError as error:
                 error.attempt_count = attempt_count

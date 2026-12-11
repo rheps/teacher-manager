@@ -37,6 +37,7 @@ from brity_bridge import (
     dns_warm,
     error_reports,
     google_account,
+    note_ai_server,
     note_merge,
     paths,
     pipeline,
@@ -116,7 +117,7 @@ _SCREEN_FAILURES = {
     "ai_cli_programs": "AI CLI의 설치 상태를 읽지 못했어요.",
     "ai_cli_login": "AI CLI의 로그인 화면을 열지 못했어요.",
     "ai_cli_switch_account": "AI CLI를 다른 계정으로 로그인하는 것을 시작하지 못했어요.",
-    "ai_cli_set_auto_update": "자동 업데이트 선택을 저장하지 못했어요.",
+    "ai_cli_set_auto_update": "CLI 자동 업데이트 선택을 저장하지 못했어요.",
     "hotkey_outputs_set": "단축키로 만들 것 선택을 저장하지 못했어요.",
 }
 
@@ -203,7 +204,27 @@ def _signed_in_identity(email, me) -> dict:
         "authorization_state": "ready",
         "authorization_detail": "로그인과 필요한 Google 권한을 확인했어요.",
         **{key: me.get(key) for key in ("subjectKey", "activeYear", "hasAnyYear", "currentYearReady", "grant")},
+        # NOTE-AI-KEYS-01: whether this account may keep the 쪽지 AI keys (the 기본 설정 row), and whether the server
+        # holds each job's key (None: this answer did not say, e.g. the sign-in answer).
+        **_note_ai_fields(me),
     }
+
+
+def _note_ai_fields(me) -> dict:
+    found = note_ai_server.read_me(me)
+    # SCHOOL-ADMIN: whether the server's school features are on, and the count for 「우리 학교 관리자」 (None: not said).
+    alerts = me.get("schoolAlerts") if isinstance(me, dict) else None
+    # SCHOOL-ADMIN-12: the switch, told to the owner only ("off", "trial", "on", "unknown"; None: not said).
+    mode = me.get("schoolMode") if isinstance(me, dict) else None
+    # Owner 2026-12-11: the admin's own view of whether Google refused a stored 쪽지 AI key (None: not said).
+    refused = me.get("noteAiRefused") if isinstance(me, dict) and found and found["admin"] else None
+    return {"aiAdmin": bool(found and found["admin"]),
+            "noteAi": {purpose: found[purpose] for purpose in note_ai_server.PURPOSES} if found else None,
+            "noteAiRefused": {purpose: refused.get(purpose) is True for purpose in note_ai_server.PURPOSES}
+            if isinstance(refused, dict) else None,
+            "schoolFeatures": isinstance(me, dict) and me.get("schoolFeatures") is True,
+            "schoolMode": mode if mode in ("off", "trial", "on", "unknown") else None,
+            "schoolAlerts": alerts if isinstance(alerts, int) and not isinstance(alerts, bool) and 0 <= alerts < 10000 else None}
 
 
 def _signed_out_identity(ended_code="") -> dict:
@@ -600,6 +621,8 @@ _SESSION_READS = _SESSION_EMPTY_READS | frozenset({
     # Their writes run on the server under this account's session, so they take no local write
     # lock. The account token is still compared before and after the call.
     "data_call", "attendance_ai_input",
+    # NOTE-AI-KEYS-01: the admin's two 쪽지 AI keys live on the server; nothing is written on this PC.
+    "ai_keys_read", "ai_keys_save", "ai_keys_remove", "ai_keys_check",
     # AI-SHOWN-01: which AI and model a running [AI로 입력] press sends to (memory only, nothing written).
     "attendance_ai_progress",
     # CHAT-IMAGE-01: today's notices out of the saved 종합 정리, and this PC's own record of what was sent
@@ -611,6 +634,9 @@ _SESSION_READS = _SESSION_EMPTY_READS | frozenset({
     # ACCT-SYNC-01: the state of the account-settings pass (memory and one small file of its own), the
     # start of one real read, and the one-time notice put away. The pass itself is fenced by the account token.
     "account_settings_status", "account_settings_retry", "account_settings_notice_seen",
+    # LINK-PROMO-01: whether this PC already asked, in this account's folder, about the report app links (one small
+    # file of its own), and the 담임여부 answer of the profile; nothing on the server.
+    "link_promo_state", "link_promo_asked",
 })
 
 
@@ -1848,6 +1874,7 @@ class Api:
             return _signed_out_identity(str((answer.body or {}).get("error") or "SIGNIN_REQUIRED"))
         if answer.status == 200 and isinstance(answer.body, dict) and answer.body.get("subjectKey") == client.subject_key:
             self._remember_features(answer.body)
+            note_ai_server.remember(client.email, answer.body)   # NOTE-AI-KEYS-01: the read paths' gates
             return _signed_in_identity(client.email, answer.body)
         return _identity_unread(server_unreachable=answer.status == 0 or answer.status >= 500)
 
@@ -2638,6 +2665,35 @@ class Api:
             self._known_year = (account, True)
         return reply
 
+    # ----- NOTE-AI-KEYS-01: the admin's two 쪽지 AI keys (기본 설정 → 쪽지 AI 키) -----
+    # Each is one server call: {"status", "body", "unknown"} as data_call answers. The server refuses anyone but an
+    # admin (AI_ADMIN_ONLY). A key goes to the server only: it is not written, logged or kept on this PC, and the
+    # answers carry its last four characters at most. Save and remove are sent once and never replayed.
+
+    @guarded
+    def ai_keys_read(self):
+        return self._bound_server_call()[1]("/v1/data/ai-keys/read", {})
+
+    @guarded
+    def ai_keys_save(self, purpose, key):
+        if purpose not in note_ai_server.PURPOSES or not isinstance(key, str):
+            return {"status": 400, "body": {"error": "AI_KEY_PURPOSE_INVALID"}, "unknown": False}
+        return self._bound_server_call()[1]("/v1/data/ai-keys/save", {"purpose": purpose, "key": key.strip()})
+
+    @guarded
+    def ai_keys_check(self, purpose):
+        """Owner 2026-12-11: [키 확인] of the admin's key card. The server opens the stored key and asks Google for the
+        model's details (no generation); the key does not come to this PC. Sent once, never replayed."""
+        if purpose not in note_ai_server.PURPOSES:
+            return {"status": 400, "body": {"error": "AI_KEY_PURPOSE_INVALID"}, "unknown": False}
+        return self._bound_server_call()[1]("/v1/data/ai/note-keys/check", {"purpose": purpose})
+
+    @guarded
+    def ai_keys_remove(self, purpose):
+        if purpose not in note_ai_server.PURPOSES:
+            return {"status": 400, "body": {"error": "AI_KEY_PURPOSE_INVALID"}, "unknown": False}
+        return self._bound_server_call()[1]("/v1/data/ai-keys/remove", {"purpose": purpose})
+
     @contextmanager
     def _notice_send(self, route, body):
         """CHAT-IMAGE-01: while a notice send runs, its request id is known as running (daily_notices
@@ -2688,7 +2744,8 @@ class Api:
         """One press of [AI로 입력], or with `resume` one replay of a lost apply (attendance_ai.py).
 
         `resume` stays in the window's memory and comes back here; it is never on disk. A run can
-        take minutes, and the key goes only into the Gemini header.
+        take minutes. With Gemini chosen the server makes the Gemini send (AI-ATT-SERVER-01); this PC's key is read
+        and goes into the Gemini header only when the server's Gemini is off (the locked own-key path).
         """
         args = args if isinstance(args, dict) else {}
         _account, call = self._bound_server_call()
@@ -2704,7 +2761,7 @@ class Api:
             options["sleep"] = self._deps.recovery_sleeper
         resume = args.get("resume")
         if not isinstance(resume, dict):
-            # AI-ATT-01: the teacher's chosen AI reads the sentence. Gemini = None = as before.
+            # AI-ATT-01: the teacher's chosen AI reads the sentence. Gemini = None = the server sends it (AI-ATT-SERVER-01).
             settings_path = paths.settings_path(config_dir)
             chosen = load_settings(settings_path)
             from brity_bridge import ai_provider
@@ -2968,6 +3025,33 @@ class Api:
         """[다시 확인]: starts one real read of the account's saved settings (C3). Returns the status."""
         self._settings_sync_kick(force_read=True)
         return self._account_settings_view(account_sessions.read_state(self._account_root))
+
+    # LINK-PROMO-01 (owner 2026-12-11): the first time a homeroom teacher opens 출결관리, the window offers the report
+    # app links once. This PC remembers in the account's folder that it asked (the window also stays quiet once
+    # every link that can go by Chat has gone).
+    _LINK_PROMO_FILE = "link-promo.json"
+
+    @guarded
+    def link_promo_state(self):
+        """{"homeroom": the profile's 담임여부 is 예, "asked": this PC already asked in this account's folder}.
+        A file that cannot be looked at counts as asked: a read failure never brings the popup back."""
+        try:
+            homeroom = engine.read_profile_values(self._config_dir).get("담임여부") == "예"
+        except (OSError, ValueError):
+            homeroom = False
+        try:
+            asked = (Path(self._config_dir) / self._LINK_PROMO_FILE).exists()
+        except OSError:
+            asked = True
+        return {"homeroom": homeroom, "asked": asked}
+
+    @guarded
+    def link_promo_asked(self):
+        """The popup was shown (or every link had already gone): it is not shown again in this account's folder."""
+        from brity_bridge import atomic_io
+        atomic_io.atomic_write_text(Path(self._config_dir) / self._LINK_PROMO_FILE,
+                                    json.dumps({"askedAt": datetime.now().astimezone().isoformat(timespec="seconds")}) + "\n")
+        return {"asked": True}
 
     @guarded
     def account_settings_notice_seen(self):

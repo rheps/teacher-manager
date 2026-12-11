@@ -60,7 +60,14 @@ _SAFE_READS = frozenset({"/v1/data/read", "/v1/data/check", "/v1/me", "/v1/me/de
                          "/v1/data/brity-files/notes/list", "/v1/data/brity-files/notes/record",
                          # What was registered for a note, for a PC that did not register it (§3.8): Google is not
                          # asked and nothing is written.
-                         "/v1/data/registrations/note-actions"})
+                         "/v1/data/registrations/note-actions",
+                         # NOTE-AI-KEYS-01: the admin's view of the two 쪽지 AI keys (set, last 4, saved time, sends
+                         # today); no key is in the answer and nothing is written. Save and remove are sent once.
+                         "/v1/data/ai-keys/read",
+                         # SCHOOL-ADMIN (school-admin.js): the Gyeonggi list, my school, the school admin's and the head
+                         # administrator's views, my feedback; no key is in an answer and nothing is written.
+                         "/v1/data/schools/directory", "/v1/data/schools/mine", "/v1/data/schools/admin",
+                         "/v1/data/schools/owner", "/v1/data/feedback/mine"})
 # Routes whose good answer is bytes, not JSON (data_bytes). A range of one attachment of a note, streamed from the
 # teacher's own Drive through the server (§3.5, owner decision D4): a read, so the same range may be asked again.
 _BINARY_READS = frozenset({"/v1/data/brity-files/download"})
@@ -77,6 +84,8 @@ _REPLAYABLE_WRITES = frozenset({
     "/v1/data/account-settings",
     # [삭제] of a notice follows the account (D6): one Firestore transaction with its request record, no Google call.
     "/v1/data/chat/notice-skip",
+    # SCHOOL-ADMIN: a feedback message is named by its requestId, so a replay stores it once; no Google call.
+    "/v1/data/feedback/send",
 })
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{8,100}")
 _TRANSIENT_STATUSES = frozenset({408, 429, 500, 502, 503, 504})
@@ -97,6 +106,8 @@ _FAILURE_TEXTS = {
     "SIGNIN_CANCELLED": "Google 로그인을 취소했어요. 사용하려면 [Google로 로그인]을 눌러 주세요.",
     "SIGNIN_ACCOUNT_MISMATCH": "승인한 Google 계정이 Teacher Manager의 현재 계정과 달라요. 현재 계정으로 다시 승인해 주세요.",
     "SIGNIN_EXPIRED": "Google 로그인을 끝내지 못했어요.",
+    # GOEDU-ONLY-01 (owner 2026-12-11): the server takes only 경기도교육청 accounts.
+    "SIGNIN_ACCOUNT_DOMAIN": "Teacher Manager에는 경기도교육청 계정(goedu.kr)으로만 로그인할 수 있어요. goedu.kr 계정으로 다시 로그인해 주세요.",
 }
 _RETURN_PAGE = ('<!doctype html><html lang="ko"><meta charset="utf-8"><title>Teacher Manager</title>'
                 '<p>로그인을 마쳤습니다. Teacher Manager로 돌아가 주세요.</p></html>').encode("utf-8")
@@ -612,7 +623,10 @@ class ServerSessionClient:
             REPLAYABLE_TIMEOUT_SECONDS if replayable else EFFECT_TIMEOUT_SECONDS)
         # The picture sends (CHAT-IMAGE-01, NOTICE-TAB-01) upload the pictures before they send; like every send they
         # are posted once here and never repeated (not a replayable write).
-        if route in {"/v1/data/chat/send", "/v1/data/chat/send-notice-image", "/v1/data/chat/send-guardian-image", "/v1/data/chat/send-student-image", "/v1/data/registrations", "/v1/data/tasks", "/v1/data/reports", "/v1/data/years/report-files"}:
+        # AI-ATT-SERVER-01: ai/gemini calls Google (never replayed) and can take up to three 60-second sends and 20 seconds of waits.
+        if route in {"/v1/data/chat/send", "/v1/data/chat/send-notice-image", "/v1/data/chat/send-guardian-image", "/v1/data/chat/send-student-image", "/v1/data/registrations", "/v1/data/tasks", "/v1/data/reports", "/v1/data/years/report-files", "/v1/data/ai/gemini",
+                     # NOTE-AI-KEYS-01: one Gemini send for 쪽지 work, never replayed; the caller's deadline bounds it.
+                     "/v1/data/ai/note-gemini"}:
             timeout = 300.0
         uncertain = False
         answer = None

@@ -26,6 +26,7 @@ HINT = "첨부파일을 오늘의 방법으로 다시 읽고 요약정리와 Goo
 # ONE-AGAIN-BUTTON-01: the same line for a note that came without attachments.
 HINT_PLAIN = "요약정리와 Google Drive 폴더를 다시 만들어요. Google Calendar·Tasks에는 다시 등록하지 않아요."
 # NOTES-WIN-01 (stage 3): [다시 분석] is an item of the 도우미 window's title-row [더보기].
+NO_AI_TEXT = "AI가 연결되지 않아 요약정리는 만들지 않았어요. [기본 설정 → 개인 구독 중인 AI 연결]에서 연결할 수 있어요."
 AGAIN_TEXT = "요약정리를 다시 만들지 못했어요. [더보기] → [다시 분석]을 다시 눌러 주세요."
 OLD_AGAIN_TEXT = "요약정리를 다시 만들지 못했어요. [다시 분석]을 다시 눌러 주세요."
 HELPER_OFF_TEXT = ("메신저 단축키 도우미가 꺼져 있어 다시 분석하지 못했어요. "
@@ -221,6 +222,8 @@ def run(config_dir, source_hash: str, settings, still_current=None, progress=Non
             lines.append("요약정리를 다시 만드는 중이에요. 다 만들면 Google Drive의 요약정리도 바꿔요.")
         elif state == "refused" and started.get("reason") == "too-short":
             short = True   # SHORT-NOTE-DRIVE-01: said below, once Drive answered for its 요약정리
+        elif state == "refused" and started.get("reason") == "key-missing":
+            lines.append(NO_AI_TEXT)   # AI-OFF-01: the files and the Drive folder still go on
         else:
             lines.append(AGAIN_TEXT)
     except Exception:  # noqa: BLE001

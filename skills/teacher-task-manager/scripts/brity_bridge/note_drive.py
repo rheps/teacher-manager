@@ -1012,6 +1012,8 @@ def _sync(config_dir: Path, source_hash: str, parts: tuple, settings, mark: str 
 # state/note-drive/<note>.json under "record" (never in the message file: the helper rewrites that file while it
 # works). Nothing of the record is logged: the note's first 12 letters, a revision number and a code only.
 RECORD_FEATURE = "brity-note-record"
+# PHONE-STAGES-01: the server serves the teacher phone app; the record then also carries its list properties.
+PHONE_FEATURE = "phone-app"
 RECORD_READ_ROUTE = "/v1/data/brity-files/notes/record"
 RECORD_LIST_ROUTE = "/v1/data/brity-files/notes/list"
 RECORD_SCHEMA = 1
@@ -1043,9 +1045,9 @@ def device_id(config_dir) -> str:
         return ""
 
 
-def record_feature(config_dir, client) -> bool:
-    """Whether the server this PC talks to keeps note records (its feature list in /v1/me). Without the feature,
-    or when the list could not be read, no record route is called and everything is as before it existed."""
+def _server_features(config_dir, client) -> frozenset | None:
+    """The feature list of the server this PC talks to (/v1/me), None when it could not be read (asked again at the
+    next call). One answer is used for FEATURES_FRESH seconds."""
     key = (str(config_dir), _text(getattr(client, "email", "")))
     now = time.monotonic()
     known = _features.get(key)
@@ -1055,12 +1057,24 @@ def record_feature(config_dir, client) -> bool:
         answer = client.data_call("/v1/me", deadline=time.monotonic() + 20.0)
         body = getattr(answer, "body", None)
         if getattr(answer, "status", 0) != 200 or not isinstance(body, dict) or not isinstance(body.get("features"), list):
-            return False   # not known: asked again at the next sync
-        found = RECORD_FEATURE in body["features"]
+            return None
+        found = frozenset(_text(item) for item in body["features"])
     except Exception:  # noqa: BLE001
-        return False
+        return None
     _features[key] = (now, found)
     return found
+
+
+def record_feature(config_dir, client) -> bool:
+    """Whether the server this PC talks to keeps note records (its feature list in /v1/me). Without the feature,
+    or when the list could not be read, no record route is called and everything is as before it existed."""
+    return RECORD_FEATURE in (_server_features(config_dir, client) or ())
+
+
+def phone_feature(config_dir, client) -> bool:
+    """PHONE-STAGES-01: whether the server serves the teacher phone app. Without it the record still carries the
+    phone's screen text, but no list properties are sent and a change of that text alone is not uploaded."""
+    return PHONE_FEATURE in (_server_features(config_dir, client) or ())
 
 
 def record_state(config_dir, source_hash: str) -> dict:
@@ -1195,16 +1209,24 @@ def _iso_now() -> str:
 
 
 def record_json(source_hash: str, rev: int, content: dict, digest: str, writer: dict, origin: dict,
-                trimmed: bool = False) -> tuple[str, bool]:
+                trimmed: bool = False, view: dict | None = None) -> tuple[str, bool]:
     """(the record as the text that is sent, whether the body's formatting was left out to fit). "" when the note
-    does not fit even then (it is not sent). A record this PC took trimmed stays marked trimmed (`trimmed`)."""
+    does not fit even then (it is not sent). A record this PC took trimmed stays marked trimmed (`trimmed`).
+    `view`: the phone's screen text (PHONE-STAGES-01), outside the content and its digest."""
     def text_of(body: dict, cut: bool) -> str:
         return json.dumps({"schema": RECORD_SCHEMA, "rev": rev, "note": source_hash, "writer": writer, "origin": origin,
-                           "digest": digest, **body, **({"trimmed": True} if cut else {})}, ensure_ascii=False, separators=(",", ":"))
+                           "digest": digest, **body, **({"view": view} if view is not None else {}),
+                           **({"trimmed": True} if cut else {})}, ensure_ascii=False, separators=(",", ":"))
 
     made = text_of(content, trimmed)
     if len(made.encode("utf-8")) <= RECORD_MAX_BYTES:
         return made, trimmed
+    # PHONE-STAGES-01: the phone's copy of the 원문 goes first (the phone then draws the message's plain text).
+    if isinstance(view, dict) and view.get("original") is not None:
+        view = {**view, "original": None, "original_left_out": True}
+        made = text_of(content, trimmed)
+        if len(made.encode("utf-8")) <= RECORD_MAX_BYTES:
+            return made, trimmed
     # OUTLINE-WRITE-01: the 요약정리's element list goes first (the drawn outline, its lines' element ids, the review's
     # verdicts and the counts stay). The PC that takes the record then has the 요약정리 without the list; it is made
     # again there only by [다시 분석].
@@ -1279,10 +1301,30 @@ def read_remote(client, source_hash: str) -> dict:
     return {"state": "ok", "rev": record["rev"], "modified": _text(body.get("modifiedTime"))[:40], "record": record}
 
 
+def phone_view(config_dir, source_hash: str) -> tuple[dict | None, str]:
+    """PHONE-STAGES-01: (the note's screen text for the phone, its digest). The digest of None is the digest of {}.
+    Raises capture_view.ViewBusy when the message file is in use."""
+    from brity_bridge import capture_view   # (capture_view imports this module)
+
+    view = capture_view.phone_view(config_dir, source_hash)
+    return view, content_digest(view or {})
+
+
+def view_due(config_dir, source_hash: str) -> bool:
+    """PHONE-STAGES-01: whether this PC would send the note's record again for its phone screen text alone: it wrote
+    the revision in Drive and the text it makes now differs from the one it sent. Raises capture_view.ViewBusy."""
+    state = record_state(config_dir, source_hash)
+    device = device_id(config_dir)
+    if not isinstance(state.get("rev"), int) or not device or _text(state.get("writer")) != device:
+        return False
+    return phone_view(config_dir, source_hash)[1] != state.get("view")
+
+
 def write_record(config_dir, source_hash: str, client, *, server: dict | None = None, mark: str = "",
                  locked: bool = False, rows=None) -> str:
     """Write this PC's copy of the note as the record in its Drive folder, when it differs from what this PC last
-    wrote or took. Returns "same" (nothing sent), "written", "skip:<code>" (this note is left alone) or
+    wrote or took. Returns "same" (nothing sent), "written", "written-view" (only the phone's screen text changed:
+    sent with the same revision), "skip:<code>" (this note is left alone) or
     "stop:<code>" (the server did not take or answer it: the copy stays unwritten until the next sync or pass).
     Never raises. `server`: what a list just told of the record in Drive ({"rev": n, "modified": "..."}; rev 0 when
     the list did not hold the note); without it the record is read first, so a revision another PC wrote meanwhile
@@ -1298,7 +1340,7 @@ def write_record(config_dir, source_hash: str, client, *, server: dict | None = 
 
 
 def _write_record(config_dir: Path, source_hash: str, client, server, mark: str, rows) -> str:
-    from brity_bridge import pipeline
+    from brity_bridge import capture_view, pipeline
 
     saved = read_record(config_dir, source_hash) or {}
     folder = saved.get("folder")
@@ -1312,14 +1354,36 @@ def _write_record(config_dir: Path, source_hash: str, client, server, mark: str,
     if content is None:
         return "skip:unreadable"
     digest = content_digest(content)
+    try:
+        view, view_digest = phone_view(config_dir, source_hash)
+    except capture_view.ViewBusy:
+        _log(config_dir, True, source_hash, f"{mark}record skip=view-busy")
+        return "skip:view-busy"   # the message file is in use: written at the next sync or sweep, never without its view
     known = state.get("rev") if isinstance(state.get("rev"), int) else 0
     listed = server.get("rev") if isinstance(server, dict) and isinstance(server.get("rev"), int) else None
-    if known and state.get("digest") == digest and not (listed is not None and listed < known):
+    same_content = bool(known and state.get("digest") == digest and not (listed is not None and listed < known))
+    if same_content and state.get("view") == view_digest:
         return "same"   # (a list that shows an older revision than this PC wrote: this PC's copy is written again)
     if digest in (state.get("too_large"), state.get("absent_for")):
         return "same"   # this very content was refused for its size, or its folder was gone: not sent again
+    device = device_id(config_dir)
     foreign = False
-    if server is None:
+    if same_content:
+        # PHONE-STAGES-01: only the phone's screen text changed. It goes with the revision Drive holds (no new
+        # revision: no other PC takes the note again for it) and only from the PC that wrote that revision (a PC that
+        # took the note makes its own screen and does not put it over the writer's).
+        if not device or _text(state.get("writer")) != device or not phone_feature(config_dir, client):
+            return "same"
+        if server is None:
+            got = read_remote(client, source_hash)
+            if got["state"] == "stop":
+                _log(config_dir, False, source_hash, f"{mark}record not-written read={got['code']}")
+                return f"stop:{got['code']}"
+            if got["state"] != "ok" or got["rev"] != known or _text(got["record"].get("digest")) != _text(state.get("remote")):
+                return "same"   # another revision, or none this PC can read: the restore pass decides, not this
+        elif listed != known or (state.get("modified") and _text(server.get("modified")) != _text(state.get("modified"))):
+            return "same"
+    elif server is None:
         got = read_remote(client, source_hash)
         if got["state"] == "stop":
             _log(config_dir, False, source_hash, f"{mark}record not-written read={got['code']}")
@@ -1333,8 +1397,7 @@ def _write_record(config_dir: Path, source_hash: str, client, server, mark: str,
         server_rev = server.get("rev") if isinstance(server.get("rev"), int) else 0
         foreign = server_rev > known or bool(known and server_rev == known and state.get("modified")
                                              and _text(server.get("modified")) != _text(state.get("modified")))
-    rev = max(server_rev, known) + 1
-    device = device_id(config_dir)
+    rev = known if same_content else max(server_rev, known) + 1
     try:
         from dashboard import version
 
@@ -1344,7 +1407,7 @@ def _write_record(config_dir: Path, source_hash: str, client, server, mark: str,
     writer = {"device": device, "at": _iso_now(), "app": app}
     origin = state.get("origin") if isinstance(state.get("origin"), dict) and state["origin"] else {
         "device": device, "at": _text((document.get("message") or {}).get("first_seen"))}
-    text, trimmed = record_json(source_hash, rev, content, digest, writer, origin, state.get("trimmed") is True)
+    text, trimmed = record_json(source_hash, rev, content, digest, writer, origin, state.get("trimmed") is True, view)
     if not text:
         _save_record_state(config_dir, source_hash, {**state, "too_large": digest})
         _log(config_dir, False, source_hash, f"{mark}record skip=too-large")
@@ -1353,6 +1416,8 @@ def _write_record(config_dir: Path, source_hash: str, client, server, mark: str,
     body = {"note": {key: value for key, value in note.items() if key not in ("files", "folder")},
             "folderName": _text(folder.get("name")) or _text(note.get("folder")) or source_hash[:12],
             "create": False, "record": {"json": text, "rev": rev}}
+    if view is not None and phone_feature(config_dir, client):
+        body["record"]["props"] = capture_view.phone_props(view)   # the phone's 쪽지 list reads these
     answer = _call(client, body)
     status = getattr(answer, "status", 0) if answer is not None else 0
     got = getattr(answer, "body", None) if answer is not None else None
@@ -1361,10 +1426,11 @@ def _write_record(config_dir: Path, source_hash: str, client, server, mark: str,
         sizes = {row["key"]: row["size"] for row in content["drive"]["files"] if row.get("size")}
         fresh = {key: value for key, value in state.items() if key not in ("too_large", "absent_for", "modified")}
         _save_record_state(config_dir, source_hash, {**fresh, "rev": rev, "digest": digest, "remote": digest, "writer": device,
-                                                     "at": writer["at"], "origin": origin, "sizes": sizes,
+                                                     "at": writer["at"], "origin": origin, "sizes": sizes, "view": view_digest,
                                                      **({"trimmed": True} if trimmed else {})})
-        _log(config_dir, True, source_hash, f"{mark}record written rev={rev}" + (" conflict kept=local" if foreign else ""))
-        return "written"
+        _log(config_dir, True, source_hash, f"{mark}record written rev={rev}" + (" view" if same_content else "")
+             + (" conflict kept=local" if foreign else ""))
+        return "written-view" if same_content else "written"
     folder_answer = got.get("folder") if isinstance(got, dict) and isinstance(got.get("folder"), dict) else {}
     if status == 200 and folder_answer.get("status") == "absent":
         # The folder is not in Drive any more (the teacher removed it): no record is made for it, and this content

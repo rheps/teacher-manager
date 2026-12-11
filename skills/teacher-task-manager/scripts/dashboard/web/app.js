@@ -928,6 +928,9 @@ function adoptGoogleStatus(status) {
     attendanceReturnPending = false;
   }
   S.google = status;
+  // SCHOOL-ADMIN-07: an answer waiting for this account (no polling). Only when school-admin.js is on the page,
+  // so pages without it (and the connection checks that count the 0 ms recovery timer) get no extra timer.
+  if (window.TMSchool) setTimeout(() => window.TMSchool.statusSeen(), 0);
   if (signedOutConfirmed(status)) closeToolWindows();   // WIN-TOOL-01: no 출결관리 window over a signed-out Home
   // The server ended this PC's session, so it is signed out here, and a restart would open step 2
   // with 다시 로그인. The account token keeps the email, so nothing else rereads the screen. The
@@ -1370,7 +1373,7 @@ stepBodies[1] = function stepStart() {
   return `
     <p class="start-eyebrow">처음 설치하는 선생님</p>
     <h1>Google 계정을 준비해 주세요</h1>
-    <p class="sub start-lede">티처 매니저는 <span class="nowrap">Google Workspace(Calendar·Tasks·Drive·Chat)를</span> 바탕으로 만든 앱이에요. 경기도교육청 학교 <span class="nowrap">계정(Google Workspace)에</span> 맞춰 만들었지만, 개인 <span class="nowrap">계정(gmail.com)으로도</span> 똑같이 쓸 수 있어요. 이미 Google 계정이 있으면 아래 가입 없이 다음 단계로 넘어가세요. 학교 계정을 새로 만들려면 아래 순서를 따라 주세요.</p>
+    <p class="sub start-lede">티처 매니저는 <span class="nowrap">Google Workspace(Calendar·Tasks·Drive·Chat)를</span> 바탕으로 만든 앱이에요. 경기도교육청 학교 <span class="nowrap">계정(Google Workspace)으로만</span> 쓸 수 있고, 개인 <span class="nowrap">계정(gmail.com)으로는</span> 로그인할 수 없어요. 이미 학교 계정이 있으면 아래 가입 없이 다음 단계로 넘어가세요. 학교 계정을 새로 만들려면 아래 순서를 따라 주세요.</p>
     <div class="prep-list">
       ${prepRow(1, "교육디지털원패스 교직원 회원가입", "https://edupass.neisplus.kr/에서 교직원 계정을 준비합니다.", linkButton("https://edupass.neisplus.kr/", "교육디지털원패스 열기"))}
       ${prepRow(2, "경기도교육청 교육용 클라우드 지원시스템 가입", "https://www.goedu.kr/에서 디지털원패스 계정을 통해 교직원 가입을 마칩니다.", linkButton("https://www.goedu.kr/", "공식 사이트 열기"))}
@@ -1687,13 +1690,17 @@ function stepIdentity() {
   const year = displayedSchoolYear();
   return `
     <h1>선생님을 알려주세요</h1>
+    ${S.mode === "edit" ? window.TMSchool?.ownerBanner() || "" : ""}
     <p class="sub">캘린더 제목과 안내 문구에 쓰여요</p>
     ${syncWizardLineHtml()}
     ${classUnavailable ? `<p class="sub" role="status">${serverClass?.phase === "failed" ? esc(serverClass.detail || "학급 정보를 확인하지 못했어요.") : "학급 정보를 확인 중…"}</p>` : ""}
     ${formTable(
       fieldRow("선생님이름", IDENTITY_ROW_NAMES.name, p["선생님이름"], { disabled: classUnavailable }) +
       rawRow("학년도", `<div class="field"><span data-school-year="automatic">${esc(year)}학년도</span><span class="hint">한국 시간 기준으로 자동 적용</span></div>`) +
-      fieldRow("학교명", IDENTITY_ROW_NAMES.school, p["학교명"], { placeholder: "예: OO고등학교", disabled: classUnavailable }) +
+      // SCHOOL-ADMIN-03: with the school features on, the box picks from the Gyeonggi list (school-admin.js).
+      (window.TMSchool?.shown() && S.mode === "edit"
+        ? rawRow(IDENTITY_ROW_NAMES.school, window.TMSchool.pickerHtml(p["학교명"], classUnavailable))
+        : fieldRow("학교명", IDENTITY_ROW_NAMES.school, p["학교명"], { placeholder: "예: OO고등학교", disabled: classUnavailable })) +
       rawRow("학교급 (수업 시간을 자동 계산해요)",
         choiceCell("학교급", [["초", "초등 (40분)"], ["중", "중학 (45분)"], ["고", "고등 (50분)"]])) +
       rawRow("담임을 맡고 있나요?", choiceCell("담임여부", [["예", "예"], ["아니오", "아니오"]])) +
@@ -2478,7 +2485,7 @@ const AI_COMPANIES = [
     keyUrl: API_KEY_URL, priceUrl: "https://ai.google.dev/gemini-api/docs/pricing",
     limitUrl: "https://aistudio.google.com/rate-limit", limitButton: "내 한도 보기",
     limitNote: "무료 키로는 하루 약 500번까지예요(2026년 10월 28일 학교 계정으로 잰 Gemini 3.5 Flash-Lite 값, 계정마다 다를 수 있어요). Teacher Manager에 로그인한 Google 계정의 한도는 [Teacher Manager에 로그인한 Google 계정의 한도 보기]에서 확인해 주세요.",
-    note: "메신저 분석과 출결 창의 AI 출결 입력이 이 키를 써요." },
+    note: "메신저 분석이 이 키를 써요. 출결관리 창의 AI 출결 입력은 Teacher Manager 서버가 처리해서 키가 필요 없어요." },
   { id: "openai", name: "OpenAI (GPT)", sendTo: "OpenAI로", host: "api.openai.com", keyLabel: "OpenAI (GPT) API 키",
     keyUrl: "https://platform.openai.com/api-keys", priceUrl: "https://developers.openai.com/api/docs/pricing",
     limitUrl: "https://developers.openai.com/api/docs/guides/rate-limits", limitButton: "한도 안내 열기",
@@ -2556,9 +2563,9 @@ function ensureAiInfo() {
     .then(info => { S.aiInfo = info && typeof info === "object" ? info : {}; return true; },
       () => { S.aiInfo = {}; return false; })
     // A failed request is not a painting error; an exception while painting is reported (OBS-09).
-    .then(read => { if (read) paintAiSection(true); })
+    .then(read => { paintCliAutoRow(); if (read) paintAiSection(true); })
     .catch(reportBackgroundFailure)
-    .finally(() => { aiInfoRequest = null; });
+    .finally(() => { aiInfoRequest = null; paintCliAutoRow(); });
 }
 function paintAiSection(syncFirst) {
   const section = document.querySelector("#ai-section");
@@ -2646,17 +2653,27 @@ const AI_PICK_CARDS = [
   // Owner 2026-12-01: 없어요 is the default answer (ai_provider "gemini"), so it comes first.
   // AI-CHOICE-01 update (owner 2026-12-03): the word 구독 is dropped from the three names to save room; the row
   // name 구독 결제한 AI 선택 says it once.
-  { id: "gemini", label: "없음(Google 무료 API 사용)" },
+  // 개인 구독 중인 AI 연결 (owner 2026-12-11): three buttons Claude · GPT · Gemini and no 없음 button. "gemini" (the free
+  // path, Teacher Manager's own AI) stays the stored default and is shown as no button pressed; pressing the pressed
+  // button again goes back to it. agy_cli is Google's Antigravity, the owner's 제미나이 subscription path.
   { id: "claude_cli", label: "Claude" },
-  { id: "codex_cli", label: "ChatGPT" },
-  { id: "agy_cli", label: "Google AI" },
+  { id: "codex_cli", label: "GPT" },
+  { id: "agy_cli", label: "Gemini" },
 ];
+const AI_FREE_LINE = "지금은 Teacher Manager가 제공하는 AI를 쓰고 있어요.";
+const AI_FREE_SUMMARY = "Teacher Manager가 제공하는 AI";
 // AI-ROWS-01 (owner 2026-11-27): the choice is a row of a table, named like the Calendar rows.
 // AI-ACCOUNT-GONE-01 (owner 2026-12-01): the 사용하는 구글 계정 row and the row numbers are gone.
 // X3 (owner 2026-12-02): the row names of the AI table, read by the 연결 window and by setup step 9's summary.
 // Owner 2026-12-03: 유료 AI 구독 여부 → 구독 결제한 AI 선택, 추론 강도 → AI 추론 강도 (AI-CHOICE-01).
-const AI_PICK_ROW_NAMES = { choice: "구독 결제한 AI 선택", model: "AI 모델", effort: "AI 추론 강도" };
-const AI_SECTION_TITLE = "AI 연결";
+// Owner 2026-12-11: 구독 결제한 AI 선택 → 구독 중인 AI, and the screen is 개인 구독 중인 AI 연결 with a small line under it.
+const AI_PICK_ROW_NAMES = { choice: "구독 중인 AI", model: "AI 모델", effort: "AI 추론 강도" };
+const AI_SECTION_TITLE = "개인 구독 중인 AI 연결";
+const AI_SECTION_LEDE = "더 높은 성능과 더 좋은 결과를 얻으려면 개인이 유료 구독 중인 계정을 연결하세요.";
+// The heading (hidden in the 기본 설정 window, whose title says it) and the grey line, which shows everywhere.
+function aiSectionHeadHtml() {
+  return `<div class="section-h section-head"><span>${AI_SECTION_TITLE}</span></div><p class="ai-lede">${esc(AI_SECTION_LEDE)}</p>`;
+}
 // The same control as the Calendar and Tasks mode switch, as wide as its cell.
 function aiPickSegHtml(name, value, rows, label, extra = "") {
   return `<div class="ai-pick-seg${extra}" role="radiogroup" aria-label="${esc(label)}">${segChoice(name, value, rows.map(row => [row.id, row.label]))}</div>`;
@@ -2674,9 +2691,10 @@ function aiChoiceParts(d, provider) {
     || "Teacher Manager는 교육청 계정의 기본 제공량으로만 확인했어요. 유료 Google AI 요금제로는 아직 확인하지 못했어요.")
     + aiLineHtml(agyInfo.notice_more
     || "Google 약관은 다른 앱이 Antigravity를 불러 쓰는 것을 소비자 요금제에서 지원하지 않는다고 적고 있어요. Antigravity는 요청할 때마다 대화 기록을 이 PC에 남겨요.");
+  const freeLine = provider === "gemini" ? aiLineHtml(AI_FREE_LINE) : "";
   return {
-    row: rawRow(AI_PICK_ROW_NAMES.choice, aiPickSegHtml("ai-choice", provider, AI_PICK_CARDS, AI_PICK_ROW_NAMES.choice, " ai-pick-seg4")),
-    notes: keyRoute + agyNote,
+    row: rawRow(AI_PICK_ROW_NAMES.choice, aiPickSegHtml("ai-choice", provider, AI_PICK_CARDS, AI_PICK_ROW_NAMES.choice, " ai-pick-seg3")),
+    notes: freeLine + keyRoute + agyNote,
     hidden: `<input type="hidden" name="ai_provider" value="${esc(provider)}">`,
   };
 }
@@ -2936,12 +2954,11 @@ function aiCliSectionHtml(d, provider) {
     : aiLineHtml(`${info.name || company.short}가 아직 설치되지 않았어요. Teacher Manager가 자동으로 설치해요.`, "", true);
   // VERSION-NOTE-GONE-01 (owner 2026-12-01): the "version this app has not checked" line is not shown. It blocked
   // nothing; the log line of each call still carries the unverified-version word.
-  const autoOn = S.aiInfo?.cli_auto_update !== false;
-  const updateRow = rawRow("자동 업데이트", `<div class="field"><label class="check" style="margin:0"><input type="checkbox" data-ai-cli-auto${autoOn ? " checked" : ""}${S.aiCliAutoSaving ? " disabled" : ""}> 새 버전이 나오면 자동 업데이트</label></div>`);
+  // Owner 2026-12-11: the auto-update box moved to 동작 설정 as CLI 자동 업데이트 (cliAutoUpdateRowHtml).
   // SUMMARY-MODEL-02 (owner 2026-12-01): no 내용정리에 쓸 AI block. The outline summary uses the model chosen above.
   const choice = aiChoiceParts(d, provider);
-  return `<div id="ai-section"><div class="section-h section-head"><span>${AI_SECTION_TITLE}</span></div>
-    ${aiTableHtml(choice, modelRow + effortRow + statusRow + updateRow,
+  return `<div id="ai-section">${aiSectionHeadHtml()}
+    ${aiTableHtml(choice, modelRow + effortRow + statusRow,
       jobLine + switchLine + missingLine + (info.name ? "" : aiLineHtml(`${company.short}의 안내를 읽지 못했어요. 창을 닫았다가 다시 열어 주세요.`)))}
     </div>`;
 }
@@ -3012,18 +3029,27 @@ function geminiSectionHtml(d) {
   const fetched = String(S.aiInfo?.companies?.[provider]?.fetched_at || "");
   // AI-ONE-CARD-01 (P6e): the key is a row of the table now, above this line.
   // SETUP-WIN-01: not twice — when the box shows its orange line, that line says it.
-  const noKey = hasKey || fieldError(`${provider}_api_key`) ? "" : aiLineHtml(`${company.name} 키를 위의 칸에 넣고 [키 확인]을 눌러 주세요.`, "", true);
+  const served = noteAiServedBoth(d);   // NOTE-AI-KEYS-01
+  const noKey = hasKey || served || fieldError(`${provider}_api_key`) ? "" : aiLineHtml(`${company.name} 키를 위의 칸에 넣고 [키 확인]을 눌러 주세요.`, "", true);
+  if (provider === "gemini") {
+    // Owner 2026-12-11 (개인 구독 중인 AI 연결): the free path draws only the choice row and one grey line. The effort
+    // and the personal Gemini key row are not drawn (AI-KEY-LOCK-01 keeps the code below and the stored key; a value
+    // not drawn is not read from the screen, so it stays saved as it was).
+    return `<div id="ai-section">${aiSectionHeadHtml()}${aiTableHtml(aiChoiceParts(d, provider), "")}</div>`;
+  }
   if (provider === "gemini") {
     // AI-KEY-04: Flash-Lite only. The effort row stays. FREE-LINE-01 (owner 2026-11-27): no free-limit sentence.
     // AI-ONE-CARD-01 (P6e, owner 2026-12-01): one card — choice, 추론 강도, the key row, and at its bottom the key
     // hint and the yellow guide; [내 한도 보기] [요금 페이지 열기] under the card at the right (owner: 표 바깥).
     const choice = aiChoiceParts(d, provider);
-    return `<div id="ai-section"><div class="section-h section-head"><span>${AI_SECTION_TITLE}</span></div>
-    ${aiTableHtml(choice, effortRow + aiKeyRowHtml(d, provider), noKey + (S.aiGuideOpen ? aiGeminiGuideHtml() : ""))}</div>`;
+    return `<div id="ai-section">${aiSectionHeadHtml()}
+    ${aiTableHtml(choice, effortRow + aiKeyRowHtml(d, provider), noKey
+      + (served ? aiLineHtml("요약정리와 Google Calendar·Tasks 등록은 관리자가 저장한 키로 보내요.") : "")
+      + (S.aiGuideOpen ? aiGeminiGuideHtml() : ""))}</div>`;
   }
   // An API-key route saved before AI-ROWS-01 (not offered any more): the same one card.
   const choice = aiChoiceParts(d, provider);
-  return `<div id="ai-section"><div class="section-h section-head"><span>${AI_SECTION_TITLE}</span></div>
+  return `<div id="ai-section">${aiSectionHeadHtml()}
     ${aiTableHtml(choice, modelRow + effortRow + aiKeyRowHtml(d, provider),
       noKey + (fetched ? aiLineHtml(`모델 목록 받은 때: ${fetched.slice(0, 16).replace("T", " ")}`) : "")
       + aiLineHtml(aiCostText(provider, saved)) + aiLineHtml(aiLimitText(company, saved)))}</div>`;
@@ -3032,6 +3058,21 @@ function syncGeminiDraft() {
   const values = readFields(AI_FIELD_NAMES);
   for (const name of AI_FIELD_NAMES) if (values[name] !== undefined) S.draft.bridge[name] = values[name];
 }
+// Owner 2026-12-11: pressing the pressed 구독 중인 AI button again goes back to Teacher Manager's own AI ("gemini").
+// A pressed radio fires no change event, so the click is caught here (the draft still holds the old choice), the
+// radio stays as it was (preventDefault) and the section is drawn again with no button pressed.
+document.addEventListener("click", (event) => {
+  const radio = event.target;
+  if (radio?.name !== "ai-choice" || radio.type !== "radio" || !S.draft?.bridge) return;
+  if (radio.value !== aiProvider(S.draft.bridge)) return;
+  event.preventDefault();
+  syncGeminiDraft();
+  S.draft.bridge.ai_provider = "gemini";
+  if (typeof markEditDirtyField === "function") markEditDirtyField("ai_provider");
+  paintAiSection(false);
+  updateIssueDom();
+  if (typeof scheduleEditAutoSave === "function") scheduleEditAutoSave();
+});
 // A typed key is a different key: its earlier check result no longer applies.
 document.addEventListener("input", (event) => {
   const company = AI_COMPANIES.find(c => event.target?.name === `${c.id}_api_key`);
@@ -3456,7 +3497,7 @@ function listsErrorNoticeHtml() {
 // CONNECT-AI-TAB-01 (owner 2026-12-03): AI 연결 is its own tab before Brity 메신저, so the teacher picks the AI
 // right after step 7 installed the AI programs.
 const CONNECT_TABS = [
-  { tab: "ai", title: "AI 연결", detail: "AI · 모델 · 로그인" },
+  { tab: "ai", title: "개인 구독 중인 AI 연결", detail: "AI · 모델 · 로그인" },
   { tab: "messenger", title: "Brity 메신저", detail: "Calendar · Tasks" },
   { tab: "attendance", title: "출결", detail: "Tasks · Google Chat" },
 ];
@@ -4288,6 +4329,8 @@ async function refreshSettingsStatus(request, options = {}) {
     paintSettingsReadiness();
     loadAiPrograms().catch(reportBackgroundFailure);   // AI-INSTALL-01: file existence only, no program is run
     if (inSettingsWindow() && isGoogleReady(S.google)) loadDevices().catch(reportBackgroundFailure);
+    if (inSettingsWindow() && setupRowNow() === "aikeys") loadAiKeys().catch(reportBackgroundFailure);   // NOTE-AI-KEYS-01: ↻
+    if (inSettingsWindow() && ["school", "feedback", "owner"].includes(setupRowNow())) window.TMSchool?.refreshNow();   // SCHOOL-ADMIN: ↻
     const context = googleReadContext();
     const current = () => ownsIssueRequest(owner) && context === googleReadContext();
     const computer = await call("computer_status");
@@ -4719,10 +4762,17 @@ let devicesReadVersion = 0;
 async function loadDevices() {
   const context = googleListContext();
   const version = ++devicesReadVersion;
-  S.devices = { context, phase: "pending", rows: S.devices?.context === context ? S.devices.rows : [] };
+  const kept = S.devices?.context === context ? S.devices : null;
+  S.devices = { context, phase: "pending", rows: kept ? kept.rows : [], phones: kept ? kept.phones : [], phoneUrl: kept ? kept.phoneUrl : "" };
   paintDevices();
-  let reply = null;
-  try { reply = await dataCall("/v1/me/devices"); } catch (error) {
+  let reply = null, me = null;
+  try {
+    // PHONE-STAGES-01: /v1/me names the teacher phone app's address when the server serves it (「휴대폰에서 열기」).
+    [reply, me] = await Promise.all([dataCall("/v1/me/devices"), dataCall("/v1/me").catch(error => {
+      if (!(error instanceof StaleAccountResponse)) console.error(error);
+      return null;
+    })]);
+  } catch (error) {
     if (error instanceof StaleAccountResponse) return;
     console.error(error);
   }
@@ -4744,7 +4794,9 @@ async function loadDevices() {
     if (version !== devicesReadVersion || context !== googleListContext()) return;
     return loadDevices();
   }
-  S.devices = rows ? { context, phase: "ready", rows } : { context, phase: "failed", rows: [] };
+  const phones = rows && Array.isArray(reply.body?.phones) ? reply.body.phones.filter(row => row && row.familyId) : [];
+  const phoneUrl = me?.status === 200 && typeof me.body?.phoneUrl === "string" && /^https?:\/\/[^\s"'<>]+$/.test(me.body.phoneUrl) ? me.body.phoneUrl : "";
+  S.devices = rows ? { context, phase: "ready", rows, phones, phoneUrl } : { context, phase: "failed", rows: [], phones: [], phoneUrl };
   paintDevices();
 }
 const devicesEnded = new Set();
@@ -4773,7 +4825,26 @@ function devicesSectionHtml(heading = true) {
       <span class="row-actions"><button class="btn-quiet" data-action="${action}" data-family="${esc(row.familyId)}" data-busy-text="진행 중…"${S.devicesBusy ? " disabled" : ""}>이 컴퓨터 로그아웃</button></span></div>`;
   }).join("");
   // DEVICES-LOGOUT-GONE-01 (owner 2026-12-07): no [다른 모든 컴퓨터에서 로그아웃]; each row keeps its own button.
-  return section(rows);
+  return section(rows + phonesHtml(read));
+}
+// PHONE-STAGES-01 (owner 2026-12-09, design §6): the teacher phone app's sign-ins, each with its own [로그아웃] (the same
+// route as a computer's), and the app's address with its QR code to open it on a phone. Nothing here signs a phone in.
+function phonesHtml(read) {
+  const phones = (read.phones || []).map(row => `<div class="row"><span class="nameblock"><b>${esc(row.deviceLabel || "휴대폰")}</b><small>${esc(deviceLastUsedText(row.lastUsedAt))}</small></span>
+      <span class="row-actions"><button class="btn-quiet" data-action="device-logout" data-family="${esc(row.familyId)}" data-busy-text="진행 중…"${S.devicesBusy ? " disabled" : ""}>로그아웃</button></span></div>`).join("");
+  const open = read.phoneUrl ? `<div class="row phone-open"><span class="nameblock"><b>휴대폰에서 열기</b><small class="phone-url">${esc(read.phoneUrl)}</small></span>
+      <span class="row-actions"><button class="btn-quiet" data-action="link-copy" data-url="${esc(read.phoneUrl)}">주소 복사</button></span>${phoneQrHtml(read.phoneUrl)}</div>` : "";
+  return phones || open ? `<div class="row devices-sub"><b>휴대폰</b></div>${phones}${open}` : "";
+}
+// The QR is drawn as QrCode in attendance.js draws a report link: the same shared encoder (TMAttCore.qrEncode).
+function phoneQrHtml(text) {
+  let mod = null;
+  try { mod = window.TMAttCore.qrEncode(text); } catch (error) { console.error(error); }
+  if (!mod) return "";
+  const n = mod.length, q = 4, size = n + q * 2;
+  let d = "";
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (mod[y][x]) d += "M" + (x + q) + " " + (y + q) + "h1v1h-1z";
+  return `<svg class="phone-qr" viewBox="0 0 ${size} ${size}" width="160" height="160" role="img" aria-label="휴대폰 앱 주소 QR 코드" shape-rendering="crispEdges"><rect width="${size}" height="${size}" fill="#fff"/><path d="${d}" fill="#000"/></svg>`;
 }
 // One press sends once. Whatever came back, the list is read again and shows what is true now.
 async function endDeviceSessions(route) {
@@ -4791,6 +4862,290 @@ async function endDeviceSessions(route) {
 bindActions({
   "device-logout": el => endDeviceSessions(`/v1/me/devices/${el.dataset.family}/revoke`),
 });
+/* ---------- NOTE-AI-KEYS-01: 쪽지 AI 키 (admin only) ----------
+   The two Gemini keys the server keeps for every teacher's 쪽지 work: 요약정리·알림장 and 등록. Read when the screen opens
+   and on the window's ↻ (one safe read). [저장] sends the key once: the server checks it with Google and stores it; the
+   key is never shown again, and a box whose key is saved shows AI_KEY_SAVED_MASK. 삭제 is in the card's [⋮] after a confirm. Nothing is retried. */
+// AI-KEY-NAMES-01 (owner 2026-12-10 「요약정리 알림장 말고 원래 좌측 메뉴명으로 써. 캘린더 태스크도」): each card is named
+// by the 도우미 window's left menu rows it serves (attendance.js NOTE_MENU), joined by a spaced 「 · 」.
+const AI_KEY_JOBS = [
+  { purpose: "summary", name: "첨부파일 포함 내용 요약정리 · 학생·학부모 알림장 발송" },
+  { purpose: "register", name: "등록내역 Calendar · Tasks" },
+];
+const AI_STUDIO_KEYS_URL = "https://aistudio.google.com/api-keys";
+// The answer of /v1/me (bridge _note_ai_fields): this account may keep the keys. Not known = not shown.
+function aiAdminShown() { return S.google?.aiAdmin === true && isGoogleReady(S.google); }
+// The server holds both 쪽지 keys and the chosen AI is Gemini: no key of this PC is asked for.
+function noteAiServedBoth(d) {
+  const note = S.google?.noteAi;
+  return aiProvider(d) === "gemini" && isGoogleReady(S.google) && note?.summary === true && note?.register === true;
+}
+const aiKeyTyped = {};          // the box's text until it is sent (memory only)
+// A saved key fills its box with this (owner 2026-12-10 「저장이 됐으면 빈칸이 되지 않고 …****로 꽉 차 있게」). It is
+// not the key: the key never comes back to the PC. A box still holding it has no new key ([저장] asks for one), and
+// pressing into it selects it all, so a paste replaces it.
+const AI_KEY_SAVED_MASK = "*".repeat(39);
+const aiKeyBusy = {};           // purpose -> "save" | "remove"
+const aiKeyNote = {};           // purpose -> { kind: "n" | "y", text }
+// [키 확인] (owner 2026-12-11): this window's own check answer per job, for the key saved at that time. Green only from
+// such an answer (C6); it is dropped when the key is saved again or removed.
+const aiKeyCheck = {};          // purpose -> { result: "ok" | "rejected" | "unchecked" | "missing", at, savedAt }
+const hhmm = (at) => `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+function aiKeyDateText(iso) {
+  const at = new Date(iso);
+  return Number.isNaN(at.getTime()) ? "" : `${at.getMonth() + 1}월 ${at.getDate()}일 ${hhmm(at)}`;
+}
+let aiKeysReadVersion = 0, aiKeysAskedFor = "";
+async function loadAiKeys() {
+  if (!aiAdminShown()) return;
+  const context = googleListContext(), version = ++aiKeysReadVersion;
+  const kept = S.aiKeys?.context === context ? S.aiKeys.view : null;
+  S.aiKeys = { context, phase: "pending", view: kept };
+  paintAiKeys();
+  let reply = null;
+  try { reply = await call("ai_keys_read"); } catch (error) {
+    if (error instanceof StaleAccountResponse) return;
+    console.error(error);
+  }
+  if (version !== aiKeysReadVersion || context !== googleListContext()) return;
+  if (reply?.status === 401) checkGoogleOnReturn().catch(reportBackgroundFailure);
+  const view = reply?.status === 200 && reply.body?.summary && reply.body?.register ? reply.body : null;
+  S.aiKeys = { context, phase: view ? "ready" : "failed", view: view || kept, code: String(reply?.body?.error || "") };
+  paintAiKeys();
+}
+function paintAiKeys() {
+  // The menu row's count follows this screen's last read at once (no new read, as school-admin.js menuCount).
+  const menuRow = document.querySelector('.setup-menu [data-row="aikeys"]');
+  if (menuRow) {
+    const st = aiKeysRowState();
+    menuRow.querySelector(".att-cnt")?.remove();
+    if (st?.count) menuRow.insertAdjacentHTML("beforeend", `<span class="att-cnt" title="${esc(st.tip)}">${Number(st.count)}</span>`);
+  }
+  const region = inSetupWindow() && setupRowNow() === "aikeys" ? document.querySelector("#settings-readiness") : null;
+  if (!region) return;
+  const focused = document.activeElement?.name, at = document.activeElement?.selectionStart;
+  region.innerHTML = settingsRegionHtml();
+  const box = focused ? region.querySelector(`input[name="${focused}"]`) : null;
+  if (box) { box.focus({ preventScroll: true }); if (Number.isInteger(at)) box.setSelectionRange(at, at); }
+}
+function aiKeySavedText(job) {
+  const at = new Date(job.savedAt);
+  const when = Number.isNaN(at.getTime()) ? "" : ` · ${at.getMonth() + 1}월 ${at.getDate()}일 ${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")} 저장`;
+  const sends = Number.isInteger(job.todaySends) ? ` · 오늘 ${job.todaySends}번 보냄` : "";
+  return `끝 네 자리 ${job.last4 || "····"}${when}${sends}`;
+}
+function aiKeyCardHtml(entry, read) {
+  const job = read?.view?.[entry.purpose];
+  const busy = aiKeyBusy[entry.purpose];
+  const check = aiKeyCheck[entry.purpose];
+  const mine = check && job?.set && check.savedAt === job.savedAt ? check : null;
+  const refusedAt = job?.refused ? aiKeyDateText(job.refused.at) : "";
+  const state = read?.phase === "pending" && !job ? badge("n", "확인 중…")
+    : !job ? badge("n", "확인하지 못했어요")
+    : !job.set ? badge("y", "키 없음")
+    : busy === "check" ? badge("n", "확인 중…")
+    : mine?.result === "ok" ? badge("g", `Google이 받음 · ${hhmm(mine.at)} 확인`)
+    : mine?.result === "rejected" || job.refused ? badge("y", refusedAt && mine?.result !== "rejected" ? `Google이 받지 않음 · ${refusedAt}` : "Google이 받지 않음")
+    : badge("g", "저장됨");
+  const detail = job?.set ? aiKeySavedText(job) : job ? "저장된 키가 없어요" : "";
+  const removable = Boolean(job?.set) && !busy;
+  const why = busy ? "저장하거나 삭제하는 중이에요." : "저장된 키가 없어요.";
+  const items = `<button type="button" class="att-mi" role="menuitem" data-action="aikey-remove" data-purpose="${entry.purpose}"${removable ? "" : ` aria-disabled="true" title="${esc(why)}" data-why="${esc(why)}"`}>키 삭제</button>`;
+  const note = aiKeyNote[entry.purpose];
+  return `<div class="panel aikey-card">
+      <div class="row"><span class="nameblock"><b>${esc(entry.name)}</b>${detail ? `<small>${esc(detail)}</small>` : ""}</span>
+        <span class="row-actions">${state}${moreMenuHtml(items)}</span></div>
+      <div class="row aikey-how"><span>Google AI Studio에서 [Create API key]를 눌러 새 프로젝트를 만든 뒤, 키를 복사해 아래 칸에 붙여 넣어 주세요.</span>
+        <button type="button" class="text-link" data-action="link-open" data-url="${AI_STUDIO_KEYS_URL}">AI Studio 열기</button></div>
+      <div class="row"><div class="ai-key-line">${fieldInner(`aikey-${entry.purpose}`, aiKeyTyped[entry.purpose] || (job?.set ? AI_KEY_SAVED_MASK : ""), { type: "password", placeholder: "붙여넣기" })}
+        <div class="ai-key-btns"><button type="button" class="btn-tonal" data-action="aikey-check" data-purpose="${entry.purpose}"${job?.set && !busy ? "" : " disabled"}>${busy === "check" ? "확인 중…" : "키 확인"}</button><button type="button" class="btn" data-action="aikey-save" data-purpose="${entry.purpose}"${busy ? " disabled" : ""}>${busy === "save" ? "저장하는 중…" : "저장"}</button></div></div></div>
+      ${note ? `<div class="banner ${note.kind === "y" ? "warn" : "muted"}"><span>${esc(note.text)}</span></div>` : ""}
+      ${job?.set && (mine?.result === "rejected" || (job.refused && mine?.result !== "ok")) ? `<div class="banner warn"><span>${esc(AI_KEY_REFUSED_FIX)}</span></div>` : ""}
+    </div>`;
+}
+// 쪽지 AI 키 (관리자) in the 기본 설정 menu and the home chip (owner 2026-12-11): orange with a count when Google refused
+// a stored key. From the last read of the key screen, else from /v1/me (noteAiRefused, the admin only); no new read and
+// no polling. Nothing refused or nothing known: no state (never 정상 without a check, C6).
+function aiKeysRowState() {
+  if (!aiAdminShown()) return null;
+  const read = S.aiKeys?.context === googleListContext() && S.aiKeys.view ? S.aiKeys.view : null;
+  const refused = AI_KEY_JOBS.filter(entry => {
+    const job = read?.[entry.purpose];
+    const check = aiKeyCheck[entry.purpose];
+    if (job) return job.set && (check?.savedAt === job.savedAt ? check.result === "rejected" : Boolean(job.refused));
+    return S.google?.noteAiRefused?.[entry.purpose] === true;
+  }).length;
+  return refused ? { kind: "y", label: "확인 필요", count: refused, tip: `Google이 받지 않은 키 ${refused}개` } : null;
+}
+function aiKeysHtml() {
+  if (!aiAdminShown()) return "";
+  const read = S.aiKeys?.context === googleListContext() ? S.aiKeys : null;
+  // The first drawing for this account starts the one read; a failed read is not repeated by itself (↻ reads again).
+  if (!read && aiKeysAskedFor !== googleListContext()) {
+    aiKeysAskedFor = googleListContext();
+    setTimeout(() => loadAiKeys().catch(reportBackgroundFailure), 0);
+  }
+  const off = read?.view?.off === true
+    ? `<div class="banner muted"><span>지금은 서버가 이 키를 쓰지 않아요. 선생님들은 각자 컴퓨터의 키로 보내요.</span></div>` : "";
+  const failed = read?.phase === "failed"
+    ? `<div class="banner muted"><span>${esc(read.code === "NOTE_AI_KEY_UNREADABLE" ? "서버가 키 상태를 읽지 못했어요." : `${SERVER_UNREACHABLE_TEXT}.`)} 창 위쪽 ↻를 눌러 다시 읽어 주세요.</span></div>` : "";
+  return `<div class="aikeys">
+      <p class="sub">선생님들의 쪽지 요약정리와 등록은 이 두 키로 Gemini에 보내요. 두 키는 서로 다른 AI Studio 프로젝트에서 받아 주세요.</p>
+      ${off}${failed}${AI_KEY_JOBS.map(entry => aiKeyCardHtml(entry, read)).join("")}
+    </div>`;
+}
+const AI_KEY_REFUSALS = {
+  AI_ADMIN_ONLY: "관리자만 쪽지 AI 키를 바꿀 수 있어요.",
+  AI_KEY_INVALID: "키 모양이 아니어서 저장하지 않았어요. AI Studio에서 키를 다시 복사해 주세요.",
+  AI_KEY_REJECTED: "Google이 이 키를 받지 않아 저장하지 않았어요.",
+  AI_KEY_MODEL_UNAVAILABLE: "이 키로는 Gemini 3.5 Flash-Lite를 쓸 수 없어 저장하지 않았어요.",
+  AI_KEY_UNCHECKED: "Google에서 키 확인을 끝내지 못해 저장하지 않았어요. 키가 틀렸다는 뜻은 아니에요. 잠시 뒤 다시 [저장]을 눌러 주세요.",
+  AI_KEY_NOT_STORED: "서버가 키를 저장하지 못했어요. 잠시 뒤 다시 [저장]을 눌러 주세요.",
+};
+// One answer to a save or a remove. The view comes back with it; a lost answer is not sent again but read (C7).
+async function aiKeyAfter(purpose, reply, removing) {
+  const code = String(reply?.body?.error || "");
+  if (reply?.status === 200 && reply.body?.summary && reply.body?.register) {
+    S.aiKeys = { context: googleListContext(), phase: "ready", view: reply.body };
+    delete aiKeyNote[purpose];
+    delete aiKeyCheck[purpose];
+    if (!removing) delete aiKeyTyped[purpose];
+    paintAiKeys();
+    showToast(removing ? "키를 삭제했어요" : "키를 저장했어요");
+    return;
+  }
+  if (reply?.status === 401) checkGoogleOnReturn().catch(reportBackgroundFailure);
+  const lost = !reply || reply.unknown || !reply.status || ["AI_KEY_SAVE_UNCONFIRMED", "AI_KEY_REMOVE_UNCONFIRMED"].includes(code);
+  aiKeyNote[purpose] = lost
+    ? { kind: "n", text: `${removing ? "삭제됐는지" : "저장됐는지"} 확인하지 못했어요. 지금 상태를 다시 읽었어요.` }
+    : { kind: "y", text: AI_KEY_REFUSALS[code] || dataFailureText(reply) };
+  paintAiKeys();
+  if (lost) await loadAiKeys();
+}
+const AI_KEY_REFUSED_FIX = "새 키를 붙여 넣고 [저장]을 눌러 주세요.";
+const AI_KEY_UNCHECKED_TEXT = "Google에서 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요.";
+// The press did not reach the server: this PC's own part refused it (the console has the reason).
+const AI_KEY_CHECK_FAILED_TEXT = "키를 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요.";
+// A [키 확인] reply that is not a check result: Google was not asked, so the line says why (C11).
+function aiKeyCheckFailure(reply) {
+  const code = String(reply?.body?.error || "");
+  if (code === "AI_KEY_CHECK_TOO_SOON") return { kind: "n", text: "잠시 뒤 다시 눌러 주세요." };
+  if (code === "NOTE_AI_KEY_UNREADABLE") return { kind: "y", text: "저장된 키를 서버에서 열지 못했어요." };
+  if (code === "AI_ADMIN_ONLY") return { kind: "y", text: "관리자만 쪽지 AI 키를 확인할 수 있어요." };
+  if (reply?.status === 401) return { kind: "y", text: SESSION_ENDED_TEXT };
+  if (!reply?.status || reply.unknown || reply.status >= 500) return { kind: "n", text: SERVER_UNREACHABLE_TEXT };
+  return { kind: "n", text: reply?.body?.message ? String(reply.body.message) : "키를 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요." };
+}
+// [키 확인] (owner 2026-12-11): one server call; the server opens the stored key and asks Google (no generation).
+async function aiKeyCheckPress(purpose) {
+  if (aiKeyBusy[purpose]) return;
+  aiKeyBusy[purpose] = "check";
+  delete aiKeyNote[purpose];
+  paintAiKeys();
+  let reply = null, thrown = null;
+  try { reply = await call("ai_keys_check", purpose); } catch (error) {
+    if (error instanceof StaleAccountResponse) { delete aiKeyBusy[purpose]; paintAiKeys(); return; }
+    console.error(error);
+    thrown = error;
+  } finally { delete aiKeyBusy[purpose]; }
+  if (thrown) {
+    aiKeyNote[purpose] = { kind: "y", text: AI_KEY_CHECK_FAILED_TEXT };
+    paintAiKeys();
+    return;
+  }
+  const body = reply?.status === 200 ? reply.body : null;
+  if (body?.summary && body?.register) S.aiKeys = { context: googleListContext(), phase: "ready", view: body };
+  if (reply?.status === 401) checkGoogleOnReturn().catch(reportBackgroundFailure);
+  const result = ["ok", "rejected", "unchecked", "missing"].includes(body?.result) ? body.result : "";
+  const job = S.aiKeys?.view?.[purpose];
+  if (result === "ok" || result === "rejected") aiKeyCheck[purpose] = { result, at: new Date(), savedAt: job?.savedAt };
+  else delete aiKeyCheck[purpose];
+  // "Google에서 확인하지 못했어요" only when the server asked Google and got no usable answer (C11). Any other reply
+  // means Google was not asked: its own true reason.
+  if (result === "unchecked") aiKeyNote[purpose] = { kind: "n", text: AI_KEY_UNCHECKED_TEXT };
+  else if (!result) aiKeyNote[purpose] = aiKeyCheckFailure(reply);
+  paintAiKeys();
+  if (typeof updateIssueDom === "function") updateIssueDom();
+}
+bindActions({
+  "cli-auto-reread": () => {
+    if (S.cliAutoReading) return;
+    S.cliAutoReading = true;
+    paintCliAutoRow();
+    Promise.resolve().then(() => call("ai_state"))
+      .then(info => { if (typeof info?.cli_auto_update === "boolean") S.aiInfo = { ...(S.aiInfo || {}), cli_auto_update: info.cli_auto_update }; },
+        error => { if (!(error instanceof StaleAccountResponse)) console.error(error); })
+      .finally(() => { S.cliAutoReading = false; paintCliAutoRow(); })
+      .catch(reportBackgroundFailure);
+  },
+  "aikey-check": (el) => {
+    const purpose = AI_KEY_JOBS.some(job => job.purpose === el.dataset.purpose) ? el.dataset.purpose : "";
+    if (purpose) aiKeyCheckPress(purpose).catch(reportBackgroundFailure);
+  },
+  "aikey-save": async (el) => {
+    const purpose = AI_KEY_JOBS.some(job => job.purpose === el.dataset.purpose) ? el.dataset.purpose : "";
+    const box = document.querySelector(`.aikeys input[name="aikey-${purpose}"]`);
+    const key = String(box?.value || "").trim();
+    if (!purpose || aiKeyBusy[purpose]) return;
+    if (!key || key === AI_KEY_SAVED_MASK) { showToast("먼저 키를 칸에 붙여 넣어 주세요."); return; }
+    aiKeyTyped[purpose] = key;
+    aiKeyBusy[purpose] = "save";
+    aiKeyNote[purpose] = { kind: "n", text: "Google에 키를 확인하고 저장하는 중이에요…" };
+    paintAiKeys();
+    let reply = null;
+    try { reply = await call("ai_keys_save", purpose, key); } catch (error) {
+      if (!(error instanceof StaleAccountResponse)) console.error(error);
+    } finally { delete aiKeyBusy[purpose]; }
+    await aiKeyAfter(purpose, reply, false);
+  },
+  "aikey-remove": (el) => {
+    const purpose = AI_KEY_JOBS.find(job => job.purpose === el.dataset.purpose);
+    if (!purpose || aiKeyBusy[purpose.purpose]) return;
+    if (el.dataset.why) { showToast(el.dataset.why); return; }
+    aiKeyRemoveAsk(purpose);
+  },
+});
+document.addEventListener("input", (event) => {
+  const name = String(event.target?.name || "");
+  if (!event.target?.closest?.(".aikeys") || !name.startsWith("aikey-")) return;
+  // A key has no "*": typing into the mask or deleting a part of it leaves only what was typed (or an empty box).
+  if (event.target.value.includes("*")) event.target.value = event.target.value.replace(/\*/g, "");
+  aiKeyTyped[name.slice(6)] = event.target.value;
+});
+// A box showing the saved key's mask: the first press selects it all, so a pasted key replaces it, not joins it.
+document.addEventListener("focusin", (event) => {
+  const box = event.target;
+  if (box?.closest?.(".aikeys") && String(box.name || "").startsWith("aikey-") && box.value === AI_KEY_SAVED_MASK) {
+    requestAnimationFrame(() => { if (box.value === AI_KEY_SAVED_MASK) box.select(); });
+  }
+});
+// The confirm sits on document.body (as aiCliSwitchAsk), so a repaint under it cannot remove it.
+function aiKeyRemoveAsk(entry) {
+  document.querySelector(".aikey-remove-overlay")?.remove();
+  const holder = document.createElement("div");
+  holder.innerHTML = `<div class="mg-overlay aikey-remove-overlay"><section class="mg-dialog" role="dialog" aria-modal="true" aria-label="키 삭제">
+    <p class="mg-say">${esc(entry.name)} 키를 삭제할까요? 삭제하면 선생님들은 이 일을 각자 컴퓨터의 키로 해요.</p>
+    <div class="mg-btns"><button type="button" class="btn-quiet" data-remove-answer="no">취소</button><button type="button" class="btn" data-remove-answer="yes">삭제</button></div></section></div>`;
+  const overlay = holder.firstElementChild;
+  overlay.addEventListener("click", async (event) => {
+    const answer = event.target?.closest?.("[data-remove-answer]")?.dataset?.removeAnswer;
+    if (!answer) return;
+    event.stopPropagation();
+    overlay.remove();
+    if (answer !== "yes" || aiKeyBusy[entry.purpose]) return;
+    aiKeyBusy[entry.purpose] = "remove";
+    aiKeyNote[entry.purpose] = { kind: "n", text: "키를 삭제하는 중이에요…" };
+    paintAiKeys();
+    let reply = null;
+    try { reply = await call("ai_keys_remove", entry.purpose); } catch (error) {
+      if (!(error instanceof StaleAccountResponse)) console.error(error);
+    } finally { delete aiKeyBusy[entry.purpose]; }
+    delete aiKeyCheck[entry.purpose];
+    await aiKeyAfter(entry.purpose, reply, true);
+  });
+  document.body.appendChild(overlay);
+  requestAnimationFrame(() => overlay.querySelector("[data-remove-answer='no']")?.focus());
+}
 function accountAvatar(user) {
   const text = String(user || "G").trim();
   return esc((text[0] || "G").toUpperCase());
@@ -4925,8 +5280,41 @@ function settingsSectionHtml(d, includeGoogle = true, readiness = null) {
         `<div class="field"><label class="check" style="margin:0"><input type="checkbox" name="autostart" ${d.autostart ? "checked" : ""}> 켜기</label></div>`) +
       rawRow("오류 자동 보고",
         `<div class="field"><label class="check" style="margin:0"><input type="checkbox" name="error_reports_enabled" ${d.error_reports_enabled ? "checked" : ""}> 켜기</label><span class="hint">문제 화면이 뜨면 어느 작업에서 무엇이 잘못됐는지를 개발자에게 자동으로 보내요.</span></div>`) +
-      attachmentFolderRow(d)
+      attachmentFolderRow(d) +
+      cliAutoUpdateRowHtml()
     )}`;
+}
+// Owner 2026-12-11: CLI 자동 업데이트 is a row of 동작 설정 (it left 개인 구독 중인 AI 연결). It shows the saved value
+// from get_messenger_settings (기본 설정 window) or ai_state (setup step 7, read by ensureAiInfo); until that value
+// is known the box is off and unticked, never shown ticked without evidence (C6). The box and its sentence are one
+// line; the sentence wraps as a block, word by word (keep-all), never mid-phrase.
+const CLI_AUTO_ROW_NAME = "CLI 자동 업데이트";
+const CLI_AUTO_TEXT = "설치된 AI CLI에 새 버전이 나오면 자동으로 업데이트";
+const CLI_AUTO_UNREAD_TEXT = "이 설정을 읽지 못해 지금은 바꿀 수 없어요.";
+function cliAutoUpdateRowHtml() {
+  if (S.mode === "wizard") ensureAiInfo();
+  const known = typeof S.aiInfo?.cli_auto_update === "boolean";
+  const on = S.aiCliAutoSaving ? Boolean(S.aiCliAutoWanted) : known && S.aiInfo.cli_auto_update;
+  const off = !known || S.aiCliAutoSaving;
+  const unread = !known && !S.aiCliAutoSaving && S.aiInfo && !aiInfoRequest && !S.cliAutoReading;
+  const note = unread ? `<span class="hint">${esc(CLI_AUTO_UNREAD_TEXT)} <button type="button" class="text-link" data-action="cli-auto-reread">다시 읽기</button></span>` : "";
+  return `<tr id="cli-auto-row"><th scope="row">${esc(CLI_AUTO_ROW_NAME)}</th><td><div class="field"><label class="check cli-auto"><input type="checkbox" data-ai-cli-auto${on ? " checked" : ""}${off ? " disabled" : ""}><span>${esc(CLI_AUTO_TEXT)}</span></label>${note}</div></td></tr>`;
+}
+function paintCliAutoRow() {
+  const row = document.querySelector("#cli-auto-row");
+  if (!row) return;
+  const template = document.createElement("template");
+  template.innerHTML = `<table><tbody>${cliAutoUpdateRowHtml()}</tbody></table>`;
+  const next = template.content.querySelector("#cli-auto-row");
+  if (!next || row.isEqualNode(next)) return;
+  // Keyboard users keep their place: the box had focus (Space toggles it) and gets it back once it is enabled again.
+  const hadFocus = document.activeElement?.matches?.("[data-ai-cli-auto]") || S.cliAutoFocus === true;
+  row.replaceWith(next);
+  const box = next.querySelector("[data-ai-cli-auto]");
+  if (!hadFocus || !box) { S.cliAutoFocus = false; return; }
+  if (box.disabled) { S.cliAutoFocus = true; return; }
+  S.cliAutoFocus = false;
+  box.focus({ preventScroll: true });
 }
 function stepSettings() {
   return `
@@ -5143,13 +5531,15 @@ document.addEventListener("change", (event) => {
   if (!box?.matches?.("[data-ai-cli-auto]") || S.aiCliAutoSaving) return;
   const wanted = Boolean(box.checked);
   S.aiCliAutoSaving = true;
+  S.aiCliAutoWanted = wanted;   // shown (disabled) while it saves; the saved value comes back from the bridge
+  paintCliAutoRow();
   const request = beginIssueRequest(false);
   Promise.resolve().then(() => call("ai_cli_set_auto_update", wanted))
     .then((r) => { if (S.aiInfo && typeof r?.enabled === "boolean") S.aiInfo = { ...S.aiInfo, cli_auto_update: r.enabled }; })
     .catch((error) => handleCaughtError(error, request))
     .finally(() => {
       S.aiCliAutoSaving = false;
-      try { paintAiSection(true); } catch (paintError) { console.error(paintError); }
+      try { paintCliAutoRow(); } catch (paintError) { console.error(paintError); }
     });
 });
 
@@ -5168,6 +5558,8 @@ function finishHotkeyOutText(keys) {
 }
 function finishAiRows(d) {
   const provider = aiProvider(d), company = aiCompany(provider);
+  // Owner 2026-12-11: the free path has no button; its row says what is in use, and nothing else is listed.
+  if (provider === "gemini") return summaryRow(AI_PICK_ROW_NAMES.choice, AI_FREE_SUMMARY);
   const pick = AI_PICK_CARDS.find(card => card.id === provider)?.label || company.name;
   let rows = summaryRow(AI_PICK_ROW_NAMES.choice, pick);
   if (aiIsCli(provider)) {
@@ -5196,7 +5588,7 @@ function finishAiRows(d) {
   const shown = effort === "" && provider === "gemini" && aiModelEfforts(provider, aiModel(d, provider))?.includes("minimal") ? "minimal" : effort;
   rows += summaryRow(AI_PICK_ROW_NAMES.effort, AI_EFFORT_NAMES[shown] || shown);
   const keyed = String(d?.[`${provider}_api_key`] || "").trim();
-  return rows + summaryRow(company.keyLabel || "API 키", keyed ? "입력함" : "입력 안 함 — 나중에 [기본 설정 → AI 연결]에서 넣어요");
+  return rows + summaryRow(company.keyLabel || "API 키", keyed ? "입력함" : "입력 안 함 — 나중에 [기본 설정 → 개인 구독 중인 AI 연결]에서 넣어요");
 }
 stepBodies[9] = function stepFinish() {
   const p = S.draft.profile, d = S.draft.bridge || {};
@@ -5222,7 +5614,8 @@ stepBodies[9] = function stepFinish() {
     ${section(LINK_GROUP_TITLES.cal, CAL_LINK_FIELDS.map(link).join(""))}
     ${section(LINK_GROUP_TITLES.task, taskLinkFields().map(link).join(""))}
     ${section(SETTINGS_ROW_NAMES.section, summaryRow(SETTINGS_ROW_NAMES.hotkey, prettyHotkey(d.hotkey || DEFAULT_HOTKEY))
-      + summaryRow(SETTINGS_ROW_NAMES.autostart, d.autostart === false ? "끔" : "켬"))}
+      + summaryRow(SETTINGS_ROW_NAMES.autostart, d.autostart === false ? "끔" : "켬")
+      + summaryRow(CLI_AUTO_ROW_NAME, typeof S.aiInfo?.cli_auto_update === "boolean" ? (S.aiInfo.cli_auto_update ? "켬" : "끔") : "확인 전"))}
     ${finishFailureHtml()}
     <div class="foot">
       <button class="btn-prev" data-action="go-prev">${icon("chevron-left", "small")} 이전</button>
@@ -5435,8 +5828,10 @@ function connectIssues() {
     }
   }
   const aiKeyField = `${aiProvider(S.draft.bridge)}_api_key`;
-  // AI-CLI-01: a program on this PC has no key to ask for.
-  if (!aiIsCli(aiProvider(S.draft.bridge)) && !(S.draft.bridge[aiKeyField] || "").trim()) {
+  // AI-CLI-01: a program on this PC has no key to ask for. NOTE-AI-KEYS-01: nor does a Gemini PC while the server holds
+  // both 쪽지 keys (no colour: nothing here confirms that they work, C6).
+  // Owner 2026-12-11 (개인 구독 중인 AI 연결): the free path ("gemini") draws no key box any more, so it asks for none.
+  if (aiProvider(S.draft.bridge) !== "gemini" && !aiIsCli(aiProvider(S.draft.bridge)) && !(S.draft.bridge[aiKeyField] || "").trim() && !noteAiServedBoth(S.draft.bridge)) {
     // key는 선택(승인 결정 2026-07-14 §4⑦) — 홈 문제 집계에는 잡히지만 진행은 막지 않는다.
     // AI-PROVIDER-01: the key that counts is the chosen company's.
     rows.push({ ...issue("connect.gemini-key", aiKeyField, FIELD_MESSAGES[aiKeyField], "ai"), optional: true });
@@ -5762,7 +6157,7 @@ const CARDS = [
   { key: "identity", icon: "user", title: "내 정보", detail: "이름 · 학년도 · 학교 · 담임 · 하루 일과" },
   { key: "timetable", icon: "table", title: "시간표 · 담임학급 학생·학부모 명단", detail: "시간표 · 담임학급 학생·학부모 명단 · 휴일·학사일정" },
   { key: "settings", icon: "sliders", title: "설정", detail: "AI CLI 설치하기 · Google 계정 준비 · 메신저 단축키" },
-  { key: "connect", icon: "link", title: "연결", detail: "Calendar · Tasks · AI 연결 · 출결" },
+  { key: "connect", icon: "link", title: "연결", detail: "Calendar · Tasks · 개인 구독 중인 AI 연결 · 출결" },
 ];
 /* SETUP-WIN-01 (owner 2026-12-08): the four card windows are one 기본 설정 window with a left menu, one screen a
    row, no tabs and no group captions. Each row is a part of one of the four cards (S.edit), so the saving,
@@ -5774,18 +6169,27 @@ const SETUP_ROWS = [
   { id: "timetable", name: "시간표", icon: "table", card: "timetable", tab: "timetable" },
   { id: "roster", name: "담임학급 학생·학부모 명단", icon: "users", card: "timetable", tab: "roster", homeroom: true },
   { id: "holidays", name: "휴일·학사일정", icon: "calendar", card: "timetable", tab: "holidays", homeroom: true },
-  { id: "ai", name: "AI 연결", icon: "ai", card: "connect", tab: "ai" },
+  { id: "ai", name: "개인 구독 중인 AI 연결", icon: "ai", card: "connect", tab: "ai" },
   { id: "hotkeyout", name: "메신저 내 단축키 입력 후 생성", icon: "keyboard", card: "connect", tab: "messenger" },
   { id: "lists", name: "Calendar · Tasks", icon: "calendar-check", card: "connect", tab: "messenger" },
   { id: "attendance", name: "출결 업무에 필요한 Google 항목", icon: "link", card: "connect", tab: "attendance", homeroom: true },
   { id: "behavior", name: "동작 · 단축키 설정", icon: "sliders", card: "settings" },
   { id: "devices", name: "로그인한 컴퓨터", icon: "devices", card: "settings" },
+  // NOTE-AI-KEYS-01: shown only when /v1/me said aiAdmin (hidden while not known).
+  // SCHOOL-ADMIN-03..09: shown only while /v1/me says schoolFeatures (school-admin.js). 「총괄 관리자」 is the owner's.
+  { id: "school", name: "우리 학교 관리자", icon: "school", card: "settings", school: true },
+  { id: "feedback", name: "불편한 점 보내기", icon: "mail", card: "settings", school: true },
+  { id: "aikeys", name: "쪽지 AI 키 (관리자)", icon: "ai", card: "settings", admin: true },
+  { id: "owner", name: "총괄 관리자", icon: "shield", card: "settings", admin: true, school: true },
   { id: "google", name: "Google 계정 로그인", icon: "login", card: "settings", bottom: true },
 ];
 const SETUP_CARDS = new Set(SETUP_ROWS.map(row => row.card));
 function inSetupWindow() { return S.mode === "edit" && SETUP_CARDS.has(S.edit); }
 function setupRowsShown() {
-  return SETUP_ROWS.filter(row => !row.homeroom || (isHomeroomTeacher() && (row.id !== "attendance" || attendanceUiEnabled())));
+  // SCHOOL-ADMIN-12: 「총괄 관리자」 follows the owner's switch row (shown in every mode but a server-forced off).
+  return SETUP_ROWS.filter(row => (!row.admin || aiAdminShown())
+    && (!row.school || (row.id === "owner" ? window.TMSchool?.ownerShown() === true : window.TMSchool?.shown() === true))
+    && (!row.homeroom || (isHomeroomTeacher() && (row.id !== "attendance" || attendanceUiEnabled()))));
 }
 // The row the window shows now, from the card and its tab or part.
 function setupRowNow() {
@@ -5793,7 +6197,9 @@ function setupRowNow() {
   if (S.edit === "timetable") return ["roster", "holidays"].includes(S.timetableTab) ? S.timetableTab : "timetable";
   if (S.edit === "connect") return S.connectTab === "ai" ? "ai" : S.connectTab === "attendance" ? "attendance"
     : S.setupPart === "hotkeyout" ? "hotkeyout" : "lists";
-  if (S.edit === "settings") return ["devices", "google"].includes(S.setupPart) ? S.setupPart : "behavior";
+  if (S.edit === "settings") return ["devices", "google"].includes(S.setupPart) || (S.setupPart === "aikeys" && aiAdminShown())
+    || (["school", "feedback"].includes(S.setupPart) && window.TMSchool?.shown()) || (S.setupPart === "owner" && window.TMSchool?.ownerShown())
+    ? S.setupPart : "behavior";
   return "";
 }
 function applySetupRow(row) {
@@ -5831,6 +6237,8 @@ function setupRowOfCheck(check) {
 // The state of one row from the home checks it owns. A row no check reads has no state: it is never
 // shown as 정상 without a current answer (C6, C8).
 function setupRowState(id) {
+  if (["school", "owner"].includes(id)) return window.TMSchool?.rowState(id) || null;   // SCHOOL-ADMIN: from /v1/me and the last read
+  if (id === "aikeys") return aiKeysRowState();
   const rows = effectiveChecks().filter(check => setupRowOfCheck(check) === id);
   if (!rows.length) return null;
   const summary = checkSummary(rows);
@@ -5846,7 +6254,7 @@ function setupMenuHtml() {
     return `<button type="button" class="att-menu-row${on ? " att-on" : ""}" data-action="setup-row" data-row="${row.id}"${on ? ' aria-current="page"' : ""}>`
       + `<svg class="att-menu-ic" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-${row.icon}"/></svg>`
       + `<span class="att-menu-nm"><span class="att-menu-t">${esc(row.name)}</span><span class="att-menu-b" aria-hidden="true">${esc(row.name)}</span></span>`
-      + `${st?.count ? `<span class="att-cnt">${st.count}</span>` : ""}</button>`;
+      + `${st?.count ? `<span class="att-cnt"${st.tip ? ` title="${esc(st.tip)}"` : ""}>${st.count}</span>` : ""}</button>`;
   };
   const rows = setupRowsShown();
   return `<nav class="att-menu setup-menu" aria-label="기본 설정">${rows.filter(row => !row.bottom).map(rowHtml).join("")}`
@@ -5859,6 +6267,7 @@ function setupFirstRow() {
 async function openSetupRow(id) {
   const row = SETUP_ROWS.find(entry => entry.id === id);
   if (!row || paintHeld) return;
+  window.TMSchool?.rowChanged(id);   // SCHOOL-ADMIN: a school row read once when shown; the 전입 sentence leaves with 내 정보
   if (S.mode === "edit" && S.edit === row.card) {
     if (setupRowNow() === row.id) return;
     // Leaving a screen of the same card: the same checks as its own tab buttons had (LOCK, roster, attendance card).
@@ -5893,7 +6302,7 @@ function cardBadges(card) {
 }
 function cardDetail(card) {
   if (card.key === "connect" && !attendanceUiEnabled()) {
-    return "Calendar · Tasks · AI 연결";
+    return "Calendar · Tasks · 개인 구독 중인 AI 연결";
   }
   return card.detail;
 }
@@ -6098,7 +6507,9 @@ function homeAttention() {
   const yearMissing = homeYearMissing();
   const states = CARDS.map(card => ({ card, st: cardStatus(card) }));
   const need = states.filter(x => x.st.kind === "y");
-  const problems = Math.max(summary.bad + (yearMissing ? 1 : 0), need.length);
+  // The orange rows of the 기본 설정 bar that no check row counts (a key Google refused, a school notice).
+  const rowsOrange = setupRowsShown().filter(row => ["aikeys", "school", "owner"].includes(row.id) && setupRowState(row.id)?.kind === "y").length;
+  const problems = Math.max(summary.bad + (yearMissing ? 1 : 0) + rowsOrange, need.length);
   return { summary, yearMissing, states, need, problems };
 }
 // SETUP-WIN-01 (owner 2026-12-08, 나안): the bar is one button in the plain colours, whatever the checks say. Its
@@ -6126,20 +6537,8 @@ function homeSetupHtml() {
 bindActions({ "open-setup": () => openSetupRow(setupFirstRow().id) });
 // The two cards (owner 2026-12-08). Each card is one button that opens its window; the five features are what the
 // window does, in the owner's words (handoff 12.6, 13.1, 18). No status badge and no count. The text is not a control.
-const HOME_CARDS = [
-  { window: "att", title: "출결관리", icon: "calendar-check", rows: [
-    ["mic", "말로 입력", "사용자가 학생의 출결상황을 말하면 AI가 인식하여 월별 출결 현황 시트에 입력합니다."],
-    ["type", "무형식의 자유로운 문장으로 입력", "형식 없이 자유롭게 문장으로 적으면 AI가 인식하여 월별 출결 현황 시트에 입력합니다."],
-    ["phone", "스마트폰 앱으로 출결 신고", "학생·학부모가 Teacher Manager 자체 스마트폰 앱으로 출결을 신고하면 AI가 인식하여 월별 출결 현황 시트에 자동으로 입력합니다."],
-    ["bell", "신고서·첨부서류 독려 문자 발송", "출결 신고서 및 증빙 서류를 내지 않은 학생이 다음 날 챙겨 올 수 있도록 Google Chat으로 알립니다."],
-    ["file", "출결 신고서 만들기", "출결 기록에 맞춰 신고서를 자동으로 만듭니다."]] },
-  { window: "notes", title: "경기도교육청 Brity messenger 도우미", icon: "mail", rows: [
-    ["keyboard", "단축키 한 번으로 AI 요약정리", "단축키를 한 번 누르면 AI가 쪽지와 첨부파일을 한꺼번에 요약 정리합니다."],
-    ["calendar-plus", "일정·할 일 등록", "업무에 소비될 시간을 예측하여 선생님의 공강시간에 업무 일정을 배치합니다."],
-    ["users", "학생·학부모 알림장 발송", "AI가 알림장을 자동으로 작성하고 Google Chat으로 보냅니다."],
-    ["drive", "Google Drive 저장", "쪽지·요약정리·첨부파일이 모두 Google Drive에 저장되어 휴대폰에서도 보고, 내 일정에 따라 확인할 수 있습니다."],
-    ["printer", "인쇄", "Brity 메신저에서 지원하지 않는 인쇄를 합니다. 원문 및 첨부파일을 요약한 정리본도 됩니다."]] },
-];
+// PHONE-STAGES-01: the cards are in shared/home-cards.js (the phone app shows them too).
+const HOME_CARDS = window.TMHomeCards;
 // HOME-SLIDES-01 (owner 2026-12-08, 「이야 죽인다」; approved mockup prototype-2026-12-08-home-card-slides.html):
 // each card shows one feature at a time, centred, moving right to left; the second card runs half a step apart.
 // When a slide lands a soft disc fades in, the icon turns from grey to blue and moves once in its own way; then it
@@ -6789,7 +7188,11 @@ async function flushEditSave() {
 for (const eventName of ["input", "change"]) {
   document.addEventListener(eventName, (event) => {
     const box = event.target;
-    if (box?.dataset?.rosterCell || box?.closest?.(".att")) return;
+    if (box?.dataset?.rosterCell || box?.closest?.(".att") || box?.closest?.(".aikeys")) return;
+    // CLI 자동 업데이트 saves itself (ai_cli_set_auto_update); it is not a field of the settings save.
+    if (box?.matches?.("[data-ai-cli-auto]")) return;
+    // SCHOOL-ADMIN (school-admin.js): key boxes, popups, the school search box and the feedback text are not 내 정보 fields.
+    if (box?.closest?.(".skeys") || box?.closest?.(".sch-overlay") || box?.classList?.contains("sch-pickbox") || box?.name === "school-feedback") return;
     // 학급 단체톡 이름은 치는 즉시 상태로 보관한다 — 폴링 render가 지우지 않게 (검토 C3)
     if (box && box.name === "class-space-name") S.spaceDraftName = box.value;
     if (S.mode !== "edit") return;
@@ -6828,6 +7231,8 @@ function settingsEditBody() {
 function settingsRegionHtml() {
   const part = setupRowNow();
   if (part === "google") return googleAccountSectionHtml(false, false);
+  if (part === "aikeys") return aiKeysHtml();
+  if (["school", "feedback", "owner"].includes(part)) return window.TMSchool?.regionHtml(part) || "";
   if (part === "devices") {
     const html = devicesSectionHtml(false);
     if (html) return html;
@@ -7063,11 +7468,12 @@ function readAttendancePcInfo() {
   // Only whether a key is here leaves this function, never the key. AI-ATT-01: AI 출결 입력 uses
   // the chosen AI, so the key that counts is that company's; a program on this PC has none and
   // is checked when it runs (the name hasGeminiKey is the attendance window's existing field).
+  // AI-ATT-SERVER-01: with Gemini chosen the server sends it, so no key is needed here.
   call("get_messenger_settings")
     .then(saved => {
       const chosen = aiProvider(saved || {});
       attendancePcInfoValue = { ...attendancePcInfoValue,
-        hasGeminiKey: aiIsCli(chosen) || Boolean(String(saved?.[`${chosen}_api_key`] || "").trim()) };
+        hasGeminiKey: chosen === "gemini" || aiIsCli(chosen) || Boolean(String(saved?.[`${chosen}_api_key`] || "").trim()) };
       toolChannel.post({ type: "home-pc-info", token: accountWireToken, pcInfo: attendancePcInfoValue });
     })
     .catch(reportBackgroundFailure);

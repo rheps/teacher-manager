@@ -152,6 +152,10 @@ CMD_CHECK_UPDATE = 1007
 MENU_SEPARATOR = None
 
 
+# AI-OFF-01 (owner 2026-12-09): the first line of the status window when the note was kept without an AI.
+AI_OFF_LABEL = "쪽지만 저장 · AI 연결 안 됨"
+
+
 class MenuItem(NamedTuple):
     """메뉴 한 줄."""
 
@@ -274,6 +278,7 @@ class TrayApp:
         self._batch_failed = 0
         self._batch_last_failure = ""
         self._batch_duplicates = 0
+        self._batch_ai_off = 0   # AI-OFF-01
         self._batch_last_duplicate = ""
         self._icon_lock = threading.Lock()
         self.hwnd = None
@@ -477,6 +482,7 @@ class TrayApp:
                     self._batch_failed = 0
                     self._batch_last_failure = ""
                     self._batch_duplicates = 0
+                    self._batch_ai_off = 0   # AI-OFF-01
                     self._batch_last_duplicate = ""
                     if self._current_notice is not None and self._current_notice.update_info:
                         self._deferred_notice = self._current_notice
@@ -587,6 +593,7 @@ class TrayApp:
                     self._batch_failed = 0
                     self._batch_last_failure = ""
                     self._batch_duplicates = 0
+                    self._batch_ai_off = 0   # AI-OFF-01
                     self._batch_last_duplicate = ""
             text = message if not counts else f"{message}\n{counts}"
             self._display_notice(StatusNotice(text, 4.0 if not active_batch else None, None), False)
@@ -808,6 +815,7 @@ class TrayApp:
                 self._batch_failed = 0
                 self._batch_last_failure = ""
                 self._batch_duplicates = 0
+                self._batch_ai_off = 0   # AI-OFF-01
                 self._batch_last_duplicate = ""
             self._batch_total += 1
             sequence = self._batch_total
@@ -1232,6 +1240,9 @@ class TrayApp:
         try:
             if getattr(self.settings, "auto_outline", True) is False:
                 return
+            # AI-OFF-01: no AI is connected; the 요약정리 card says so and waits for one.
+            if getattr(result, "reason", "") == pipeline.AI_OFF_REASON:
+                return
             # The note is stored for these outcomes; another window's press starts its own run.
             if not (result.ok or result.stage in ("gemini", "check", "execute")):
                 return
@@ -1264,6 +1275,9 @@ class TrayApp:
             if succeeded and duplicate:
                 self._batch_duplicates += 1
                 self._batch_last_duplicate = self._duplicate_label(message)
+            ai_off = succeeded and not duplicate and str(message or "").startswith(pipeline.AI_OFF_MESSAGE[:12])
+            if ai_off:
+                self._batch_ai_off += 1   # AI-OFF-01: kept, but no AI is connected
             if not succeeded:
                 self._batch_failed += 1
                 self._batch_last_failure = failure_label
@@ -1273,6 +1287,8 @@ class TrayApp:
             label = f"{sequence}번째 쪽지 완료"
             if succeeded and duplicate:
                 label = f"{sequence}번째 쪽지 · {self._duplicate_label(message)}"
+            if ai_off:
+                label = f"{sequence}번째 쪽지 · {AI_OFF_LABEL}"
             if not succeeded:
                 label = f"{sequence}번째 쪽지 · {failure_label}"
             self._show_batch_text(f"{label}\n{counts}")
@@ -1334,6 +1350,7 @@ class TrayApp:
                 failed = self._batch_failed
                 last_failure = self._batch_last_failure
                 duplicates = self._batch_duplicates
+                ai_offs = self._batch_ai_off
                 last_duplicate = self._batch_last_duplicate
                 counts = self._counts_locked()
                 deferred = self._deferred_notice
@@ -1343,6 +1360,7 @@ class TrayApp:
                 self._batch_failed = 0
                 self._batch_last_failure = ""
                 self._batch_duplicates = 0
+                self._batch_ai_off = 0   # AI-OFF-01
                 self._batch_last_duplicate = ""
                 try:
                     self.busy.release()
@@ -1353,6 +1371,10 @@ class TrayApp:
                 label = last_failure or "처리 결과 확인 필요"
             elif failed:
                 label = f"쪽지 {total}건 완료 · 확인 필요 {failed}건"
+            elif ai_offs and completed == 1:
+                label = AI_OFF_LABEL
+            elif ai_offs:
+                label = f"쪽지 {completed}건 마침 · AI 없이 저장 {ai_offs}건"
             elif duplicates and completed == 1:
                 label = last_duplicate   # owner 2026-11-26: a repeat press said "1건 처리를 마쳤어요"
             elif duplicates:

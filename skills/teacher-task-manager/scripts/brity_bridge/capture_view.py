@@ -425,6 +425,8 @@ def _message_status(latest, delivery, unread, ai_wait: str = "") -> tuple[str, s
             return "n", "미리보기"
         if not items and latest.get("outputs_all_off") is True:  # HOTKEY-OUT-01: kept only, by choice
             return "n", "등록 꺼 둠"
+        if not items and latest.get("ai_off") is True:  # AI-OFF-01: kept only, no AI connected
+            return "n", "AI 없이 저장"
         return ("n", "확인 못 함") if items else ("n", "등록할 것 없음")
     if any(item.get("result") in _DONE for item in items):
         return "r", "일부만 등록"
@@ -1046,6 +1048,21 @@ def _lead(latest, delivery, unread: bool, retryable: bool, ai_wait: str = "") ->
     return {"tone": "bad", "text": text} if text else None
 
 
+# AI-OFF-01 (owner 2026-12-09): the actions that need an AI are off, with this reason, while none is connected.
+AI_OFF_TEXT = "AI가 연결되지 않았어요. [기본 설정 → 개인 구독 중인 AI 연결]에서 연결하면 쓸 수 있어요."
+
+
+def ai_off_now(config_dir) -> bool:
+    """AI-OFF-01: no AI to send to now (pipeline._ai_off on this PC's settings). Not known: False, and the press
+    itself says what it met."""
+    try:
+        from brity_bridge.settings import load_settings
+
+        return pipeline._ai_off(load_settings(paths.settings_path(Path(config_dir))), config_dir)
+    except Exception:  # noqa: BLE001 - unsure is not "off"
+        return False
+
+
 # REREG-01 (owner 2026-11-26): [다시 등록하기] beside the status of an opened note. Always drawn; it works only
 # for a note that ended 등록 못 함 with nothing registered and nothing handed over, whose message is saved here,
 # that no AI wait, press or earlier button press is working on. Otherwise it is off with a short reason.
@@ -1116,12 +1133,12 @@ def reregister_view(config_dir: Path, source_hash: str, label: str, delivery, un
         reason = reregister.REASON_DELIVERY
     elif label in _REREG_NOTHING_LABELS:
         reason = reregister.REASON_NOTHING
-    elif label != "등록 못 함":
+    elif label not in ("등록 못 함", "AI 없이 저장"):   # AI-OFF-01: a note kept without an AI registered nothing either
         reason = reregister.REASON_NOT_FAILED
     elif original_state != "saved":
         reason = reregister.REASON_UNSAVED
     else:
-        reason = ""
+        reason = AI_OFF_TEXT if ai_off_now(config_dir) else ""
     view.update(available=not reason, reason=reason)
     return view
 
@@ -1220,6 +1237,8 @@ def _empty_text(latest, original_state: str) -> str:
             return "이미 등록한 메시지라 새로 만들지 않았어요."
         if latest.get("outputs_all_off") is True:
             return "단축키로 만들 것을 모두 꺼 두어 분석하지 않고 쪽지만 보관했어요."
+        if latest.get("ai_off") is True:
+            return "AI가 연결되지 않아 분석하지 않고 쪽지만 저장했어요. [기본 설정 → 개인 구독 중인 AI 연결]에서 연결한 뒤 같은 쪽지에서 단축키를 다시 누르면 등록해요."
         if latest.get("outputs_off"):
             return "켜 둔 종류로는 등록할 것이 없어 아무것도 만들지 않았어요."
         return "분석 결과 일정·할 일이 없어 아무것도 만들지 않았어요."
@@ -1271,13 +1290,16 @@ def _not_sent_text(document, name: str, method: str) -> str:
     from brity_bridge import ai_cli
 
     scanned = method == "pdf-media"
-    provider = ""
+    provider = meta_why = ""
     runs = document.get("runs") if isinstance(document, dict) else None
     for run in reversed(runs if isinstance(runs, list) else []):
         meta = run.get("analysis_ai") if isinstance(run, dict) else None
         if isinstance(meta, dict) and name in (meta.get("attachments_not_read") or ()):
-            provider = _text(meta.get("provider"))
+            provider, meta_why = _text(meta.get("provider")), _text(meta.get("not_sent_why"))
             break
+    if meta_why == "server-size":
+        # NOTE-AI-KEYS-01: sent through the admin's key, which takes no uploaded file (note_ai_server.LARGE_NOT_SENT).
+        return "관리자가 저장한 AI 키로는 이렇게 큰 파일을 보낼 수 없어 이 파일 내용은 분석에서 뺐어요"
     label = ai_cli.LABELS.get(provider, "")
     if not label:
         return "스캔한 PDF의 내용은 AI에 보내지 못해 분석에서 뺐어요" if scanned else _ANALYSIS_LABELS["excluded-not-sent"]
@@ -1714,6 +1736,74 @@ def detail(config_dir, source_hash, when="") -> dict:
         # MSG-ITEMS-01: the summary print is the outline and the shortened long text (not the registered items).
         "print": {"original": bool(original["saved"]), "summary": bool(long_summary or outline["layout"])},
     }
+
+
+# ---------- PHONE-STAGES-01 (owner 2026-12-09, design §8.3): the 쪽지 screen text for the teacher phone app ----------
+# The phone draws a note from its record in Drive; it never runs this file. The PC puts there the finished text of
+# its own 쪽지 window, made by detail() above (one implementation of the status chip, the 등록내역 rows and the dates).
+# Built from an allow-list, never by deleting from detail(): a field added to detail() later stays on the PC until it
+# is named here. Nothing that only works on this PC passes: buttons, gates, AI waits, paths, file sizes of this PC.
+PHONE_VIEW_SCHEMA = 1
+PHONE_VIEW_KEYS = ("title", "when_text", "sender_text", "split_text")
+PHONE_ORIGINAL_KEYS = ("saved", "missing_text", "body", "attachments", "first_seen_text", "formatted")
+PHONE_HEAD_KEYS = ("title", "sender", "sent", "to", "files_note")
+PHONE_ITEM_KEYS = ("key", "kind", "place", "title", "when", "date_text", "priority", "body", "activity", "files",
+                   "status", "reason", "reason_ai", "elsewhere")
+
+
+class ViewBusy(Exception):
+    """The note's message file was held by a running operation: its screen text cannot be made now (not "no 원문")."""
+
+
+def _phone_rows(rows) -> list[dict]:
+    return [{"name": _text(row.get("name"))} for row in rows or () if isinstance(row, dict) and _text(row.get("name"))]
+
+
+def _phone_original(original) -> dict:
+    out = {key: original.get(key) for key in PHONE_ORIGINAL_KEYS}
+    head = original.get("head")
+    out["head"] = ({**{key: head.get(key) for key in PHONE_HEAD_KEYS}, "file_rows": _phone_rows(head.get("file_rows"))}
+                   if isinstance(head, dict) else None)
+    return out
+
+
+def phone_view(config_dir, source_hash) -> dict | None:
+    """The note's screen text for the phone, or None when this PC holds no row for it. Raises ViewBusy when the
+    message file was busy (a view made then would say the 원문 is missing)."""
+    shown = detail(config_dir, source_hash)
+    if not shown.get("found"):
+        return None
+    original = shown["original"]
+    if not original.get("saved") and original.get("missing_text") == _ORIGINAL_MISSING["busy"]:
+        raise ViewBusy(source_hash)
+    view = {"schema": PHONE_VIEW_SCHEMA, "status": {"tone": _text(shown["status"].get("tone")),
+                                                     "label": _text(shown["status"].get("label"))},
+            **{key: shown.get("preview" if key == "title" else key) for key in PHONE_VIEW_KEYS},
+            "original": _phone_original(original),
+            "items": [{key: item[key] for key in PHONE_ITEM_KEYS if key in item} for item in shown["items"]]}
+    if original.get("merged"):
+        # NOTE-MERGE-01: a merged note's 원문 is its original notes, numbered as on the PC.
+        view["original"]["merged"] = [{**_phone_original(one), "no": _text(one.get("no"))} for one in original["merged"]]
+    meta = (shown.get("outline") or {}).get("meta")
+    meta = dict(meta) if isinstance(meta, dict) else {}
+    if "file_rows" in meta:
+        meta["file_rows"] = _phone_rows(meta["file_rows"])   # (a size is the size of the file on this PC)
+    view["outline_meta"] = meta
+    return view
+
+
+def phone_props(view) -> dict:
+    """The list properties of the record file (the phone's 쪽지 list reads them without opening the record). A value the
+    server would refuse is left out (the server refuses the whole record write for one bad property)."""
+    head = (view.get("original") or {}).get("head") if isinstance(view, dict) else None
+    status = view.get("status") if isinstance(view, dict) and isinstance(view.get("status"), dict) else {}
+    props = {"tmFiles": str(min(len(head.get("file_rows") or []), 9999) if isinstance(head, dict) else 0)}
+    tone, label = _text(status.get("tone")), " ".join(_text(status.get("label")).split())
+    if re.fullmatch(r"[a-z]{1,8}", tone):
+        props["tmTone"] = tone
+    if label:
+        props["tmState"] = label
+    return props
 
 
 # ---------- CHAT-IMAGE-01 (owner 2026-11-25): the 종합 정리 is the official source of the day's notice ----------

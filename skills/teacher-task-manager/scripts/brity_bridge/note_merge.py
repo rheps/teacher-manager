@@ -261,6 +261,8 @@ def plan(config_dir, hashes, client=None) -> dict:
     picked = list(dict.fromkeys(str(item) for item in (hashes or ()) if _HASH_RE.fullmatch(str(item))))
     if len(picked) < 2:
         return _refused(TOO_FEW)
+    if capture_view.ai_off_now(config_dir):
+        return _refused(capture_view.AI_OFF_TEXT)   # AI-OFF-01: a merge analyses again; nothing is removed without an AI
     account = capture_view._session_account(config_dir)
     try:
         hidden = hidden_hashes(capture_store._capture_rows(state_dir))

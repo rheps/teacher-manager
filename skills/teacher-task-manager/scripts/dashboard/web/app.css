@@ -241,6 +241,12 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .row-actions { margin-left:auto; display:flex; align-items:center; justify-content:flex-end; gap:8px; }
 .nameblock { display:flex; flex-direction:column; gap:3px; }
 .nameblock small { color:var(--tm-faint); font-size:12.5px; font-weight:400; }
+/* PHONE-STAGES-01: 기본 설정 로그인한 컴퓨터 — the phones of the teacher phone app and its address with a QR. */
+.row.devices-sub { padding:12px 0 4px; font-size:13px; color:var(--tm-sub); }
+.row.devices-sub + .row { border-top:none; }
+.row.phone-open { flex-wrap:wrap; }
+.phone-url { overflow-wrap:anywhere; }
+.phone-qr { flex-basis:100%; max-width:160px; height:auto; margin:2px 0 4px; border:1px solid var(--tm-line); border-radius:var(--tm-radius-sm); }
 .dot { width:24px; height:24px; border-radius:50%; display:flex; align-items:center; justify-content:center; font-size:12px; font-weight:700; flex:none; }
 .dot.ok { background:var(--tm-green-soft); color:var(--tm-green); }
 .dot.now { background:var(--tm-blue-soft); color:var(--tm-blue); }
@@ -502,9 +508,22 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .home-card { aspect-ratio:1 / 1; min-width:0; min-height:0; display:flex; flex-direction:column; border:1px solid var(--tm-line); border-radius:18px; background:var(--tm-white); box-shadow:var(--tm-shadow-card); padding:14px 18px 18px; text-align:left; font-family:inherit; color:var(--tm-ink); cursor:pointer; }
 .home-card:hover { border-color:var(--tm-frame); }
 .home-card:focus-visible { outline:2px solid var(--tm-blue); outline-offset:2px; }
-.home-card-head { flex:none; display:flex; align-items:center; gap:13px; }
-.home-card-head .tn { flex:1; min-width:0; font-size:18px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+/* HOME-CARD-SIZE-01 (owner 2026-12-11 「여유 공간이 너무 커가지고 … 그 동서남북으로 사라지면 그 전체 크기가 줄어들 테니까 위에 기본 설정
+   길이를 좀 짧게 가면 될 것 같아. 거기에 맞춰서.」, then 「b로가자」 and the same day 「A 사이즈 사이즈만 A 사이즈로」 for the two cards;
+   mockup prototype-2026-12-11-home-card-size.html A): Home's column is 773px, so the two square cards are 380x380 and the 기본 설정 bar is as wide as both cards and their gap. The column sits
+   in the middle of Home's fixed height (auto margins: a taller Home still scrolls from its top). */
+/* Home is the only thing in #app, so its body takes #app's full height; taller content still scrolls as before. */
+.home-body { min-height:100%; }
+.home-body > .body-inner { display:flex; flex-direction:column; }
+.home-body > .body-inner > .page { max-width:773px; margin-block:auto; }
+/* HOME-CARD-TITLE-01 (owner 2026-12-11 「출결관리랑 메신저 도우미가 좀더 네모 중앙에 오고, 정확히는 그 움직이는 것들 바로 머리위에
+   있게 해줘. 오히려 움직이는 것들이 더 눈에 띄네.」): the icon and name sit centred, right above the slides, and the two
+   together are centred in the square; the name is larger. The new-window mark stays in the top right corner. */
+.home-card { justify-content:center; }
+.home-card-head { flex:none; display:flex; align-items:center; justify-content:center; gap:11px; margin-bottom:2px; }
+.home-card-head .tn { flex:none; min-width:0; max-width:calc(100% - 60px); font-size:22px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .home-card-cue { width:18px; height:18px; stroke:var(--tm-faint); }
+.home-card-head .home-card-cue { position:absolute; top:16px; right:18px; }
 .home-card:hover .home-card-cue { stroke:var(--tm-ink2); }
 /* HOME-SLIDES-01 (owner 2026-12-08, 「이야 죽인다」; mockup prototype-2026-12-08-home-card-slides.html): under the title
    row each card shows one feature at a time, centred (icon in a soft disc, name, sentence), moving right to left, with
@@ -512,11 +531,13 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
    control: a press anywhere is a press on the card. Sizes follow the card's own content width (the container is the
    content box: 411px in the 449px card at 958px, 475.5px in the 514px card at 1920px). Single blue: the disc is --tm-blue-soft, the icon goes --tm-frame -> --tm-blue. */
 .home-card { container-type:inline-size; position:relative; }
-.home-card-body { flex:1; min-height:0; display:flex; flex-direction:column; justify-content:center; }
-.home-slides { flex:1; min-height:0; display:flex; flex-direction:column; justify-content:center; margin:0 -18px;
-  --sl-mark:96px; --sl-icon:46px; --sl-name:15px; --sl-line:13.5px; --sl-lh:21px; --sl-gap1:14px; --sl-gap2:6px; --sl-pad:34px; }
+.home-card-body { flex:none; min-height:0; display:flex; flex-direction:column; justify-content:center; }
+/* HOME-SLIDE-TEXT-01 (owner 2026-12-11 「기본 설정 오른쪽 위에서 왼쪽으로 움직이는 탭 버튼 안에 있는 글씨 크기 … 그 크기에 맞춰서 아래에
+   설명글들도 크기를 줄여.」): a slide's sentence is the size of the 기본 설정 bar's chips (.setup-chip, 12.5px). */
+.home-slides { flex:none; min-height:0; display:flex; flex-direction:column; justify-content:center; margin:0 -18px;
+  --sl-mark:96px; --sl-icon:46px; --sl-name:15px; --sl-line:12.5px; --sl-lh:19px; --sl-gap1:14px; --sl-gap2:6px; --sl-pad:34px; }
 @container (min-width:460px) {
-  .home-slides { --sl-mark:110px; --sl-icon:53px; --sl-name:15.5px; --sl-line:14px; --sl-lh:22px; --sl-gap1:16px; --sl-gap2:7px; --sl-pad:40px; }
+  .home-slides { --sl-mark:110px; --sl-icon:53px; --sl-name:15.5px; --sl-line:12.5px; --sl-lh:19px; --sl-gap1:16px; --sl-gap2:7px; --sl-pad:40px; }
 }
 /* stage = room above the disc + disc + gap + name line + gap + three sentence lines; the icon never moves between slides */
 .home-slides-stage { position:relative; overflow:hidden; --sl-room:calc(var(--sl-mark) * .17);
@@ -993,6 +1014,16 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
   .ai-pick-seg .seg { flex-wrap:wrap; }
   .ai-pick-seg .seg label { flex:1 1 auto; }
 }
+/* 개인 구독 중인 AI 연결 (owner 2026-12-11): three buttons Claude · GPT · Gemini of equal width at every size, the pressed
+   one in the month strip's light blue (.seg label:has(input:checked) = .att-seg button.att-on). No 2×2 grid. */
+.ai-pick-seg3 .seg { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); }
+.ai-pick-seg3 .seg label { padding:8px 6px; }
+/* The small grey line under the title; it shows in the 기본 설정 window too, where the heading is hidden. */
+#ai-section .ai-lede { margin:0 0 var(--tm-space-3); font-size:13px; line-height:1.5; color:var(--tm-sub); word-break:keep-all; }
+/* 동작 설정 → CLI 자동 업데이트: the box and its sentence on one line; the sentence wraps as a block, word by word. */
+.check.cli-auto { margin:0; align-items:flex-start; }
+.check.cli-auto > input { flex:none; margin-top:2px; }
+.check.cli-auto > span { flex:1 1 0; min-width:0; word-break:keep-all; }
 .ai-pick .form-table { margin-bottom:0; }
 /* AI-ONE-CARD-01 (owner 2026-12-01): every row of the one AI table has the height of a select row (46px select +
    11px padding above and below + the 1px line), so 구독 결제한 AI 선택, 로그인 and 자동 업데이트 match AI 모델. */
@@ -1263,3 +1294,100 @@ body:has(.shell) { background:var(--tm-window); }
 .setup-win .roster-table th:nth-child(2) { width:96px; }
 .setup-win .roster-table th:nth-child(4) { width:84px; }
 .setup-win .roster-table th:nth-child(5) { width:72px; }
+/* NOTE-AI-KEYS-01: 기본 설정 → 쪽지 AI 키 (admin only): two white key cards on the window's grey. */
+.aikeys .aikey-card + .aikey-card { margin-top:var(--tm-space-4); }
+.aikeys .row > .ai-key-line { flex:1; min-width:0; }
+.aikeys .aikey-how { font-size:13.5px; color:var(--tm-sub); gap:var(--tm-space-3); }
+.aikeys .aikey-how > span { flex:1; min-width:0; word-break:keep-all; overflow-wrap:anywhere; }
+.aikeys .aikey-card > .banner { margin:0 0 var(--tm-space-5); }
+
+/* ---------- SCHOOL-ADMIN (school-admin.js): 우리 학교 관리자 · 불편한 점 보내기 · 총괄 관리자, the school picker and popups.
+   From the sixth mockup (prototype-2026-12-11-school-admin.html); --tm-* names only (DESIGN-01). ---------- */
+/* The count digit of a 기본 설정 menu row: attendance.css colours it through --lit-amber-text, declared only on .att. */
+.setup-menu .att-cnt{color:var(--tm-amber-text);}
+.sch-card{padding:4px 18px 12px; margin-bottom:14px;}
+.sch-card .nameblock small{color:var(--tm-sub);}
+.sch-card .row-actions .btn:disabled{cursor:default;}
+.sch-line{border-top:1px solid var(--tm-line);}
+.sch-me td{font-size:14px; line-height:1.6; color:var(--tm-ink);}
+.sch-me td .hint{display:block; margin-top:2px;}
+.sch-acct{font-weight:700;}
+.sch-faint{color:var(--tm-sub);}
+.sch-notice{align-items:center; cursor:pointer; margin-bottom:12px;}
+.sch-notice > span:first-child{flex:1 1 auto; min-width:0;}
+.sch-notice > .text-link{flex:none; margin-left:auto; min-height:30px; padding:0 10px;}
+.sch-owner{margin-bottom:14px;}
+.sch-keyintro{margin:2px 0 8px; font-size:13px; line-height:1.6; color:var(--tm-sub); word-break:keep-all;}
+.sch-keyhow{font-size:13.5px; line-height:1.55; color:var(--tm-sub); gap:10px; align-items:center;}
+.sch-keyhow > span{flex:1; min-width:0; word-break:keep-all;}
+.sch-keyrow{border-top:1px solid var(--tm-line); margin-top:12px; padding-top:10px;}
+.sch-keyrow .ai-key-line{margin-top:4px;}
+.sch-keyrow .banner{margin:6px 0 0;}
+.sch-tbl{width:100%; border-collapse:collapse; font-size:14px;}
+.sch-tbl th{text-align:left; font-size:12.5px; font-weight:600; color:var(--tm-sub); padding:8px 8px; border-bottom:1px solid var(--tm-line); white-space:nowrap;}
+.sch-tbl td{padding:9px 8px; border-bottom:1px solid var(--tm-line); color:var(--tm-ink); vertical-align:middle;}
+.sch-tbl tr:last-child td{border-bottom:0;}
+.sch-tbl tr.sch-done td{color:var(--tm-ink2);}
+.sch-tbl td:nth-child(3){white-space:nowrap;}
+.sch-fbtbl td:nth-child(2), .sch-fbtext{color:var(--tm-ink2); line-height:1.5; white-space:pre-wrap; overflow-wrap:anywhere;}
+.sch-tdm{width:1%; white-space:nowrap; text-align:right;}
+.sch-act{display:inline-flex; align-items:center; gap:4px;}
+.sch-small{display:block; font-size:12px; color:var(--tm-sub);}
+.sch-cur{color:var(--tm-ink2); font-weight:600;}
+.sch-keyok{display:block; margin-top:4px;}
+.sch-under{display:block; font-size:12px; color:var(--tm-sub); margin-top:2px;}
+.sch-listline{gap:10px; align-items:center; margin-bottom:12px;}
+.sch-listline .sub{flex:1; margin:0;}
+.sch-in{display:flex; flex-direction:column; gap:8px; margin:14px 0 12px;}
+.sch-ta{width:100%; box-sizing:border-box; border:1.5px solid var(--tm-frame); border-radius:11px; padding:10px 14px; font:inherit; font-size:14px; line-height:1.5; color:var(--tm-ink); resize:vertical;}
+.sch-btnrow{display:flex; justify-content:flex-end;}
+/* 내 정보: the school search box and its list */
+.sch-pick{position:relative;}
+.sch-pick .sch-pickbox{width:100%;}
+.form-table:has(.sch-pick){overflow:visible;}
+.win-modal:has(.sch-drop:not([hidden])), .win-modal:has(.sch-drop:not([hidden])) .setup-main, .win-modal:has(.sch-drop:not([hidden])) .win-body{overflow:visible;}
+.sch-drop{position:absolute; left:0; right:0; top:44px; z-index:5; background:var(--tm-white); border:1px solid var(--tm-line); border-radius:12px; box-shadow:var(--tm-shadow-dialog); padding:6px;}
+.sch-drop-head{font-size:12.5px; color:var(--tm-sub); padding:4px 12px 6px; border-bottom:1px solid var(--tm-line); margin-bottom:4px;}
+.sch-drop-list{max-height:220px; overflow-y:auto;}
+.sch-drop-list .sch-drop-head{border-bottom:0;}
+.sch-opt{display:flex; align-items:center; justify-content:space-between; gap:12px; padding:8px 12px; border-radius:8px; font-size:14px; color:var(--tm-ink); cursor:pointer;}
+.sch-opt b{color:var(--tm-blue-deep);}
+.sch-opt.on, .sch-opt:hover{background:var(--tm-blue-soft);}
+.sch-opt small{color:var(--tm-sub); font-size:12.5px; white-space:nowrap;}
+.sch-pick .hint{margin-top:6px;}
+.sch-warnhint{color:var(--tm-amber-text) !important;}
+/* popups */
+.sch-overlay .mg-dialog{width:min(580px,100%);}
+/* SCHOOL-ADMIN-12: the ✕ of a school popup, the 학교 기능 switch and its lines. */
+.sch-overlay .mg-dialog{position:relative;}
+.sch-popx{position:absolute; top:12px; right:12px;}
+.sch-modes{display:flex; flex-wrap:wrap; gap:6px;}
+.sch-modes [aria-disabled="true"]{color:var(--tm-faint); cursor:default;}
+.sch-modedesc{margin:4px 0 2px; padding:0; list-style:none; font-size:13px; line-height:1.6; color:var(--tm-sub); word-break:keep-all;}
+.sch-modedesc li{padding:3px 0;} .sch-modedesc li.on{color:var(--tm-ink); font-weight:600;}
+.sch-dlglink{margin-top:-4px;}
+.sch-dlglink .text-link{padding:0; min-height:0;}
+.sch-dlgkeys{display:flex; flex-direction:column; gap:10px; margin-top:12px;}
+.sch-dlgkey > b{display:block; font-size:13px; font-weight:700; color:var(--tm-ink); margin:0 0 4px;}
+.sch-popnote .banner{margin:10px 0 0;}
+.sch-applicant{display:flex; align-items:baseline; gap:10px; padding:10px 14px; margin:0 0 12px; border-radius:10px; background:var(--tm-fill);}
+.sch-applicant b{font-size:14px; color:var(--tm-ink);} .sch-applicant small{font-size:13px; color:var(--tm-sub);}
+.sch-saysub{color:var(--tm-sub);}
+.sch-sheet{border:1px solid var(--tm-frame); border-radius:10px; overflow:auto; max-height:320px; margin:10px 0 0;}
+.sch-sheet table{width:100%; border-collapse:collapse; table-layout:fixed; font-size:13.5px;}
+.sch-sheet col.c-rn{width:40px;} .sch-sheet col.c-name{width:34%;}
+.sch-sheet th, .sch-sheet td{height:31px; padding:0; border-right:1px solid var(--tm-line); border-bottom:1px solid var(--tm-line); text-align:left; white-space:nowrap; color:var(--tm-ink);}
+.sch-sheet th{padding:0 10px; background:var(--tm-fill); color:var(--tm-sub); font-size:12.5px; font-weight:600; border-bottom-color:var(--tm-frame); position:sticky; top:0;}
+.sch-sheet th:last-child, .sch-sheet td:last-child{border-right:0;}
+.sch-sheet tbody tr:last-child td{border-bottom:0;}
+.sch-sheet .rn{text-align:center; background:var(--tm-fill); color:var(--tm-sub); font-size:12px; font-weight:600;}
+.sch-cell{width:100%; height:30px; box-sizing:border-box; border:0; padding:0 10px; font:inherit; font-size:13.5px; color:var(--tm-ink); background:transparent; outline:none;}
+.sch-cell:focus{box-shadow:inset 0 0 0 2px var(--tm-blue);}
+.sch-sheet tr.bad td:not(.rn){background:var(--tm-amber-soft);}
+.sch-sheet tr.bad .sch-cell{color:var(--tm-amber-text);}
+.sch-sheetbad{margin:8px 0 0; font-size:12.5px; line-height:1.5; color:var(--tm-amber-text);}
+.sch-sheetbad p{margin:0;}
+.sch-picks{max-height:318px; overflow-y:auto; margin:12px 0 0;}
+.sch-pickrow label{display:flex; align-items:center; gap:10px; width:100%; cursor:pointer;}
+.sch-pickrow input{flex:none; width:17px; height:17px; margin:0; accent-color:var(--tm-blue); cursor:pointer;}
+.sch-pickrow.on{background:var(--tm-blue-soft);}

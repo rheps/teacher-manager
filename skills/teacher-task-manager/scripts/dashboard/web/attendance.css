@@ -165,16 +165,10 @@
 .att-rt tr.att-rs td{border-top-color:var(--tm-frame)}
 .att-rt tr.att-sh td{background:var(--tm-surface)}
 /* SEL-COLOR-01 (owner 2026-12-01): a checked row is --tm-blue-line, the whole row, no edge. */
-.att-rt tr.att-need td:first-child{box-shadow:inset 3px 0 0 var(--tm-amber)}
 .att-rt tr:focus{outline:none}
 .att-rt tr:focus-visible td{box-shadow:inset 0 2px 0 var(--tm-blue),inset 0 -2px 0 var(--tm-blue)}
 .att-rt tr:focus-visible td:first-child{box-shadow:inset 2px 0 0 var(--tm-blue),inset 0 2px 0 var(--tm-blue),inset 0 -2px 0 var(--tm-blue)}
-.att-rt tr.att-need:focus-visible td:first-child{box-shadow:inset 3px 0 0 var(--tm-amber),inset 0 2px 0 var(--tm-blue),inset 0 -2px 0 var(--tm-blue)}
 .att-rt tr:focus-visible td:last-child{box-shadow:inset -2px 0 0 var(--tm-blue),inset 0 2px 0 var(--tm-blue),inset 0 -2px 0 var(--tm-blue)}
-.att-rt tr.att-jw td{box-shadow:inset 0 2px 0 var(--tm-green),inset 0 -2px 0 var(--tm-green)}
-.att-rt tr.att-jw td:first-child{box-shadow:inset 2px 0 0 var(--tm-green),inset 0 2px 0 var(--tm-green),inset 0 -2px 0 var(--tm-green)}
-.att-rt tr.att-jw.att-need td:first-child{box-shadow:inset 3px 0 0 var(--tm-amber),inset 0 2px 0 var(--tm-green),inset 0 -2px 0 var(--tm-green)}
-.att-rt tr.att-jw td:last-child{box-shadow:inset -2px 0 0 var(--tm-green),inset 0 2px 0 var(--tm-green),inset 0 -2px 0 var(--tm-green)}
 .att-rt td.att-ck,.att-rt th.att-ck{padding:0}
 .att-ckl{display:flex;align-items:center;justify-content:center;width:100%;min-height:34px;cursor:pointer}
 .att-thb{border:0;background:none;padding:0;font:inherit;color:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:3px}
@@ -233,9 +227,6 @@
 .att-sheet th:nth-child(2),.att-sheet tr.att-r td:nth-child(2){left:28px}
 .att-sheet th:nth-child(3),.att-sheet tr.att-r td:nth-child(3){left:128px}
 .att-sheet tr.att-r td:nth-child(3){box-shadow:1px 0 0 var(--tm-line)}
-.att-sheet tr.att-need td:first-child{box-shadow:inset 3px 0 0 var(--tm-amber)}
-/* A saved row's green outline runs through the pinned name cell too: its separator rule above is stronger than the row's. */
-.att-sheet tr.att-r.att-jw td:nth-child(3){box-shadow:inset 0 2px 0 var(--tm-green),inset 0 -2px 0 var(--tm-green),1px 0 0 var(--tm-line)}
 .att-cell{display:block;width:100%;height:33px;margin:0;border:0;border-radius:0;background:transparent;padding:0 7px;font-size:13px;color:var(--tm-ink);min-width:0;text-overflow:ellipsis}
 button.att-cell{cursor:pointer;text-align:left}
 input.att-cell[readonly]{cursor:default}
@@ -259,19 +250,12 @@ input.att-cell[readonly]{cursor:default}
 .att-cell-warn{color:var(--lit-amber-text);font-weight:600}
 .att-lc{position:relative;display:flex;align-items:center}
 .att-lc-tx{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* NEWROW-BLANK-01: the input row's empty 구분 · 종류 read like the 번호+이름 and 사유 placeholders. */
-.att-lc-tx.att-lc-ph{color:var(--tm-faint)}
 .att-lc .att-car{position:absolute;right:4px;top:11px;opacity:0}
 .att-lc:hover .att-car,.att-lc:focus .att-car{opacity:1}
 .att-vc.att-vc-cell{display:flex;width:calc(100% - 6px);margin:0 3px}
 .att-vc-cell .att-lc-tx{white-space:nowrap}
 .att-modal .att-sheet .att-vc-cell:focus-visible{outline-offset:0}
 .att-plain{display:block;padding:0 7px;line-height:33px;overflow:hidden;text-overflow:ellipsis}
-.att-rt.att-sheet tr.att-rinput td{background:#fff;border-top:1px solid var(--tm-frame);border-bottom:1px solid var(--tm-frame)}
-.att-rt.att-sheet tr.att-rnew:not(.att-rinput) td{background:var(--tm-surface)}
-.att-rt.att-sheet tr.att-fill td{height:34px;border-top:1px solid var(--tm-fill)}
-.att-rt.att-sheet tr.att-fill td + td{border-left-color:var(--tm-fill)}
-.att-rt.att-sheet tr.att-fill:hover td{background:#fff}
 .att-rt.att-sheet tr.att-rnote td{height:auto;padding:3px 8px 5px;background:#fff;border-top:0;white-space:normal}
 .att-rnote-in{position:sticky;left:8px;display:inline-flex;align-items:center;gap:10px;max-width:760px;font-size:12.5px;line-height:1.45;padding:3px 10px;border-radius:8px}
 .att-rnote-in.att-warn{background:var(--tm-amber-soft);color:var(--lit-amber-text)}
@@ -814,7 +798,9 @@ button.att-chip.att-rem:focus-visible{outline:2px solid var(--tm-blue);outline-o
 .nt-note{min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;display:flex;flex-direction:column;gap:12px;scrollbar-gutter:stable}
 .nt-note > .fill-center{min-height:240px}
 .nt-headcard .cap-card-head{margin:0}
-.nt-note-title{margin:0;font-size:17px;font-weight:700;line-height:1.4;color:var(--tm-ink);word-break:keep-all;overflow-wrap:anywhere}
+/* NOTE-TITLE-SIZE-01 (owner 2026-12-09 「제목이 너무 작은듯 … 최소 첨부파일 포함 내용 요약정리에서 뜨는 요약 만큼의 글씨 크기는 돼야지」):
+   the note title is 18px, the size of the summary headline (.ol-hlt); the card-heading rule (15px) no longer wins. */
+.cap-card-head h2.nt-note-title{margin:0;font-size:18px;font-weight:700;line-height:1.45;color:var(--tm-ink);word-break:keep-all;overflow-wrap:anywhere}
 .nt-list{min-width:0;min-height:0;display:flex;flex-direction:column;border:1px solid var(--tm-line);border-radius:var(--tm-radius-lg);background:var(--tm-white);overflow:hidden}
 .nt-listhead{flex:none;display:flex;align-items:center;gap:10px;padding:10px 12px}
 .nt-listhead .ds{flex:1;min-width:0;font-size:13px;color:var(--tm-faint)}
@@ -845,6 +831,8 @@ button.att-chip.att-rem:focus-visible{outline:2px solid var(--tm-blue);outline-o
 .att-more:hover,.att-more[aria-expanded="true"]{background:var(--tm-line)}
 .att-more:focus-visible{outline:2px solid var(--tm-blue);outline-offset:1px}
 .att-more svg{width:18px;height:18px;fill:currentColor}
+/* RIGHT-CLICK-01: the same menu opened by a right-click sits at the pointer (left/top set by the page). */
+.att-mmenu.att-mmenu-at{position:fixed;right:auto;z-index:60}
 .att-mmenu{position:absolute;top:calc(100% + 4px);right:0;z-index:20;min-width:max-content;display:flex;flex-direction:column;padding:var(--tm-space-1);background:var(--tm-white);border:1px solid var(--tm-line);border-radius:var(--tm-radius-lg);box-shadow:var(--tm-shadow-pop)}
 .att-mi{height:34px;min-height:34px;padding:0 var(--tm-space-4);border:0;border-radius:var(--tm-radius-md);background:none;font:inherit;font-size:13.5px;font-weight:500;color:var(--tm-ink2);text-align:left;white-space:nowrap;cursor:pointer}
 .att-mi:hover,.att-mi:focus-visible{background:var(--tm-fill);outline:0}
@@ -1088,3 +1076,196 @@ button.att-chip.att-rem:focus-visible{outline:2px solid var(--tm-blue);outline-o
 .att-mk-dhead{font-size:14px;font-weight:600;color:var(--tm-ink2)}
 .att-mk-docwin p.att-faint{margin-top:3px;font-size:12.5px;line-height:1.5}
 .att-mk-docwin button{flex:none}
+
+/* REC-ONE-CARD-01: the AI entry is a row of the record card (no frame of its own), between the months and the count row. */
+.att-reccard .att-recbar > .att-entry{border:0;border-radius:0;padding:0;background:transparent}
+/* TITLE-SUB-01: the small text stays right of the big title and wraps in its own column. */
+.att-title:has(.att-title-sub){display:flex;align-items:baseline}
+.att-title-sub{flex:1 1 0;min-width:140px;margin-left:12px;font-size:13px;font-weight:400;line-height:1.45;color:var(--tm-sub);white-space:normal;word-break:keep-all}
+/* LOG-ONE-LINE-01 (owner 2026-12-09 「이거 한줄로 표현되게 해줘. 목록에서 다 나올필요는 없으니까」): a send-log row is one
+   line; the message ends in 「…」 and the whole text, the people and any reason are in 보낸 내용 보기 (the row opens it). */
+.att-slog-main{display:flex;align-items:center;gap:10px}
+.att-slog-t{display:block;flex:1 1 auto;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.att-slog-t b{margin-right:6px}
+.att-slog-t span{overflow-wrap:normal}
+.att-slog-m{flex:none;margin-top:0;flex-wrap:nowrap;white-space:nowrap}
+.att-slog-res{flex-wrap:nowrap}
+
+/* LINK-PROMO-ART-01 (owner 2026-12-11 「여기에 가운데에 움직이는그림하나넣어. 학생학부모가 휴대폰으로 신고하면 출결시트에들어오는 3d 디자인?」,
+   then 「움직이는 휴대폰 이것도 B로 갈 거야 … 결석 지각 조퇴 … 결과 4개 다 들어가 있게 하고 … 학생은 지각, 아파서 지각으로 가고 학부모는
+   출석 인정, 결석, 현장 체험 학습이 넘어가게 해. 그리고 디자인 좀 깔끔하게 그 중간중간에 좀 신경 좀 많이 써봐봐」, then 「학생과 학부모의
+   사이즈를, 핸드폰 사이즈를 똑같이 해. 그리고 오히려 학생보다 학부모가 더 앞으로 나오게 …」, 「… 정확하게 말하면은 실제 휴대폰처럼 보여야지.
+   그래도 비율상은.」, 「학생, 학부모는 같은 위치에 있게 똑같이 있고 구조 바꾸지 마. 왼쪽에서 오른쪽으로 가는 걸로 해. 학생, 학부모 둘 다.」):
+   the moving picture in 「담임 선생님이신가요?」 (LinkPromoDialog). Mockup B's layout: both phones on the left, the sheet on the right.
+   The phones are the same size (74 × 152, about 1 : 2.05: a thin even black bezel, a punch-hole camera, the metal side and the
+   volume keys on the side that shows); the parent's phone stands in front (lower right, over the student's), the student's
+   behind it (upper left). Both turn 18° toward the sheet, which turns 12° back toward them; each has its own perspective so the
+   two phones look exactly alike. The student sends 질병 지각: the report slides from its 보내기 behind the parent's phone, comes
+   out on the other side and lands in its row; then the parent sends 출석인정 결석 with 현장체험학습, which swoops low into the next
+   row. Each report moves on an arc (x on the card, y on its inner box) and never covers the sheet's header or a filled row.
+   The phones show the report app's own choices (public/student app.js KINDS, CATEGORIES, QUICK_NOTES_RECOGNISED) and the sheet
+   the record sheet's columns. One 7.6 s loop, CSS only; decorative (aria-hidden). Reduced motion: the last frame, still. */
+.att-promo-art{position:relative;height:200px;margin:12px 0 14px;border-radius:var(--tm-radius-lg);overflow:hidden;
+  background:linear-gradient(180deg,var(--tm-blue-soft) 0%,var(--tm-surface) 70%,var(--tm-white) 100%)}
+.att-promo-stage{position:absolute;top:0;bottom:0;left:50%;width:536px;margin-left:-268px}
+.att-promo-ph{position:absolute;width:74px;height:152px;border-radius:15px;background:var(--tm-ink);transform:perspective(640px) rotateY(18deg)}
+.att-promo-ph.st{left:14px;top:10px;z-index:1;
+  box-shadow:-2px 0 0 var(--tm-sub),-3px 0 0 var(--tm-ink2),-2px 14px 16px -10px color-mix(in srgb,var(--tm-ink) 34%,transparent)}
+.att-promo-ph.pa{left:78px;top:34px;z-index:3;
+  box-shadow:-2px 0 0 var(--tm-sub),-3px 0 0 var(--tm-ink2),-7px 5px 12px -5px color-mix(in srgb,var(--tm-ink) 26%,transparent),
+    -2px 14px 16px -10px color-mix(in srgb,var(--tm-ink) 34%,transparent)}
+.att-promo-ph::before{content:"";position:absolute;left:-4.5px;top:30px;width:2px;height:12px;border-radius:1px;background:var(--tm-sub);box-shadow:0 16px 0 var(--tm-sub)}
+.att-promo-ph::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;
+  background:linear-gradient(125deg,color-mix(in srgb,var(--tm-white) 14%,transparent) 0%,transparent 30%)}
+.att-promo-tag{position:absolute;top:-9px;left:50%;z-index:1;transform:translateX(-50%);padding:1px 7px;border-radius:var(--tm-radius-pill);background:var(--tm-white);
+  border:1px solid var(--tm-blue-line);color:var(--tm-blue-deep);font-size:9px;font-weight:800;line-height:1.3;white-space:nowrap}
+.att-promo-scr{position:absolute;inset:3px;border-radius:12px;background:var(--tm-window);padding:14px 3.5px 5px;display:flex;flex-direction:column;gap:5px;overflow:hidden}
+.att-promo-scr::before{content:"";position:absolute;top:5px;left:50%;width:5px;height:5px;margin-left:-2.5px;border-radius:50%;background:var(--tm-ink)}
+.att-promo-ttl{padding-left:1px;font-size:8.5px;font-weight:800;line-height:10px;color:var(--tm-ink)}
+.att-promo-grid{display:grid;grid-template-columns:1fr 1fr;gap:3px}
+.att-promo-grid i,.att-promo-why i{display:flex;align-items:center;justify-content:center;height:14px;border-radius:5px;background:var(--tm-white);border:1px solid var(--tm-line);
+  color:var(--tm-sub);font-size:7px;font-style:normal;font-weight:700;line-height:1;letter-spacing:-.3px;white-space:nowrap}
+.att-promo-why{display:flex;height:14px}
+.att-promo-why i{padding:0 6px}
+.att-promo-why s{flex:1;border-radius:5px;background:var(--tm-white);border:1px solid var(--tm-line)}
+.att-promo-send{margin-top:auto;display:flex;align-items:center;justify-content:center;height:16px;border-radius:6px;background:var(--tm-blue);color:var(--tm-white);font-size:8px;font-weight:800}
+.att-promo-sh{position:absolute;left:228px;top:28px;z-index:1;width:290px;padding:10px 10px 9px;border-radius:12px;background:var(--tm-white);border:1px solid var(--tm-line);
+  transform:perspective(900px) rotateY(-12deg);
+  box-shadow:2px 0 0 var(--tm-line),3px 0 0 var(--tm-frame),-3px 16px 22px -14px color-mix(in srgb,var(--tm-blue-deep) 38%,transparent)}
+.att-promo-sht{display:flex;align-items:center;gap:5px;height:14px;margin-bottom:7px;font-size:9.5px;font-weight:800;color:var(--tm-ink);white-space:nowrap}
+.att-promo-sht::before{content:"";width:11px;height:11px;border-radius:3px;border:1.5px solid var(--tm-blue);background:linear-gradient(var(--tm-blue) 0 0) 0 3px/100% 1.5px no-repeat}
+.att-promo-row{display:grid;grid-template-columns:24px 44px 34px 24px minmax(0,1fr) 34px;gap:5px;align-items:center;height:20px;padding:0 5px;border-radius:5px;
+  font-size:7.5px;color:var(--tm-ink2);white-space:nowrap;box-shadow:inset 0 -1px 0 var(--tm-fill)}
+.att-promo-row > span{overflow:hidden}
+.att-promo-row.hd{background:var(--tm-fill);box-shadow:none;font-size:7px;color:var(--tm-sub)}
+.att-promo-row.hd b{font-weight:700}
+.att-promo-row s{display:block;height:5px;border-radius:3px;background:var(--tm-fill)}
+.att-promo-row.r1,.att-promo-row.r2{font-weight:700;color:var(--tm-ink)}
+.att-promo-row em{justify-self:start;padding:2px 5px;border-radius:var(--tm-radius-pill);background:var(--tm-blue-soft);border:1px solid var(--tm-blue-line);
+  color:var(--tm-blue-deep);font-size:7px;font-style:normal;font-weight:800;line-height:1.1}
+.att-promo-card{position:absolute;opacity:0}
+.att-promo-card > span{position:relative;display:block;padding:5px 9px 5px 20px;border-radius:10px;background:var(--tm-white);border:1px solid var(--tm-blue-line);
+  box-shadow:0 10px 18px -8px color-mix(in srgb,var(--tm-blue-deep) 55%,transparent);color:var(--tm-blue-deep);font-size:9.5px;font-weight:800;line-height:12px;white-space:nowrap;
+  transform-origin:20px 12px}
+.att-promo-card > span::before{content:"";position:absolute;left:8px;top:9px;width:7px;height:7px;border-radius:50%;background:var(--tm-blue)}
+.att-promo-card small{display:block;margin-top:1px;font-size:8px;font-weight:700;line-height:10px;color:var(--tm-sub)}
+/* the student's report is between the two phones (it passes behind the parent's); the parent's is in front of everything */
+.att-promo-card.c1{left:17px;top:135px;z-index:2}
+.att-promo-card.c2{left:77px;top:153px;z-index:4}
+/* the loop: student 0–39 %, parent 42–84 %, both rows stay until 92 %, everything clears by 96 % */
+.att-promo-art .s1{animation:att-pr-s1 7.6s infinite}
+.att-promo-art .s2{animation:att-pr-s2 7.6s infinite}
+.att-promo-art .p1{animation:att-pr-p1 7.6s infinite}
+.att-promo-art .p2{animation:att-pr-p2 7.6s infinite}
+.att-promo-art .p3{animation:att-pr-p3 7.6s infinite}
+.att-promo-ph.st .att-promo-send{animation:att-pr-b1 7.6s infinite}
+.att-promo-ph.pa .att-promo-send{animation:att-pr-b2 7.6s infinite}
+.att-promo-card.c1{animation:att-pr-c1 7.6s infinite cubic-bezier(.45,0,.55,1)}
+.att-promo-card.c1 > span{animation:att-pr-y1 7.6s infinite cubic-bezier(0,0,.4,1)}
+.att-promo-card.c2{animation:att-pr-c2 7.6s infinite cubic-bezier(.45,0,.55,1)}
+.att-promo-card.c2 > span{animation:att-pr-y2 7.6s infinite cubic-bezier(0,0,.4,1)}
+.att-promo-row.r1{animation:att-pr-r1 7.6s infinite}
+.att-promo-row.r2{animation:att-pr-r2 7.6s infinite}
+.att-promo-row.r1 em{animation:att-pr-e1 7.6s infinite}
+.att-promo-row.r2 em{animation:att-pr-e2 7.6s infinite}
+@keyframes att-pr-s1{0%,3%{background:var(--tm-white);border-color:var(--tm-line);color:var(--tm-sub);transform:none}
+  4%{background:var(--tm-blue-soft);border-color:var(--tm-blue);color:var(--tm-blue-deep);transform:scale(.86)}
+  5.5%,92%{background:var(--tm-blue-soft);border-color:var(--tm-blue);color:var(--tm-blue-deep);transform:none}
+  96%,100%{background:var(--tm-white);border-color:var(--tm-line);color:var(--tm-sub);transform:none}}
+@keyframes att-pr-s2{0%,9%{background:var(--tm-white);border-color:var(--tm-line);color:var(--tm-sub);transform:none}
+  10%{background:var(--tm-blue-soft);border-color:var(--tm-blue);color:var(--tm-blue-deep);transform:scale(.86)}
+  11.5%,92%{background:var(--tm-blue-soft);border-color:var(--tm-blue);color:var(--tm-blue-deep);transform:none}
+  96%,100%{background:var(--tm-white);border-color:var(--tm-line);color:var(--tm-sub);transform:none}}
+@keyframes att-pr-p1{0%,42%{background:var(--tm-white);border-color:var(--tm-line);color:var(--tm-sub);transform:none}
+  43%{background:var(--tm-blue-soft);border-color:var(--tm-blue);color:var(--tm-blue-deep);transform:scale(.86)}
+  44.5%,92%{background:var(--tm-blue-soft);border-color:var(--tm-blue);color:var(--tm-blue-deep);transform:none}
+  96%,100%{background:var(--tm-white);border-color:var(--tm-line);color:var(--tm-sub);transform:none}}
+@keyframes att-pr-p2{0%,47.5%{background:var(--tm-white);border-color:var(--tm-line);color:var(--tm-sub);transform:none}
+  48.5%{background:var(--tm-blue-soft);border-color:var(--tm-blue);color:var(--tm-blue-deep);transform:scale(.86)}
+  50%,92%{background:var(--tm-blue-soft);border-color:var(--tm-blue);color:var(--tm-blue-deep);transform:none}
+  96%,100%{background:var(--tm-white);border-color:var(--tm-line);color:var(--tm-sub);transform:none}}
+@keyframes att-pr-p3{0%,53%{background:var(--tm-white);border-color:var(--tm-line);color:var(--tm-sub);transform:none}
+  54%{background:var(--tm-blue-soft);border-color:var(--tm-blue);color:var(--tm-blue-deep);transform:scale(.9)}
+  55.5%,92%{background:var(--tm-blue-soft);border-color:var(--tm-blue);color:var(--tm-blue-deep);transform:none}
+  96%,100%{background:var(--tm-white);border-color:var(--tm-line);color:var(--tm-sub);transform:none}}
+@keyframes att-pr-b1{0%,14.5%{background:var(--tm-blue);transform:none} 15.5%{background:var(--tm-blue-deep);transform:scale(.9)} 17%,100%{background:var(--tm-blue);transform:none}}
+@keyframes att-pr-b2{0%,58.5%{background:var(--tm-blue);transform:none} 59.5%{background:var(--tm-blue-deep);transform:scale(.9)} 61%,100%{background:var(--tm-blue);transform:none}}
+@keyframes att-pr-c1{0%,16.5%{opacity:0;transform:translateX(0)} 17%,18.5%{opacity:1;transform:translateX(0)} 32%{opacity:1;transform:translateX(286px)} 33.6%,100%{opacity:0;transform:translateX(286px)}}
+@keyframes att-pr-y1{0%,16.5%{transform:translateY(4px) scale(.55)} 18.5%{transform:translateY(0) scale(1)}
+  27%{transform:translateY(-46px) scale(1.04);animation-timing-function:cubic-bezier(.45,0,.55,1)}
+  32%{transform:translateY(-37.5px) scale(1)} 33.6%,100%{transform:translateY(-37.5px) scale(.82)}}
+@keyframes att-pr-c2{0%,60.5%{opacity:0;transform:translateX(0)} 61%,62.5%{opacity:1;transform:translateX(0)} 76%{opacity:1;transform:translateX(226px)} 77.6%,100%{opacity:0;transform:translateX(226px)}}
+@keyframes att-pr-y2{0%,60.5%{transform:translateY(4px) scale(.55)} 62.5%{transform:translateY(0) scale(1)}
+  70%{transform:translateY(-37px) scale(1.02);animation-timing-function:cubic-bezier(.45,0,.55,1)}
+  76%{transform:translateY(-35.5px) scale(1)} 77.6%,100%{transform:translateY(-35.5px) scale(.82)}}
+@keyframes att-pr-r1{0%,32.8%{opacity:0;transform:translateY(2px);background:var(--tm-blue-soft)} 34.8%,50%{opacity:1;transform:none;background:var(--tm-blue-soft)}
+  56%,92%{opacity:1;transform:none;background:transparent} 96%,100%{opacity:0;transform:none;background:transparent}}
+@keyframes att-pr-r2{0%,76.8%{opacity:0;transform:translateY(2px);background:var(--tm-blue-soft)} 78.8%,85%{opacity:1;transform:none;background:var(--tm-blue-soft)}
+  89%,92%{opacity:1;transform:none;background:transparent} 96%,100%{opacity:0;transform:none;background:transparent}}
+@keyframes att-pr-e1{0%,34.8%{transform:scale(0)} 37.2%{transform:scale(1.18)} 39.2%,100%{transform:scale(1)}}
+@keyframes att-pr-e2{0%,78.8%{transform:scale(0)} 81.2%{transform:scale(1.18)} 83.2%,100%{transform:scale(1)}}
+@media (prefers-reduced-motion:reduce){
+  .att-promo-art *,.att-promo-art *::before{animation:none !important}
+  .att-promo-art .s1,.att-promo-art .s2,.att-promo-art .p1,.att-promo-art .p2,.att-promo-art .p3{background:var(--tm-blue-soft);border-color:var(--tm-blue);color:var(--tm-blue-deep)}
+  .att-promo-card{display:none}
+}
+
+/* ---------- SHEET-PLUS-01 (owner 2026-12-11): the sheet without its input row ---------- */
+/* A saved row: one light green band sweeps across the whole row once, then nothing stays (not per cell). The layer
+   sits in the table's scroller, over the pinned cells and under the sticky header. */
+.att-sheetwrap,.att-mini{position:relative}
+.att-sweeps{position:absolute;left:0;top:0;width:0;height:0;z-index:4;pointer-events:none}
+.att-sweep{position:absolute;overflow:hidden;pointer-events:none}
+.att-sweep::before{content:"";position:absolute;top:0;bottom:0;left:-45%;width:45%;background:linear-gradient(90deg,transparent 0%,color-mix(in srgb,var(--tm-green) 26%,transparent) 50%,transparent 100%);animation:att-sweep 1.35s cubic-bezier(.2,.6,.3,1) forwards}
+@keyframes att-sweep{from{left:-45%}to{left:100%}}
+@keyframes att-tint{from{opacity:1}to{opacity:0}}
+@media (prefers-reduced-motion:reduce){
+  .att-sweep::before{display:none}
+  .att-sweep{background:color-mix(in srgb,var(--tm-green) 14%,transparent);animation:att-tint .9s ease-out forwards}
+}
+/* 지각·조퇴·결과 with no 교시: a 2px amber box inside the cell, no fill (the layout does not move). */
+.att-cell.att-per-need,.att-cell.att-per-need:hover,.att-plain.att-per-need{box-shadow:inset 0 0 0 2px var(--tm-amber)}
+.att-sheet-empty{margin:0;padding:18px;text-align:center;font-size:13px}
+/* [+] 출결 입력 (owner 2026-12-11 「더하기 버튼도 파란색으로 하지마. 그냥 더하기만 놔」): the plus sign alone, no button box,
+   like the microphone (VOICE-WINH-01). Hover darkens and grows it a little; keyboard focus shows the blue ring.
+   The repeated class outranks the card rule that greys a quiet button on a white card. */
+.att-btn.att-plus.att-plus.att-plus,.att-btn-quiet.att-plus.att-plus.att-plus{width:30px;min-width:30px;height:30px;padding:0;border:0;background:none;box-shadow:none;color:var(--tm-ink2);transition:color .12s,transform .12s}
+.att-btn-quiet.att-plus.att-plus.att-plus:hover{background:none;color:var(--tm-ink);transform:scale(1.12)}
+.att-btn-quiet.att-plus.att-plus.att-plus:active{transform:scale(.96)}
+.att-btn-quiet.att-plus.att-plus.att-plus:focus-visible{outline:2px solid var(--tm-blue);outline-offset:1px}
+.att-btn-quiet.att-plus.att-plus.att-plus:is(:disabled,[aria-disabled="true"]){background:none;color:var(--tm-faint);transform:none}
+.att-plus-ic{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round}
+.att-mwrap-bare{width:0}
+.att-more.att-more-sr{position:absolute;right:0;top:50%;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.att-more.att-more-sr:focus-visible{width:30px;height:30px;margin-top:-15px;clip-path:none;overflow:visible;background:var(--tm-fill)}
+/* Drag a row to another day. */
+.att-sheet tr.att-r{transition:transform .15s ease}
+.att-sheet-drag tr.att-r[data-date] td.att-src,.att-sheet-drag tr.att-r[data-date] td.att-acts{cursor:grab}
+.att-grip{display:inline-flex;align-items:center;justify-content:center;width:22px;height:26px;border-radius:6px;color:var(--tm-faint);font-size:15px;line-height:1;cursor:pointer;user-select:none}
+.att-sheet tr.att-r:hover .att-grip{color:var(--tm-sub);background:var(--tm-fill)}
+.att-sheet-drag .att-grip{cursor:grab}
+.att-dragging,.att-dragging *{user-select:none !important;cursor:grabbing !important}
+.att-rt.att-sheet tr.att-drag-ghost td{opacity:.35}
+.att-rt.att-sheet tr.att-drop-on td{box-shadow:inset 0 2px 0 var(--tm-blue),inset 0 -2px 0 var(--tm-blue)}
+.att-drag-card{position:fixed;z-index:95;display:flex;align-items:center;gap:18px;padding:0 14px;box-sizing:border-box;border-radius:10px;background:var(--tm-white);box-shadow:0 12px 26px rgba(0,0,0,.2),inset 0 0 0 1.5px var(--tm-blue);transform:rotate(-.6deg) scale(1.01);font-size:13px;color:var(--tm-ink);pointer-events:none;white-space:nowrap;overflow:hidden}
+.att-drop-line{position:fixed;z-index:96;height:3px;border-radius:2px;background:var(--tm-blue);pointer-events:none}
+.att-drop-tag{position:fixed;z-index:96;background:var(--tm-blue);color:var(--tm-white);font-size:12.5px;font-weight:700;padding:4px 10px;border-radius:9px;pointer-events:none;white-space:nowrap}
+/* The 「출결 입력」 and 「날짜 바꾸기」 popups. */
+.att-dlg.att-dlg-plus{width:min(480px,92%)}
+.att-plus-grid{display:grid;grid-template-columns:80px minmax(0,1fr);gap:10px;align-items:start;margin-top:12px}
+.att-plus-l{font-size:13px;font-weight:600;color:var(--tm-ink2);line-height:30px;white-space:nowrap}
+.att-plus-v{display:flex;flex-direction:column;gap:4px;min-width:0}
+.att-plus-in{height:var(--tm-btn-h);box-sizing:border-box;border:1px solid var(--tm-frame);border-radius:8px;padding:0 10px;font-size:13.5px;color:var(--tm-ink);background:var(--tm-white);width:100%;min-width:0}
+.att-plus-in::placeholder,.att-plus-date input::placeholder{color:var(--tm-faint)}
+.att-plus-date{display:flex;flex-direction:column;gap:4px;min-width:0}
+.att-plus-date .att-form-date{height:var(--tm-btn-h);box-sizing:border-box;border-color:var(--tm-frame);border-radius:8px}
+.att-plus-date .att-form-date>input:first-child{height:100%;padding:0 10px;font-size:13.5px;color:var(--tm-ink)}
+.att-date-read{font-size:12.5px;font-weight:700;color:var(--tm-green-text)}
+.att-date-bad{font-size:12.5px;font-weight:600;color:var(--tm-amber-text)}
+.att-plus-hint{font-size:12px}
+.att-plus-sum{margin:10px 0 0;font-size:12.5px}
+.att-plus-bad{margin:10px 0 0;font-size:12.5px;font-weight:600;color:var(--tm-amber-text)}
+.att-plus-docs{gap:6px}
+/* Choices in a popup: the month strip's look (app.css .att-seg .att-on), one height, every button of a row the same width. */
+.att-seg.att-pick{display:flex;width:100%;box-sizing:border-box;height:var(--tm-btn-h);overflow:visible}
+.att-seg.att-pick button{flex:1 1 0;min-width:0;padding:0 4px;display:inline-flex;align-items:center;justify-content:center;overflow:hidden;text-overflow:ellipsis}

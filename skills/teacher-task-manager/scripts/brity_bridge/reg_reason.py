@@ -58,6 +58,8 @@ NO_MEANING = "이 코드의 뜻은 확인되지 않았다."
 _PAUSE_REASONS = frozenset({
     "daily-limit", "cli-limit", "key-missing", "key-invalid", "forbidden", "billing", "model-unavailable",
     "cli-login", "cli-missing", "cli-updating", "cli-unchecked", "cli-unverified",
+    # NOTE-AI-KEYS-01: through the server's key (note_ai_server): the day's counts, or this PC is signed out.
+    "server-daily-limit", "key-daily-limit", "key-refused", "signed-out",
 })
 
 _PROMPT = """당신은 학교 선생님이 쓰는 프로그램이 쪽지에서 뽑은 일정·할 일을 Google Calendar·Google Tasks에 등록하다가, 등록하지 못했거나 결과를 확인하지 못한 줄마다 선생님이 읽을 이유 설명을 씁니다. 아래 [사실]에 적힌 것만 근거로 씁니다.
@@ -251,13 +253,19 @@ def make(config_dir, source_hash: str, transport=None, still_current=None) -> di
     # The AI the teacher chose, by the summary's own one-send path (SUMMARY-MODEL-02). No other company is tried.
     provider, model, effort, _chosen = summary_selection(settings)
     api_key = str(getattr(settings, f"{provider}_api_key", "") or "").strip()
+    # NOTE-AI-KEYS-01: these lines are 등록 work; the server's 등록 key sends them when it holds one.
+    server = None
+    if provider == "gemini":
+        from brity_bridge import note_ai_server
+
+        server = note_ai_server.sender(config_dir, "register", api_key)
     if provider in CLI_PROVIDERS:
         from brity_bridge import ai_cli
 
         known = ai_cli.cached_status(provider) or {}
         if known.get("state") in ("missing", "login", "updating"):   # no sign-in: nothing is run
             return {"state": "not-sent", "reason": f"cli-{known['state']}", "pause": True}
-    elif not api_key or not ai_provider.key_sendable(api_key):
+    elif server is None and (not api_key or not ai_provider.key_sendable(api_key)):
         return {"state": "not-sent", "reason": "key-missing", "pause": True}
     elif not ai_provider.model_sendable(provider, model, ai_provider.cached_model_ids(settings_path, provider)):
         return {"state": "not-sent", "reason": "model-unavailable", "pause": True}
@@ -266,13 +274,14 @@ def make(config_dir, source_hash: str, transport=None, still_current=None) -> di
     who = f"provider={ai_provider.safe_code(provider) or '-'} model={ai_provider.safe_code(model) or '-'}"
     began = time.monotonic()
     try:
-        text, _meta = structure_summary.send_once(provider, api_key, model, effort, prompt, transport)
+        text, _meta = structure_summary.send_once(provider, api_key, model, effort, prompt, transport,
+                                                  purpose="register", config_dir=config_dir, server=server)
     except structure_summary.SummaryFailure as failure:
         ms = int((time.monotonic() - began) * 1000)
         reason = ai_provider.safe_code(failure.reason) or "error"
         pause = failure.reason in _PAUSE_REASONS
         if failure.reason in ("cli-login", "cli-missing", "cli-updating", "cli-unchecked", "cli-unverified",
-                              "key-missing", "key-invalid"):
+                              "key-missing", "key-invalid", "signed-out"):
             # The program or the key refused before any request to a model: nothing was asked yet.
             _log(config_dir, False, source_hash, f"reg-reason-not-sent reason={reason} lines={len(asked)} ms={ms}")
             return {"state": "not-sent", "reason": reason, "pause": True}

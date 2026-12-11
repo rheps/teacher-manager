@@ -1,18 +1,27 @@
 """AI attendance input, the PC's half (database design §7.3; SHEET-AI-01 to -04, AI-KEY-02, C7).
 
-The server builds the Gemini request, then checks and writes its answer. This module holds the
-teacher's key for one call (D11) and sends the request. The key goes only into the Gemini header.
-Nothing here logs, and no sentence, Gemini reply or key is written to disk.
+The server builds the Gemini request, then checks and writes its answer. Nothing here logs, and no
+sentence or Gemini reply is written to disk.
+
+AI-ATT-SERVER-01 (owner 2026-12-10 「근데 선생님들대부분 자기결제도없고 api키 받으라고하면 아무도안할거야」,
+「응 둘다해보자. 비용각오할생각하고있어」): when the teacher's chosen AI is Gemini, the server makes the Gemini send
+(``/v1/data/ai/gemini``, the route the phone uses since PHONE-VOICE-01) through Vertex AI as its own account and
+answers what ai/apply reads. No Gemini key of this PC is read; the operator's project pays. The server counts every
+send before it goes (100 a teacher a day, phone and PC together; 3 an input) and retries 429/5xx at 5 and 15 seconds.
+
+The PC's own-key path is kept, only locked (owner 2026-12-10 「각 cli 또는 api키 입력기능을 없애지마. 살려둬.
+잠깐잠궈두는거야. 나중에 감당안되면 개인 api 또는 구독으로 돌릴거야」): when the server answers AI_SERVER_OFF (its
+Gemini switched off, server.js AI_SERVER_GEMINI=off), this PC sends the same request with its own Gemini key as before
+AI-ATT-SERVER-01, and with no key says so (SERVER_OFF_MESSAGE, no screen to open: AI-SUB-01 draws no key box).
 
 Entry point::
 
     run_attendance_ai_input(data_call, get_gemini_key, sentence, month=None, *, year=None,
                             resume=None, transport=None, sleep=time.sleep, other_ai=None) -> dict
 
-AI-ATT-01 (owner 2026-11-25): ``other_ai`` is None when the teacher's chosen AI is Gemini, and
-then everything below is as it was (this PC's Gemini key, the server's request sent unchanged).
-For another choice it is ``chosen_ai_sender(settings)``: the server's instruction and schema go
-once to that AI, and its JSON answer is handed to the server in the shape the server already
+AI-ATT-01 (owner 2026-11-25): ``other_ai`` is None when the teacher's chosen AI is Gemini (the server
+sends it, above). For another choice it is ``chosen_ai_sender(settings)``: the server's instruction and
+schema go once to that AI, and its JSON answer is handed to the server in the shape the server already
 reads. The server still checks every student, date and category and still does every write.
 
 ``month`` is the month shown in the table (``yyyy-mm``). Since AI-ATT-EDIT-02 (owner 2026-12-03) the
@@ -27,12 +36,13 @@ own months; a new entry still takes its dates from the sentence, and no month me
 request ID and same body (database design §6.2). There is one retry owner (OBS-04), so this module
 never calls it twice for one request within a run.
 
-``get_gemini_key()`` returns this PC's key or an empty value.
+``get_gemini_key()`` returns this PC's key or an empty value; it is read only when the server's Gemini is off.
 
 ``transport(url, headers, body_bytes, timeout)`` returns ``(status, text)``, as in
 ``brity_bridge.gemini_analyze``. Tests inject it and ``sleep``.
 
-One run can take minutes: up to three Gemini sends of 60 seconds each and 20 seconds of waits.
+One run can take minutes: up to three Gemini sends of 60 seconds each and 20 seconds of waits, made by the
+server's ai/gemini or, with the server's Gemini off, by this PC.
 
 The returned dict::
 
@@ -46,7 +56,7 @@ The returned dict::
     unknown           True when the write may have happened and could not be confirmed
     code              the server's code, or ""
     fix               the one fix for "blocked" and "signin_required", or "":
-                      gemini-key   기본 설정 → AI 연결 열기
+                      gemini-key   기본 설정 → AI 연결 열기 (another chosen AI without its key; screen only)
                       class-settings   학급 설정 열기
                       roster       학생·학부모 명단 고치기
                       holidays     휴일 추가
@@ -85,6 +95,8 @@ from dataclasses import replace
 
 PREPARE_ROUTE = "/v1/data/ai/prepare"
 APPLY_ROUTE = "/v1/data/ai/apply"
+# AI-ATT-SERVER-01: the server's Gemini send. It writes no attendance, only its send counts.
+GEMINI_ROUTE = "/v1/data/ai/gemini"
 
 # The attendance sender accepts this endpoint and this model only (AI-KEY-02). Since AI-KEY-04 the
 # messenger analysis also uses Flash-Lite only (brity_bridge.settings.ALLOWED_GEMINI_MODELS).
@@ -98,11 +110,15 @@ GEMINI_TRANSIENT = frozenset({429, 500, 502, 503, 504})
 GEMINI_RETRY_DELAYS = (5.0, 15.0)
 
 NO_KEY_MESSAGE = "AI 출결 입력을 쓸 수 없어요."
+# The server's Gemini is switched off (AI_SERVER_OFF) and this PC holds no key of its own.
+SERVER_OFF_MESSAGE = "Teacher Manager가 제공하는 AI가 지금 꺼져 있어 AI 출결 입력을 쓸 수 없어요."
 SERVER_UNREACHABLE_MESSAGE = "서버에 연결하지 못했어요"
 SIGNIN_MESSAGE = "Teacher Manager에 다시 로그인해 주세요."
 FAILED_MESSAGE = "AI 출결 입력을 처리하지 못했습니다. 입력 문장을 남겨 두었습니다. 잠시 뒤 [AI로 입력]을 다시 눌러 주세요."
 RATE_LIMIT_MESSAGE = "Gemini 무료 사용량(1분에 15번)을 넘었어요. 입력 문장을 남겨 두었습니다. 1분 뒤 [AI로 입력]을 다시 눌러 주세요."
 NOT_ENTERED_MESSAGE = "입력되지 않았어요"
+# AI-ATT-SERVER-01: the server's daily count (AI_DAILY_LIMIT) as said on the PC.
+DAILY_LIMIT_MESSAGE = "오늘 쓸 수 있는 AI 출결 입력 횟수를 모두 썼어요. 내일 다시 쓰거나 월별 출결 현황 기록 시트에 직접 적어 주세요."
 # SCREENS G4 and G5.
 UNKNOWN_MESSAGE = "저장됐는지 확인하지 못했어요. 서버에 연결되면 창 위쪽 [새로 읽기] 버튼(↻)을 눌러 확인해 주세요."
 STALE_MESSAGE = "다른 컴퓨터에서 먼저 바뀌어 저장하지 않고 다시 읽었어요. 바뀐 내용을 확인한 뒤 다시 해 주세요."
@@ -110,6 +126,8 @@ STALE_MESSAGE = "다른 컴퓨터에서 먼저 바뀌어 저장하지 않고 다
 _FIX_BY_CODE = {"AI_INPUT_OFF": "class-settings", "ROSTER_EMPTY": "roster", "HOLIDAYS_MISSING": "holidays"}
 _NOT_ENTERED_CODES = frozenset({"AI_INPUT_EXPIRED", "AI_INPUT_REJECTED"})
 _ANSWER_STATES = frozenset({"applied", "rejected", "needs-new-entry", "needs-confirm"})
+# AI-ATT-SERVER-01: ai/gemini answered AI_SERVER_OFF, so this PC's own key sends (the locked path).
+_SERVER_OFF = object()
 
 
 def run_attendance_ai_input(data_call, get_gemini_key, sentence="", month=None, *, year=None, resume=None,
@@ -281,6 +299,7 @@ class _Run:
         self.transport = transport
         self.sleep = sleep
         self.key = ""
+        self.by_key = False   # this press's Gemini send went with this PC's own key (the server's Gemini was off)
         self.fallback_taken = False
 
     def _read_key(self) -> str:
@@ -292,8 +311,6 @@ class _Run:
         return self.key
 
     def start(self, sentence, year, month=None) -> dict:
-        if self.other_ai is None and not self._read_key():
-            return _outcome("blocked", NO_KEY_MESSAGE, fix="gemini-key", year=year)
         body = {"requestId": uuid.uuid4().hex, "sentence": sentence}
         if isinstance(month, str) and len(month) == 7 and month[4] == "-" and (month[:4] + month[5:]).isdigit():
             body["month"] = month
@@ -329,7 +346,17 @@ class _Run:
         if self.other_ai is not None:
             status, reply, used, failure = _send_to_other(request, sends_left, self.other_ai)
         else:
-            status, reply, used = _send_to_gemini(request, self.key, sends_left, self.transport, self.sleep)
+            sent = self._send_by_server(input_id, sentence, year)
+            if sent is _SERVER_OFF:
+                # The locked path: the server's Gemini is off, so this PC's own key sends, as before AI-ATT-SERVER-01.
+                if not self._read_key():
+                    # AI-SUB-01: the free path draws no key box any more, so there is no screen to send the teacher to.
+                    return _outcome("blocked", SERVER_OFF_MESSAGE, year=year)
+                self.by_key = True
+                sent = _send_to_gemini(request, self.key, sends_left, self.transport, self.sleep)
+            elif isinstance(sent, dict):
+                return sent
+            status, reply, used = sent
         body = {"requestId": uuid.uuid4().hex, "inputId": input_id, "sentence": sentence, "httpStatus": status,
                 "body": reply, "sendsUsed": used}
         if year is not None:
@@ -339,6 +366,30 @@ class _Run:
             # Nothing was written; say why the chosen AI gave no answer instead of the Gemini words.
             outcome = {**outcome, "message": failure}
         return outcome
+
+    def _send_by_server(self, input_id, sentence, year):
+        """AI-ATT-SERVER-01: the server sends the request to Gemini and answers (http status, reply for the
+        server, sends used), which go into ai/apply as before. An outcome instead when it did not answer."""
+        body = {"inputId": input_id, "sentence": sentence}
+        if year is not None:
+            body["year"] = year
+        reply = _call(self.data_call, GEMINI_ROUTE, body)
+        if reply is None:
+            # ai/gemini writes no attendance, so a lost answer hides no row (C7); the sentence stays.
+            return _outcome("check_required", FAILED_MESSAGE, year=year)
+        if reply["status"] >= 400:
+            if str(reply["body"].get("error") or "") == "AI_SERVER_OFF":
+                return _SERVER_OFF
+            if str(reply["body"].get("error") or "") == "AI_DAILY_LIMIT":
+                # The server's words send the phone to the school PC; on this PC, the sheet itself.
+                return _outcome("check_required", DAILY_LIMIT_MESSAGE, code="AI_DAILY_LIMIT", year=year)
+            return self._refused(reply, year)
+        answer = reply["body"]
+        status, used = answer.get("httpStatus"), answer.get("sendsUsed")
+        status = status if isinstance(status, int) and not isinstance(status, bool) else 0
+        used = used if isinstance(used, int) and not isinstance(used, bool) and used >= 0 else 0
+        sent_reply = answer.get("body")
+        return status, _reply_for_server(json.dumps(sent_reply)) if isinstance(sent_reply, dict) else None, used
 
     def _after_apply(self, reply, body, resumed=False) -> dict:
         year = body.get("year")
@@ -364,8 +415,6 @@ class _Run:
         if self.fallback_taken:
             return _outcome("check_required", FAILED_MESSAGE, year=year)
         self.fallback_taken = True
-        if self.other_ai is None and not self._read_key():
-            return _outcome("blocked", NO_KEY_MESSAGE, fix="gemini-key", year=year)
         return self._round({"year": year, **answer}, body["sentence"])
 
     @staticmethod
@@ -402,11 +451,13 @@ class _Run:
                         record_id=record_id if isinstance(record_id, str) else "", calendar_year=answer.get("calendarYear"), year=year)
 
     def _no_result(self, body) -> dict:
-        """No answer to rely on. A failed Gemini reply writes nothing, so it hides no row (C7)."""
+        """No answer to rely on. A failed Gemini reply writes nothing, so it hides no row (C7).
+        A 429 that came through the server (Vertex AI: shared capacity, no free tier) is not a free key's limit, so
+        the free-key words are said only when this PC's own key sent (AI-ATT-SERVER-01)."""
         status = body["httpStatus"]
         if 200 <= status < 300:
             return self._unknown(body)
-        message = RATE_LIMIT_MESSAGE if status == 429 else FAILED_MESSAGE
+        message = RATE_LIMIT_MESSAGE if status == 429 and self.by_key else FAILED_MESSAGE
         return _outcome("check_required", message, year=body.get("year"))
 
     @staticmethod

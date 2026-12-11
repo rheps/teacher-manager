@@ -105,6 +105,7 @@ NO_AUTO_AFTER_ANALYSIS_REASONS = frozenset({
     "daily-limit", "cli-limit",
     "key-missing", "key-invalid", "forbidden", "billing", "model-unavailable",
     "cli-login", "cli-missing", "cli-updating",
+    "signed-out",   # NOTE-AI-KEYS-01: the 요약정리 would meet the same sign-in
 })
 # Set when the process is ending: a run waiting for its next send stops waiting at once.
 _stopping = threading.Event()
@@ -1470,9 +1471,24 @@ def _gemini_send(api_key: str, model: str, effort: str, prompt: str, transport) 
     }
 
 
-def send_once(provider: str, api_key: str, model: str, effort: str, prompt: str, transport=None) -> tuple[str, dict]:
+def send_once(provider: str, api_key: str, model: str, effort: str, prompt: str, transport=None, *,
+              purpose: str = "", config_dir=None, server=None) -> tuple[str, dict]:
     """Exactly one generation request to the chosen company. Never repeated here; _make_with()
-    alone decides whether a request the company did not take is sent again (OUTLINE-RETRY-01)."""
+    alone decides whether a request the company did not take is sent again (OUTLINE-RETRY-01).
+
+    NOTE-AI-KEYS-01: with Gemini chosen and a job (`purpose` "summary" or "register" and `config_dir`, or a prepared
+    `server` transport), the request goes through the server's key for that job when the server holds it
+    (note_ai_server.sender); this PC's key is not needed then. NOTE_AI_OFF sends it with this PC's key, as before."""
+    if provider == "gemini" and (server is not None or (purpose and config_dir is not None)):
+        from brity_bridge import note_ai_server
+
+        if server is None:
+            server = note_ai_server.sender(config_dir, purpose, api_key)
+        if server is not None and not server.off:
+            try:
+                return _gemini_send(note_ai_server.PLACEHOLDER_KEY, model, effort, prompt, server)
+            except note_ai_server.NoteAiOff:
+                pass   # the server holds no key for this job now: this PC's own key below
     if provider in CLI_PROVIDERS:
         # The teacher's own signed-in program, run once (AI-CLI-01). `transport` is the test runner.
         from brity_bridge import ai_cli
@@ -2884,9 +2900,15 @@ def _make_with(config_dir, source_hash, note, settings_path, saved, provider, mo
     from brity_bridge import outline_write
 
     api_key = str(getattr(saved, f"{provider}_api_key", "") or "").strip()
+    # NOTE-AI-KEYS-01: the server's 요약정리 key, when it holds one (one transport for every send of this run).
+    server = None
+    if provider == "gemini":
+        from brity_bridge import note_ai_server
+
+        server = note_ai_server.sender(config_dir, "summary", api_key)
     if provider in CLI_PROVIDERS:
         pass  # no key and no fetched list: the program itself is checked when it is run (AI-CLI-01)
-    elif not api_key:
+    elif not api_key and server is None:
         raise SummaryFailure("key-missing", "")
     elif not ai_provider.model_sendable(provider, model, ai_provider.cached_model_ids(settings_path, provider)):
         raise SummaryFailure("model-unavailable", "not-listed")
@@ -2915,7 +2937,7 @@ def _make_with(config_dir, source_hash, note, settings_path, saved, provider, mo
             if still_current is not None and not still_current():
                 raise SummaryFailure("account-changed", "")
             try:
-                return send_once(provider, api_key, model, effort, prompt, transport)
+                return send_once(provider, api_key, model, effort, prompt, transport, server=server)
             except SummaryFailure as failure:
                 failure.attempt = tries
                 if single or tries >= OUTLINE_SENDS or failure.reason not in OUTLINE_RETRY_REASONS:
@@ -3119,6 +3141,22 @@ def status(config_dir, source_hash: str) -> dict:
                 "stage": job.get("stage", ""), "attempt": job.get("attempt", 1), "sends": OUTLINE_SENDS}
 
 
+def _outline_ai_off(config_dir) -> bool:
+    """AI-OFF-01: the 요약정리's AI (summary_selection) is reached by key and the key is empty. Not known: False.
+    NOTE-AI-KEYS-01: a Gemini 요약정리 the server may send with its own key is not off (unknown: the run says what it met)."""
+    try:
+        chosen = load_settings(paths.settings_path(Path(config_dir)))
+        provider, _model, _effort, _picked = summary_selection(chosen)
+        if provider == "gemini":
+            from brity_bridge import note_ai_server
+
+            if note_ai_server.covers(config_dir, "summary") is not False:
+                return False
+        return provider not in CLI_PROVIDERS and not str(getattr(chosen, f"{provider}_api_key", "") or "").strip()
+    except Exception:  # noqa: BLE001 - unsure is not "off": the run says what it met
+        return False
+
+
 def start(config_dir, source_hash: str, transport=None, still_current=None, runner=None, on_failure=None,
           first_delay: float = 0.0) -> dict:
     """Start one background run for this message, or report the run already going. A note too
@@ -3131,6 +3169,10 @@ def start(config_dir, source_hash: str, transport=None, still_current=None, runn
         note = None  # busy or unreadable: the run itself reports it
     if note is not None and too_short(note):
         return {"state": "refused", "reason": "too-short", "detail": "", "started": False}
+    # AI-OFF-01: no AI for the 요약정리 (a key-based company whose key is empty): refused before any job or request;
+    # the card already says where to connect one (status()["key_missing"]).
+    if _outline_ai_off(config_dir):
+        return {"state": "refused", "reason": "key-missing", "detail": "", "started": False}
     with _jobs_lock:
         job = _jobs.get(key)
         if (job is not None and job["state"] == "running") or not _claim_job(config_dir, source_hash):
@@ -3252,7 +3294,7 @@ BUTTON = "[내용 정리하기]"
 # NOTES-WIN-01 (stage 3): the button is an item of the 도우미 window's title-row [더보기]; sentences say the way there.
 AGAIN_BUTTON = "[더보기] → [다시 분석]"
 FAILED_HEAD = "내용 요약정리를 만들지 못했어요."
-WHERE = "[기본 설정 → AI 연결]"  # SETUP-WIN-01: every use names the AI choice or key
+WHERE = "[기본 설정 → 개인 구독 중인 AI 연결]"  # SETUP-WIN-01: every use names the AI choice or key
 # The card's foot note: it explains the small "AI" mark once.
 # OUTLINE-WRITE-01: an outline the AI wrote (layout v4) says so (WRITTEN_NOTE; the same sentence closes the card's
 # 확인 범위 lines). MADE_NOTE is true only of an outline made by the older rules (v3) and is used for those alone.
@@ -3319,22 +3361,40 @@ def failure_text(reason: str, provider: str, model: str, detail: str = "", has_l
     press = f"{button}을 눌러"
     choose = f"{WHERE}에서 {NAME}에 쓸 AI 모델을 바꿔"
     if provider == "gemini":
+        # NOTE-AI-KEYS-01: sent through the server's key (note_ai_server). Its own words, not the free-key ones.
+        served = {
+            "server-daily-limit": f"오늘 쓸 수 있는 요약정리 횟수를 모두 썼어요. 내일 {press} 주세요.",
+            "key-daily-limit": (f"관리자가 저장한 AI 키의 오늘 한도를 다 썼어요. {FAILED_HEAD} "
+                                f"한도는 한국 시간으로 매일 오후 4~5시쯤 다시 채워져요. 그 뒤 {press} 주세요."),
+            "key-refused": f"Google이 관리자가 저장한 AI 키를 받지 않았어요. {FAILED_HEAD} 관리자에게 알려 주세요.",
+            "signed-out": f"Teacher Manager에 다시 로그인해 주세요. {FAILED_HEAD}",
+            "server-refused": f"Teacher Manager 서버가 요청을 받지 않았어요. {FAILED_HEAD}",
+        }
+        if reason in served:
+            return served[reason]
+        if reason == "network" and detail == "NoteAiUnreached":
+            return f"서버에 연결하지 못했어요. {FAILED_HEAD} 잠시 뒤 {press} 주세요."
+        if reason == "timeout" and detail == "NoteAiNoAnswer":
+            return f"서버의 답을 받지 못했어요. {FAILED_HEAD} 잠시 뒤 {press} 주세요."
         # AI-KEY-04: Gemini has one model, so the way out is to press again (or lower the effort).
         if reason == "daily-limit":
             kind = "무료 한도를" if "freetier" in (detail or "").lower() else "하루 한도를"
             return (f"오늘 Gemini {kind} 다 썼어요. {FAILED_HEAD} "
                     f"한도는 한국 시간으로 매일 오후 4~5시쯤 다시 채워져요. 그 뒤 {press} 주세요.")
+        # AI-SUB-01: the free path's screen has no key row and no 추론 강도 row, so no screen step is named (C11).
         gemini = {
             "overloaded": f"{ai_provider.OVERLOADED_TEXT} {FAILED_HEAD} 잠시 뒤 {press} 보세요.",
             "timeout": f"응답이 5분을 넘겨 멈췄어요. 잠시 뒤 {press} 보세요.",
-            "model-unavailable": f"이 키로 Gemini 3.5 Flash-Lite를 쓸 수 없어요. {WHERE}에서 [키 확인]을 눌러 주세요.",
-            "truncated": f"AI의 답이 끝까지 오지 않았어요. {WHERE}에서 {NAME}의 AI 추론 강도를 낮춘 뒤 {press} 주세요.",
+            "key-missing": f"이 컴퓨터에 Gemini API 키가 없어 {NAME}를 만들 수 없어요.",
+            "key-invalid": f"이 컴퓨터의 Gemini API 키를 Google이 받지 않았어요. {FAILED_HEAD}",
+            "model-unavailable": f"이 키로 Gemini 3.5 Flash-Lite를 쓸 수 없어요. {FAILED_HEAD}",
+            "truncated": f"AI의 답이 끝까지 오지 않았어요. {FAILED_HEAD} {press} 보세요.",
             "invalid": f"AI가 낸 정리가 쪽지 원문과 맞지 않아 쓰지 않았어요. {press} 보세요.",
             "shape": f"AI의 답을 읽지 못했어요. {FAILED_HEAD} {press} 보세요.",
         }
         if reason == "invalid" and (detail or "").startswith("units="):
             return (f"AI가 쪽지를 제대로 정리하지 못했어요. {press} 보세요. "
-                    "OpenAI나 Anthropic API 키가 있거나 Claude Code·Codex를 설치해 두었다면 사용할 AI를 바꿀 수 있어요.")
+                    f"Claude · GPT · Gemini를 구독 중이면 {WHERE}에서 그 AI를 고를 수 있어요.")
         if reason in gemini:
             return gemini[reason]
     if reason == "daily-limit":
@@ -3345,7 +3405,7 @@ def failure_text(reason: str, provider: str, model: str, detail: str = "", has_l
     if reason == "invalid" and (detail or "").startswith("units="):
         # The AI placed too few of the note's sentences itself (most lines would be the grey
         # put-back ones). Another model, or for a Gemini user another company, is the way out.
-        other = (" OpenAI나 Anthropic API 키가 있거나 Claude Code·Codex를 설치해 두었다면 사용할 AI를 바꿀 수 있어요."
+        other = (f" Claude · GPT · Gemini를 구독 중이면 {WHERE}에서 그 AI를 고를 수 있어요."
                  if provider == "gemini" else "")
         again = f"{button}을 누르거나"
         return f"AI가 쪽지를 제대로 정리하지 못했어요. {again} {choose} 보세요.{other}"
@@ -4105,6 +4165,11 @@ def view(config_dir, document, source_hash: str) -> dict:
     chosen = load_settings(settings_path)
     provider, model, effort, _picked = summary_selection(chosen)
     has_key = bool(str(getattr(chosen, f"{provider}_api_key", "") or "").strip())
+    if provider == "gemini" and not has_key:
+        # NOTE-AI-KEYS-01: the server's 요약정리 key counts only from a /v1/me answer that said it holds one (C6).
+        from brity_bridge import note_ai_server
+
+        has_key = note_ai_server.covers(config_dir, "summary") is True
     sendable = ai_provider.model_sendable(provider, model, ai_provider.cached_model_ids(settings_path, provider))
     cli = provider in CLI_PROVIDERS  # no key, no list; whether the program runs is known when pressed
     note = note_input(document, input_limit(provider)) if isinstance(document, dict) else None
@@ -4132,6 +4197,7 @@ def view(config_dir, document, source_hash: str) -> dict:
         "free_daily": info.get("free_daily") if provider == "gemini" else None,
         "ready": cli or bool(has_key and model and sendable),
         "key_missing": not cli and not has_key,
+        "free_path": provider == "gemini",  # its screen has no key or model row (A4)
         "has_source": bool(has_source),
         "short": short,
         "short_text": SHORT_TEXT if short else "",

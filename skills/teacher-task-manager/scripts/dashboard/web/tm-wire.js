@@ -99,6 +99,9 @@
       noticeFinish: (keys, reader, requestId, outcome, counts, students) => call("notice_finish", keys, reader, requestId, outcome, counts, students || null),
       // NOTICE-TAB-01 [삭제]: a notice is taken off today's list for one reader (this PC's record only).
       noticeSkip: (key, reader, students) => call("notice_skip", key, reader, students || null),
+      // LINK-PROMO-01: whether this PC already offered the report app links in this account, and the 담임여부 answer.
+      linkPromoState: () => call("link_promo_state"),
+      linkPromoAsked: () => call("link_promo_asked"),
       saveCard: (images, name) => call("save_card_images", images, name),
       aiInput: args => call("attendance_ai_input", args),
       aiProgress: token => call("attendance_ai_progress", token),
@@ -111,9 +114,8 @@
       neisOpenFolder: () => call("neis_open_folder"),
       // VOICE-WINH-01: the program sends Win+H so Windows voice typing turns on for the AI box.
       voiceTyping: () => call("voice_typing_press"),
-      // REPORT-DOC-WINDOW-01: the 출결 신고서 in its own window, and Ctrl+P into that window.
+      // REPORT-DOC-WINDOW-01: the 출결 신고서 in its own window (REPORT-NO-PRINT-01: it prints from Google Docs' menu).
       reportDoc: url => call("report_doc_show", url),
-      reportPrint: () => call("report_doc_print"),
     };
   }
 

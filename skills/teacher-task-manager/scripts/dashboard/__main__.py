@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import sys
 import threading
 from pathlib import Path
@@ -403,6 +404,24 @@ def main(argv=None, webview_module=_IMPORT, notify=None, background=None,
         _release_dashboard_mutex(mutex)
 
 
+def _clear_page_cache(profile: Path) -> None:
+    """WEBVIEW-CACHE-01: empty the WebView's HTTP cache before the window starts.
+
+    pywebview serves the screen files on the same address every run (127.0.0.1:42001) without Cache-Control, and the
+    profile outlives a restart (LEFT-MENU-02), so after an update the window could run the old app.js from this cache
+    next to the new bridge. Only the HTTP cache goes: cookies (the Google sign-in of the document pane), local
+    storage and the rest of the profile stay. Runs once per app start, after the single-instance check, before any
+    WebView holds the folder. A failure never stops the start.
+    """
+    cache = profile / "EBWebView" / "Default" / "Cache"
+    try:
+        if cache.is_symlink() or os.path.isjunction(cache) or not cache.is_dir():
+            return
+        shutil.rmtree(cache, ignore_errors=True)
+    except Exception:  # noqa: BLE001 - 캐시 정리 실패가 실행을 막으면 안 된다
+        pass
+
+
 def _run_app(args, app_name, webview_module, notify, background) -> int:
     from brity_bridge import bundle_paths
     from dashboard import version
@@ -504,7 +523,9 @@ def _run_app(args, app_name, webview_module, notify, background) -> int:
         # LEFT-MENU-02 (owner 2026-12-09): 출결 신고서 만들기 shows the Google Docs editor inside the window, so a Google
         # sign-in made there must outlive a restart (pywebview's default private mode clears it at every exit). The
         # profile sits under the config folder, apart from the protected session files.
-        webview_module.start(gui="edgechromium", private_mode=False, storage_path=str(Path(args.config_dir) / "webview-profile"))
+        profile = Path(args.config_dir) / "webview-profile"
+        _clear_page_cache(profile)
+        webview_module.start(gui="edgechromium", private_mode=False, storage_path=str(profile))
     except Exception as error:  # noqa: BLE001 - WebView2 부재 등 환경 문제를 사람 말로
         print(WEBVIEW2_HELP_MESSAGE)
         print(f"(자세한 원인: {error})")

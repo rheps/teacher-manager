@@ -320,11 +320,14 @@ $document = $app.Documents.Open($path, $false, $true)
 $text = $document.Content.Text
 """
 # 한글: the window is hidden before the file is opened; Open() saying False is a read that failed (exit 6).
+# HWP-SECURITY-01: "TeacherManager" is the module the installer registers (HKCU\Software\HNC\HwpAutomation\Modules,
+# Hancom's FilePathCheckerModuleExample.dll), so 한글 opens the file without its 「접근 허용」 window. Without it
+# (source run, value removed) 한글 asks as before and an unanswered window ends in the direct read.
 # The format is "HWP" for a .hwp and "" (found from the file) for an .odt.
 _HWP_READER = r"""
 $app = New-Object -ComObject HWPFrame.HwpObject
 try { $app.XHwpWindows.Item(0).Visible = $false } catch {}
-try { [void]$app.RegisterModule('FilePathCheckDLL', 'FilePathCheckerModule') } catch {}
+try { [void]$app.RegisterModule('FilePathCheckDLL', 'TeacherManager') } catch {}
 if (-not $app.Open($path, '__FORMAT__', 'forceopen:true;suspendpassword:true;versionwarning:false')) { exit 6 }
 $text = $app.GetTextFile('TEXT', '')
 """
