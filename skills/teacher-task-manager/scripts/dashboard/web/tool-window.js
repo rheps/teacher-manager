@@ -37,18 +37,19 @@
   const bridge = (name, args) => Promise.resolve(W.request(name, args, null, 0));
   const closeNow = () => bridge("close_tool_window", [KIND]).catch(error => console.error(error));
 
-  const channel = W.channel((message) => {
+  let channel = null;
+  function onHomeMessage(message) {
     if (message.type === "home-welcome" && message.kind === KIND && welcomed) { welcomed(message); return; }
     if ((message.type === "home-welcome" || message.type === "home-pc-info") && W.sameToken(message.token, token) && message.pcInfo) pcInfo = message.pcInfo;
     if (message.type === "home-notes-changed" && token && W.sameToken(message.token, token) && notes) notes.notesChanged(message.finished);
-  });
+  }
 
   // The session this window showed is over. What is on screen belongs to it, so the window closes; Home shows what comes next.
   function end() {
     if (ended) return;
     ended = true;
     if (KIND === "timetable") window.preact.render(null, document.getElementById("att-root"));
-    channel.post({ type: "tool-session-ended", token });
+    channel?.post({ type: "tool-session-ended", token });
     closeNow();
   }
   // A refused request carries no session. One light request without a token tells whether the session changed.
@@ -112,6 +113,15 @@
       root.textContent = "화면을 표시하지 못했어요. 창을 닫고 다시 열어 주세요.";
       return;
     }
+    const jump = start?.jump || {};
+    if (KIND === "timetable" && (jump.live !== true || !token?.[0])) {
+      // This page only needs its native frame. Never join Home's data exchange or install the file bridge.
+      token = null;
+      mounted = { close: closeNow, jump() {} };
+      window.preact.render(window.preact.h(window.TMTimetable.Sample, {}), root);
+      return;
+    }
+    channel = W.channel(onHomeMessage);
     const hello = await new Promise((resolve) => {
       welcomed = resolve;
       channel.post({ type: "tool-hello", kind: KIND });
@@ -121,9 +131,8 @@
     const same = Boolean(hello) && W.sameToken(hello.token, token);
     if (same && hello.pcInfo) pcInfo = hello.pcInfo;
     if (ended) return;
-    const jump = start?.jump || {};
     if (KIND === "timetable") {
-      if (hello && !same) { end(); return; }
+      if (hello && (!same || hello.live !== true)) { end(); return; }
       // The embedded Windows engine disables generic downloads. Only this
       // account-scoped method may start a native timetable save dialog.
       window.TMTimetable.saveFile = (name, text) => call("timetable_save_file", name, text);
@@ -133,7 +142,7 @@
         const h = window.preact.h;
         window.preact.render(h(window.TMTimetable.Screen, {
           // Keep the mounted screen (and its pending write) even for a repeated jump to the same tab.
-          call: dataCall, close: closeNow, initialSection: tab, tick: 1, jumpTick: ++jumpTick,
+          call: dataCall, close: closeNow, homeClass: jump.homeClass || "", initialSection: tab, tick: 1, jumpTick: ++jumpTick,
         }), root);
       };
       mounted = { close: closeNow, jump: show };

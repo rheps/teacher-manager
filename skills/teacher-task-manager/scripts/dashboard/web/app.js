@@ -927,14 +927,16 @@ function adoptGoogleStatus(status) {
     attendanceMemoAccount = "";
     attendanceReturnPending = false;
   }
-  if (S.google?.timetable && (!status?.timetable || !isGoogleReady(status) || status.user !== S.google.user)) {
+  const justSignedOut = signedOutConfirmed(status) && !signedOutConfirmed(S.google);
+  if ((accountChanged && openToolKinds.has("timetable")) ||
+      (liveTimetable(S.google) && (accountChanged || !liveTimetable(status)))) {
     window.TMWire.request("close_tool_window", ["timetable"], null).catch(reportBackgroundFailure);
   }
   S.google = status;
   // SCHOOL-ADMIN-07: an answer waiting for this account (no polling). Only when school-admin.js is on the page,
   // so pages without it (and the connection checks that count the 0 ms recovery timer) get no extra timer.
   if (window.TMSchool) setTimeout(() => window.TMSchool.statusSeen(), 0);
-  if (signedOutConfirmed(status)) closeToolWindows();   // WIN-TOOL-01: no 출결관리 window over a signed-out Home
+  if (justSignedOut) closeToolWindows();   // WIN-TOOL-01: no 출결관리 window over a signed-out Home
   // The server ended this PC's session, so it is signed out here, and a restart would open step 2
   // with 다시 로그인. The account token keeps the email, so nothing else rereads the screen. The
   // open attendance window keeps its band and its last data until it closes (G1).
@@ -6840,12 +6842,9 @@ function homeCardHtml(card) {
   const slides = card.rows.map(([name, short, line], i) => homeSlides.slideHtml(name, short, line, i)).join("");
   // Screen readers get the five features once, as text (.home-card-sr); the slides are hidden from them.
   const spoken = card.rows.map(([, short, line]) => `${short}: ${line}`).join(" ");
-  // HOME-THREE-01: a card with no window yet (card.soon) has 「준비 중」 in the corner and a press only shows its message.
   // HOME-CARD-HEAD-01 (owner 2026-12-12): no new-window mark; the icon and name sit in the middle as one group.
-  const timetable = card.window === "tt" && S.google?.timetable === true && isGoogleReady(S.google);
-  const corner = card.soon && !timetable ? `<span class="home-card-soon">준비 중</span>` : "";
-  return `<button type="button" class="home-card" data-action="${timetable ? "open-timetable" : card.soon ? "home-card-soon" : "open-attendance"}" data-window="${card.window}">
-      <span class="home-card-head"><span class="icbox">${icon(card.icon)}</span><span class="tn">${esc(card.title)}</span>${corner}</span>
+  return `<button type="button" class="home-card" data-action="${card.window === "tt" ? "open-timetable" : "open-attendance"}" data-window="${card.window}">
+      <span class="home-card-head"><span class="icbox">${icon(card.icon)}</span><span class="tn">${esc(card.title)}</span></span>
       <span class="home-card-body">
         <span class="home-slides" aria-hidden="true"><span class="home-slides-stage">${slides}</span><span class="home-slides-dots">${"<i></i>".repeat(card.rows.length)}</span></span>
         <span class="home-card-sr">${esc(spoken)}</span>
@@ -7496,11 +7495,15 @@ bindActions({
   "open-about": () => { S.mode = "about"; render(); },
   // HOME-CARDS-01: a Home card opens its window on its first screen.
   "open-attendance": (el) => openAttendanceWindow(el.dataset.window === "notes" ? "notes" : "att"),
-  // Keep the existing placeholder when the account is not eligible for the school timetable.
-  "open-timetable": () => {
-    if (S.google?.timetable === true && isGoogleReady(S.google)) openToolWindow("timetable");
+  "open-timetable": async () => {
+    const live = liveTimetable(S.google);
+    const epoch = accountUiEpoch;
+    const saved = live && !S.profileCache ? await call("read_profile").catch(reportBackgroundFailure) : null;
+    if (epoch !== accountUiEpoch || live !== liveTimetable(S.google)) return;
+    const profile = S.profileCache || saved || S.draft?.profile || {};
+    const homeClass = live && profile["담임여부"] === "예" ? [Number(profile["담임학년"]), Number(profile["담임반"])].join("-") : "";
+    openToolWindow("timetable", { live, homeClass });
   },
-  "home-card-soon": (el) => { const card = HOME_CARDS.find(c => c.window === el.dataset.window); if (card?.soon) showToast(card.soon); },
 });
 
 /* ---------- the attendance windows (web/attendance.js) ----------
@@ -7631,11 +7634,15 @@ async function openAttendanceLink(target, fromTool = false) {
    channel of tm-wire.js: what the tool window read goes to Home's year read, a link to a card that lives on Home
    opens that card here, and Home tells the tool window what this PC knows (class label, whether an AI key is here). */
 const openToolKinds = new Set();
+function liveTimetable(status) {
+  return status?.timetable === true && isGoogleReady(status) && !status.local_settings_error
+    && !!accountWireToken?.[0] && verifiedGoogleAccount(status) === accountWireToken[0];
+}
 function openToolWindow(kind, jump = null) {
-  if (signedOutConfirmed()) return;   // the sign-in card covers Home; nothing opens over it
+  if (signedOutConfirmed() && kind !== "timetable") return;
   openToolKinds.add(kind);
   if (kind !== "timetable") readAttendancePcInfo();
-  // jump: { tab?, note?: { sourceHash, when }, chatSetup? } — plain values only.
+  // jump: { tab?, note?: { sourceHash, when }, chatSetup?, live? } — plain values only.
   call("open_tool_window", kind, jump ? JSON.parse(JSON.stringify(jump)) : null).catch(handleCaughtError);
 }
 function closeToolWindows() {
@@ -7660,7 +7667,8 @@ async function openToolLink(target, kind) {
 }
 const toolChannel = window.TMWire.channel((message) => {
   if (message.type === "tool-hello" && message.kind === "timetable") {
-    toolChannel.post({ type: "home-welcome", kind: message.kind, token: accountWireToken });
+    openToolKinds.add(message.kind);
+    toolChannel.post({ type: "home-welcome", kind: message.kind, token: accountWireToken, live: liveTimetable(S.google) });
     return;
   }
   if (message.type === "tool-hello") {
@@ -7679,7 +7687,10 @@ const toolChannel = window.TMWire.channel((message) => {
 });
 // tool_windows.py tells Home that a tool window closed: the year read follows what was done there.
 window.TMHomeWindows = {
-  closed(kind) { openToolKinds.delete(kind); scheduleYearRevisionCheck(); },
+  closed(kind) {
+    openToolKinds.delete(kind);
+    if (kind !== "timetable") scheduleYearRevisionCheck();
+  },
 };
 // 다시 로그인: the status read signs this PC out if the session really ended, then the sign-in starts.
 async function signInAgainFromAttendance() {

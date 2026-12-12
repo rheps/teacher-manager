@@ -1633,6 +1633,8 @@ class Api:
 
         if kind not in tool_windows.TOOLS:
             raise ScreenSafeError("이 창을 열지 못했어요.")
+        if kind == "timetable":
+            return tool_windows.open_tool(webview, self, kind, jump, session=self._session_context.observed)
         return tool_windows.open_tool(webview, self, kind, jump)
 
     @guarded
@@ -1646,7 +1648,7 @@ class Api:
         import webview
 
         kind = kind or tool_windows.calling_kind()
-        threading.Timer(0.05, lambda: tool_windows.close_tool(webview, kind)).start()
+        tool_windows.close_later(webview, kind)
         return {"closing": bool(kind)}
 
     @guarded

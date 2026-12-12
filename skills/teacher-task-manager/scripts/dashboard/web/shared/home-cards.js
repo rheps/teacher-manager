@@ -4,11 +4,7 @@
    scripts/sync_phone_shared.py and is never edited by hand: change this file and run the script. */
 // HOME-CARD-SIZE-01 (owner 2026-12-11): the cards' names are 「담임 출결 관리」 (「출결 관리 말고 담임 띄고 출결 띄고 관리」) and
 // 「Brity messenger 도우미」 (「경기도교육청 빼자」). The windows keep their own names.
-// HOME-THREE-01 (owner 2026-12-12 「이름을 이렇게 하자: 수업 시간표 관리」, 「수업 시간표 관리 요거를 눌렀을 때는 아직 준비 중이다라고만
-// 뜨게 해」, 「윈도우 앱에서도 넣자」, then 「a안으로 가자」; mockup prototype-2026-12-12-home-three-cards.html A): a third card,
-// 수업 시간표 관리, for school features still to be built. `soon` marks a card with no window yet: Home shows 「준비 중」 where the
-// other cards have the new-window mark, and a press only shows `soon` as the toast. The five slides name the menus of the
-// owner's screenshot of a school timetable web app; their sentences are the mockup's (English draft, Papago, polish).
+// The timetable card opens a school timetable or an isolated sample for every teacher.
 window.TMHomeCards = Object.freeze([
   { window: "att", title: "담임 출결 관리", icon: "calendar-check", rows: [
     ["mic", "말로 입력", "사용자가 학생의 출결상황을 말하면 AI가 인식하여 월별 출결 현황 시트에 입력합니다."],
@@ -22,7 +18,7 @@ window.TMHomeCards = Object.freeze([
     ["users", "학생·학부모 알림장 발송", "AI가 알림장을 자동으로 작성하고 Google Chat으로 보냅니다."],
     ["drive", "Google Drive 저장", "쪽지·요약정리·첨부파일이 모두 Google Drive에 저장되어 휴대폰에서도 보고, 내 일정에 따라 확인할 수 있습니다."],
     ["printer", "인쇄", "Brity 메신저에서 지원하지 않는 인쇄를 합니다. 원문 및 첨부파일을 요약한 정리본도 됩니다."]] },
-  { window: "tt", title: "수업 시간표 관리", icon: "timetable", soon: "수업 시간표 관리는 아직 준비 중이에요.", rows: [
+  { window: "tt", title: "수업 시간표 관리", icon: "timetable", rows: [
     ["timetable", "주간 시간표", "이번 주 시간표를 학급별·교사별·교실별로 봅니다."],
     ["swap", "수업 변경", "수업을 맞바꾸거나 옮기고, 기다리고 있는 변경 요청을 처리합니다."],
     ["send", "저장·공개", "시간표를 검토한 뒤 공개해서 모든 교사가 같은 판을 보게 합니다."],

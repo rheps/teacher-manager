@@ -20,6 +20,7 @@ Nothing here reads or writes account data, and nothing is logged.
 from __future__ import annotations
 
 import json
+import re
 import sys
 import threading
 from dataclasses import dataclass, field
@@ -60,6 +61,7 @@ TOOLS = {
 class _Open:
     spec: ToolSpec
     window: object
+    owner: ToolApi
     jump: dict | None = None
     started: bool = False        # the page asked for its start values: it can be asked to close
     close_allowed: bool = False
@@ -77,15 +79,31 @@ _doc = None      # REPORT-DOC-WINDOW-01: the open 출결 신고서 window, at mo
 class ToolApi:
     """The js_api of a tool window: the same requests as Home, marked with the window that asked."""
 
-    def __init__(self, api, kind: str):
+    def __init__(self, api, kind: str, context=None):
         self._api = api
         self._kind = kind
+        self._context = context
 
     def account_call(self, name, args, expected_token=None):
         entry = _entry(self._kind)
+        if self._kind == "timetable":
+            # Never let a retired page borrow its replacement's window or session.
+            if not entry or entry.owner is not self or entry.close_allowed:
+                return {"ok": False}
+            session, live, _ = self._context
+            if name in ("tool_window_start", "close_tool_window"):
+                if args != ["timetable"]:
+                    return {"ok": False}
+            elif not live or name not in ("data_call", "timetable_save_file") or expected_token != list(session):
+                return {"ok": False}
         _caller.window = entry.window if entry else None
         try:
-            return self._api.account_call(name, args, expected_token)
+            result = self._api.account_call(name, args, expected_token)
+            if self._kind == "timetable" and name == "tool_window_start" and result.get("ok"):
+                # A session change between clicking Home and loading the page can only start a sample.
+                if result.get("session") != list(session):
+                    result["data"]["jump"] = None
+            return result
         finally:
             _caller.window = None
 
@@ -199,30 +217,55 @@ def focus_home(webview) -> bool:
     return True
 
 
-def open_tool(webview, api, kind, jump=None) -> dict:
+def open_tool(webview, api, kind, jump=None, *, session=None) -> dict:
     """Open the tool window, or bring the open one to the front. {"opened": bool, "focused": bool}."""
     spec = TOOLS.get(str(kind or ""))
     if spec is None:
         raise ValueError("unknown tool window")
     jump = jump if isinstance(jump, dict) else None
-    with _lock:
-        entry = _open.get(spec.kind)
-        if entry is not None and not _alive(webview, entry.window):
-            _open.pop(spec.kind, None)
-            entry = None
-        if entry is None:
-            width, height, x, y = _initial_size()
-            window = webview.create_window(
-                spec.title, url=str(WEB_DIR / spec.page), js_api=ToolApi(api, spec.kind),
-                width=width, height=height, x=x, y=y,
-                min_size=(TOOL_WINDOW_MIN_SIZE[0], min(TOOL_WINDOW_MIN_SIZE[1], height)),
-            )
-            entry = _Open(spec=spec, window=window, jump=jump)
-            _open[spec.kind] = entry
-            _wire(webview, entry)
-            return {"opened": True, "focused": False}
+    context = None
+    if spec.kind == "timetable":
+        # This is a UI choice only. School access is still checked by the server and by the save dialog.
+        live = bool(session and session[0] and jump and jump.get("live") is True)
+        context = (tuple(session or ()), live)
+        tab = jump.get("tab") if jump else None
+        home_class = str(jump.get("homeClass", "")) if live else ""
+        if not re.fullmatch(r"(?:[1-9]|1[0-2])-[1-9][0-9]?", home_class):
+            home_class = ""
+        context = (*context, home_class)
+        jump = {"live": live}
+        if isinstance(tab, str) and tab:
+            jump["tab"] = tab
+    retired = None
+    try:
+        with _lock:
+            entry = _open.get(spec.kind)
+            if entry is not None and not _alive(webview, entry.window):
+                _open.pop(spec.kind, None)
+                entry = None
+            if entry is not None and spec.kind == "timetable" and (entry.close_allowed or entry.owner._context != context):
+                # The incoming page must own a fresh bridge. A late close from the old one is ignored.
+                retired = _open.pop(spec.kind)
+                retired.close_allowed = True
+                entry = None
+            if entry is None:
+                width, height, x, y = _initial_size()
+                owner = ToolApi(api, spec.kind, context)
+                window = webview.create_window(
+                    spec.title, url=str(WEB_DIR / spec.page), js_api=owner,
+                    width=width, height=height, x=x, y=y,
+                    min_size=(TOOL_WINDOW_MIN_SIZE[0], min(TOOL_WINDOW_MIN_SIZE[1], height)),
+                )
+                entry = _Open(spec=spec, window=window, owner=owner, jump=jump)
+                _open[spec.kind] = entry
+                _wire(webview, entry)
+                return {"opened": True, "focused": False}
+    finally:
+        # Never destroy while holding the window lock. The closed event takes that lock too.
+        if retired is not None:
+            _destroy(webview, retired)
     _front(entry.window)
-    if jump:
+    if jump and (spec.kind != "timetable" or "tab" in jump):
         _run_js(entry.window, "window.TMToolWindow && window.TMToolWindow.jump(%s)" % json.dumps(jump))
     return {"opened": False, "focused": True}
 
@@ -249,12 +292,13 @@ def _wire(webview, entry: _Open) -> None:
         except Exception:  # noqa: BLE001
             taken = False
         if taken is not True:
-            close_tool(webview, entry.spec.kind)
+            close_tool(webview, entry.spec.kind, expected=entry)
 
     def closed():
         with _lock:
-            if _open.get(entry.spec.kind) is entry:
-                _open.pop(entry.spec.kind, None)
+            if _open.get(entry.spec.kind) is not entry:
+                return
+            _open.pop(entry.spec.kind, None)
         if entry.spec.kind == "attendance":
             close_report_doc(webview)
         home = home_window(webview)
@@ -284,19 +328,35 @@ def _run_js(window, script: str) -> None:
 def start(kind) -> dict:
     """The page of a tool window asks once for what it opens on. {"kind", "jump"}."""
     entry = _entry(kind)
-    if entry is None:
+    if entry is None or (kind == "timetable" and getattr(_caller, "window", None) is not entry.window):
         return {"kind": str(kind or ""), "jump": None}
     with entry.lock:
         jump, entry.jump = entry.jump, None
+        if kind == "timetable":
+            # Only the tab hint is one-shot. A reload uses this instance's original mode.
+            jump = {**(jump or {}), "live": entry.owner._context[1], "homeClass": entry.owner._context[2]}
         entry.started = True
     return {"kind": entry.spec.kind, "jump": jump}
 
 
-def close_tool(webview, kind) -> bool:
+def close_later(webview, kind) -> None:
+    """A delayed close must never destroy a replacement window opened during the delay."""
     entry = _entry(kind)
-    if entry is None:
-        return False
-    entry.close_allowed = True
+    caller = getattr(_caller, "window", None)
+    if entry and (kind != "timetable" or caller is None or caller is entry.window):
+        threading.Timer(0.05, lambda: close_tool(webview, kind, expected=entry)).start()
+
+
+def close_tool(webview, kind, *, expected=None) -> bool:
+    with _lock:
+        entry = _entry(kind)
+        if entry is None or (expected is not None and entry is not expected):
+            return False
+        entry.close_allowed = True
+    return _destroy(webview, entry)
+
+
+def _destroy(webview, entry) -> bool:
     if _alive(webview, entry.window):
         try:
             entry.window.destroy()
