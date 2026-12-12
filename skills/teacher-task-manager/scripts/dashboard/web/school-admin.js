@@ -385,7 +385,7 @@
       ? `<table class="sch-tbl"><thead><tr><th>${esc(T.colName)}</th><th>${esc(T.colAccount)}</th><th>${esc(T.colAdded)}</th><th>${esc(T.colBy)}</th><th></th></tr></thead><tbody>${trs}</tbody></table>${pager}`
       : `<p class="sub">${esc(N.teachersNone)}</p>`;
     const teachers = `<div class="panel sch-card"><div class="row"><span class="nameblock"><b>${esc(T.teachers)}</b><small>${data.teachers.length}명</small></span>`
-      + `<span class="row-actions">${S.google?.timetable && isGoogleReady(S.google) ? '<button type="button" class="btn-tonal" data-action="open-timetable" data-tab="people">수업계(일과계) 선택</button>' : ''}<button type="button" class="btn" data-action="school-add-open">${esc(T.addBtn)}</button></span></div>${table}</div>`;
+      + `<span class="row-actions">${timetableSchool() ? '<button type="button" class="btn-tonal" data-action="school-timetable-open" aria-haspopup="dialog">수업계(일과계) 선택</button>' : ''}<button type="button" class="btn" data-action="school-add-open">${esc(T.addBtn)}</button></span></div>${table}</div>`;
     const declined = Boolean(data.handover?.declined);
     const wait = data.handover
       ? `<div class="row sch-line"><span class="nameblock"><span>${declined ? badge("y", fill(M.declinedTitle, { "이예시": data.handover.name })) : badge("n", fill(T.giveWait, { "이예시": data.handover.name }))}</span><small>${esc(data.handover.name)} · ${esc(data.handover.email)}</small></span>`
@@ -534,6 +534,63 @@
     document.body.appendChild(overlay);
     requestAnimationFrame(() => overlay.querySelector("input, textarea, [data-pop]")?.focus());
     return overlay;
+  }
+  function timetableSchool() {
+    const school = SC.admin?.data?.school;
+    return shown() && S.google.timetable && school?.code && SC.mine?.data?.adminOf === school.code ? school : null;
+  }
+  function timetablePopup() {
+    const context = fresh(), school = timetableSchool();
+    if (!school || part() !== "school") return;
+    const title = window.TMTimetableText.people;
+    const overlay = popup(`<h2>${esc(title)}</h2><div class="sch-timetable-root"></div>`, title, null, true);
+    overlay.querySelector(".mg-dialog").classList.add("sch-timetable");
+    const host = overlay.querySelector(".sch-timetable-root");
+    const { h, render } = window.preact;
+    const current = () => context === googleListContext() && part() === "school" && timetableSchool()?.code === school.code;
+    const close = () => {
+      observer.disconnect();
+      document.removeEventListener("keydown", keys, true);
+      if (SC.checkTimetable === check) SC.checkTimetable = null;
+      render(null, host);
+      overlay.remove();
+      if (current() && !document.querySelector(".sch-overlay")) {
+        document.querySelector('[data-action="school-timetable-open"]')?.focus({ preventScroll: true });
+      }
+    };
+    const keys = event => {
+      if (event.key === "Escape" && !overlay.contains(event.target)) {
+        event.stopPropagation();
+        if (!event.isComposing) { event.preventDefault(); close(); }
+      }
+      if (event.key !== "Tab") return;
+      const controls = Array.from(overlay.querySelectorAll("button:enabled, input:enabled, select:enabled, textarea:enabled, [tabindex='0']"))
+        .filter(el => el.tabIndex >= 0 && el.getClientRects().length);
+      const first = controls[0], last = controls[controls.length - 1];
+      if (first && (!overlay.contains(event.target) || event.target === (event.shiftKey ? first : last))) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    };
+    // The shared popup can be removed by X, Escape, another popup or an account reset.
+    const check = () => { if (!overlay.isConnected || !current()) close(); };
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, { childList: true });
+    observer.observe(root(), { childList: true, subtree: true });
+    SC.checkTimetable = check;
+    document.addEventListener("keydown", keys, true);
+    const call = async (route, body) => {
+      if (!overlay.isConnected || !current()) { check(); throw new StaleAccountResponse(); }
+      let reply;
+      try { reply = await dataCall(route, body); }
+      catch (error) { check(); throw error; }
+      if (!current() || (reply?.status === 200 && reply.body?.school && reply.body.school !== school.name)) {
+        if (overlay.isConnected) close();
+        throw new StaleAccountResponse();
+      }
+      return reply;
+    };
+    render(h(window.TMTimetable.Settings, { call, close }), host);
   }
   const keyBoxes = () => KEY_ROWS.map(entry => `<div class="sch-dlgkey"><b>${esc(entry.name)}</b>${fieldInner(`pkey-${entry.purpose}`, "", { type: "password", placeholder: T.keyPaste })}</div>`).join("");
   const keyLink = () => `<p class="mg-say sch-dlglink"><button type="button" class="text-link" data-pop="studio">${esc(T.keyOpen)}</button></p>`;
@@ -910,6 +967,7 @@
     "school-ask-open": () => { const ask = SC.mine?.data?.confirmForMe?.[0]; if (ask) askPopup(ask); },
     "school-chosen-open": () => chosenPopup(),
     "school-add-open": () => addPopup(),
+    "school-timetable-open": () => timetablePopup(),
     "school-give-open": () => givePopup(),
     "school-page": el => {
       if (el.getAttribute("aria-disabled") === "true") return;
@@ -1232,6 +1290,7 @@
   // ---------- hooks for app.js ----------
   // Once per sign-in (account context): an answer waiting for this account opens over Home (5-5; no polling).
   function statusSeen() {
+    SC.checkTimetable?.();
     if (!shown()) return;
     const context = googleListContext();
     if (SC.askedFor === context) return;

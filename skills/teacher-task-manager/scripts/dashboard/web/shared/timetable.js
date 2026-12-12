@@ -613,7 +613,6 @@
     mine: 'M5 4h14a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2M3 10h18M8 2v4m8-4v4',
     edit: 'M13 4H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-7M9 15l1-4 9-9 3 3-9 9-4 1ZM17 4l3 3',
     planner: 'M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2M3 9h18M9 9v12m6-12v12',
-    people: 'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75',
     request: 'M4 7h16l-4-4m4 4-4 4m4 6H4l4 4m-4-4 4-4',
     notice: 'M6 9a6 6 0 0 1 12 0c0 6 2.5 7 2.5 7h-17S6 15 6 9M10 20a2 2 0 0 0 4 0',
     history: 'M3 12a9 9 0 1 0 2.64-6.36L3 8M3 3v5h5M12 7v5l3 2',
@@ -640,7 +639,7 @@
         window.removeEventListener('keydown', escape);
       };
     }, [narrow, open]);
-    const counts = { notice: v?.notices?.filter(n => !n.readAt).length, request: v?.requests?.filter(actionable).length, people: v?.unassigned };
+    const counts = { notice: v?.notices?.filter(n => !n.readAt).length, request: v?.requests?.filter(actionable).length };
     const drawer = narrow && open;
     const row = id => {
       const n = counts[id];
@@ -679,10 +678,9 @@
     'mine', 'request', 'notice',
     ...(!phone && (v.canPlan || v.canPublish || mayCreate(v)) ? ['edit'] : []),
     ...(window.TMTimetablePlanner ? ['planner'] : []),
-    ...(!phone && v.admin ? ['people'] : []),
     ...(!phone && (v.admin || inCharge(v)) ? ['history'] : [])
   ];
-  const home = v => v.admin ? 'people' : v.canPlan || v.canPublish || mayCreate(v) ? 'edit'
+  const home = v => v.canPlan || v.canPublish || mayCreate(v) ? 'edit'
     : v.canApprove || v.canCover ? 'request' : v.canExam && window.TMTimetablePlanner ? 'planner' : 'mine';
   const okText = { publish: T.publishedNow, save: T.savedDraft, remove: T.savedDraft,
     swap: T.sentRequest, cover: T.sentRequest, restore: T.restored };
@@ -739,7 +737,7 @@
     } catch (_) {}
   }
 
-  function Screen({ call, page, tick, close, initialSection, jumpTick }) {
+  function Workspace({ call, page, tick, close, initialSection, jumpTick, settings }) {
     const [view, setView] = useState(null);
     const [week, move] = useState('');
     const [tab, choose] = useState(initialSection || '');
@@ -751,7 +749,11 @@
     const phone = !!page;
     const scrollUp = () => {
       if (phone) window.scrollTo(0, 0);
-      else if (panel.current) panel.current.scrollTop = 0;
+      else if (settings) {
+        const modal = panel.current?.closest('.sch-timetable');
+        if (modal) modal.scrollTop = 0;
+        else panel.current?.scrollIntoView({ block: 'nearest' });
+      } else if (panel.current) panel.current.scrollTop = 0;
     };
     const show = id => { choose(id); say(null); scrollUp(); };
     const fail = text => { say({ text }); scrollUp(); };
@@ -853,7 +855,7 @@
     const command = (action, payload) => ({ action, payload, version: view.version, scope: view.scope, termId: view.term?.id });
     const write = (action, payload = {}) => send({ ...command(action, payload), requestId: requestId() }, true);
     const query = (action, payload = {}) => send(command(action, payload));
-    const tabs = screens(view, phone);
+    const tabs = settings ? [] : screens(view, phone);
     const section = page || (tabs.includes(tab) ? tab : tabs.length ? home(view) : '');
     const props = { view, write, query, busy, week, move, phone, show };
     const content = () => {
@@ -861,15 +863,15 @@
         ${line(view.school, view.me.name, meta(view.me.account))}
         ${hint(T.confirmSchool)}
         ${footer(button(T.confirm, () => write('confirmSchool'), 'primary'))}`);
+      if (settings) return view.admin && !phone ? html`<${People} ...${props} />` : empty(T.denied);
       if (!tabs.includes(section)) return empty(T.denied);
-      if (section === 'people') return html`<${People} ...${props} />`;
       if (section === 'notice') return html`<${Notices} ...${props} />`;
       if (section === 'request') return html`<${Requests} ...${props} />`;
       if (section === 'history') return html`<${History} ...${props} />`;
       if (section === 'planner') return view.term ? html`<${window.TMTimetablePlanner} ...${props} />` : empty(T.termMissing);
       return html`<${Schedule} ...${props} plan=${section === 'edit'} />`;
     };
-    const context = view && !view.needsConfirmation && (view.term || phone) && html`<div class="ct-context">
+    const context = !settings && view && !view.needsConfirmation && (view.term || phone) && html`<div class="ct-context">
       ${phone && html`<b>${view.school} · ${view.me.name}</b>`}
       ${view.term && html`
         <select name="termId" value=${view.term.id} aria-label=${T.term} disabled=${busy || !!pending} onChange=${value(read)}>
@@ -883,17 +885,28 @@
     const body = html`${context}
       ${busy && !view && empty(T.loading)}
       ${message && html`<div class=${'ct-msg' + (message.good ? ' good' : '')} role=${message.good ? 'status' : 'alert'}>
-        ${message.text}${pending || (!view && phone) ? button(pending ? T.retry : T.reload, reload, '', busy) : null}
+        ${message.text}${pending || (!view && (phone || settings)) ? button(pending ? T.retry : T.reload, reload, '', busy) : null}
         ${pending?.checkedEmpty && button(T.reload, () => {
           release(pending); hold(null); read(pending.termId);
         }, '', busy)}
       </div>`}
       ${view && html`<fieldset class="ct-content" disabled=${busy || !!pending}
         key=${[view.scope, view.term?.id, section, section === 'planner' ? '' : view.version].join('/')}>${content()}</fieldset>`}`;
+    if (settings) return html`<div class="ct-app ct-settings" ref=${panel} aria-busy=${busy}>
+      ${view?.admin && !view.needsConfirmation && html`<div class="ct-context">
+        <b>${view.school}</b>${meta(view.me.name)}
+        <button type="button" class="ct-btn tonal" onClick=${reload} disabled=${busy || !!pending}>${T.reload}</button>
+      </div>`}
+      ${body}
+    </div>`;
     return phone ? html`<div class="ct-app ct-phone" aria-busy=${busy}>${body}</div>`
       : html`<${WindowFrame} ...${props} panel=${panel} tabs=${tabs} section=${section} reload=${reload}
         checked=${checked} locked=${!!pending}>${body}</${WindowFrame}>`;
   }
 
-  window.TMTimetable = { Screen };
+  // The administrative roster belongs to School Settings, never to a tool-window tab.
+  // A stale deep link cannot opt into it. Access is still checked by the server.
+  const Screen = props => h(Workspace, { ...props, settings: false });
+  const Settings = ({ call, close }) => h(Workspace, { call, close, settings: true });
+  window.TMTimetable = { Screen, Settings };
 })();

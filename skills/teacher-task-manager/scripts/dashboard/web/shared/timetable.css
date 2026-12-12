@@ -74,6 +74,10 @@
 .ct-app .ct-inline select { max-width:min(100%,246px); }
 .ct-app .ct-check { display:inline-flex; align-items:center; min-height:30px; gap:6px; font-size:13px; font-weight:600; cursor:pointer; }
 .ct-app :is(input[type="checkbox"],input[type="radio"]) { margin:0; flex:none; accent-color:var(--tm-blue); width:16px; height:16px; }
+.sch-overlay .mg-dialog.sch-timetable { width:min(984px,100%); }
+.sch-timetable > h2 { padding-right:36px; }
+.ct-settings { container-type:inline-size; }
+.ct-settings .ct-context .ct-btn { margin-left:auto; }
 .ct-split { display:grid; gap:12px; align-items:start; grid-template-columns:minmax(0,1fr) minmax(333px,41%); }
 .ct-split > :last-child { position:sticky; top:0; }
 .ct-list, .ct-card > .ct-entry { margin-top:8px; }

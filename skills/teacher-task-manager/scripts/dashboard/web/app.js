@@ -7497,8 +7497,8 @@ bindActions({
   // HOME-CARDS-01: a Home card opens its window on its first screen.
   "open-attendance": (el) => openAttendanceWindow(el.dataset.window === "notes" ? "notes" : "att"),
   // Keep the existing placeholder when the account is not eligible for the school timetable.
-  "open-timetable": el => {
-    if (S.google?.timetable === true && isGoogleReady(S.google)) openToolWindow("timetable", el?.dataset?.tab ? { tab: el.dataset.tab } : null);
+  "open-timetable": () => {
+    if (S.google?.timetable === true && isGoogleReady(S.google)) openToolWindow("timetable");
   },
   "home-card-soon": (el) => { const card = HOME_CARDS.find(c => c.window === el.dataset.window); if (card?.soon) showToast(card.soon); },
 });
