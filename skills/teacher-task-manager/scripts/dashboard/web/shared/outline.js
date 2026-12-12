@@ -72,7 +72,11 @@ const OUTLINE_CSS = ".ol{container-type:inline-size;font-size:16px;line-height:1
   + ".ol-hl{margin:0 0 12px;padding:10px 12px;background:var(--tm-surface);border:1px solid var(--tm-line);border-radius:8px}"
   + ".ol-hlt{margin:0;font-size:18px;font-weight:700;line-height:1.5;color:var(--tm-ink)}.ol-hls{margin:2px 0 0;font-size:15.5px;line-height:1.6;color:var(--tm-ink2)}"
   + ".ol-sum{display:inline-block;margin-left:6px;padding:0 5px;font-size:12px;font-weight:400;line-height:1.5;color:var(--tm-sub);background:var(--tm-fill);border:1px solid var(--tm-line);border-radius:4px;vertical-align:2px}"
-  + ".ol-ai{display:inline-block;margin-left:6px;padding:0 4px;font-size:12px;font-weight:400;line-height:1.4;color:var(--tm-sub);border:1px solid var(--tm-line);border-radius:4px;vertical-align:2px}"
+  // AI-MARK-01 (owner 2026-12-12): the AI mark is the gradient chip with a white ✦ and a band of light that keeps passing
+  // over it (tokens and the tm-ai-sweep keyframes come from app.css). Paper draws the plain bordered word (OUTLINE_PRINT_CSS).
+  + ".ol-ai{position:relative;overflow:hidden;display:inline-flex;align-items:center;gap:3px;margin-left:6px;padding:0 6px;font-size:11px;font-weight:800;line-height:17px;letter-spacing:.3px;white-space:nowrap;color:var(--tm-white);background:var(--tm-ai-grad);border-radius:6px;vertical-align:2px}"
+  + ".ol-ai::before{content:\"\";width:9px;height:9px;flex:none;background:currentColor;-webkit-mask:var(--tm-ai-spark) center/contain no-repeat;mask:var(--tm-ai-spark) center/contain no-repeat}"
+  + ".ol-ai::after{content:\"\";position:absolute;top:0;bottom:0;left:0;width:50%;pointer-events:none;background:var(--tm-ai-shine);animation:tm-ai-sweep 1.6s ease-in-out infinite}"
   + ".ol-src{margin:-4px 0 6px;padding-left:26px;font-size:13px;line-height:1.5;color:var(--tm-sub)}"
   // OUTLINE-WRITE-01: the task's lead sentence, a part heading of a written box, the note's own sentence under a line
   // that was not cleared (a quiet block with a left rule), a line that may not be in the note, and the 확인 범위 lines.
@@ -158,6 +162,7 @@ const OUTLINE_PRINT_CSS = ".ol{font-size:11pt;line-height:1.6;margin:0 0 5mm;pri
   + ".ol-grey .ol-li,.ol-rest .ol-li,.ol-li.ol-g{font-size:9.5pt}.ol-sub{grid-template-columns:20mm minmax(0,1fr)}.ol-sub>span{font-size:9pt}"
   + ".ol-hl{padding:2mm 3mm;margin:0 0 2.5mm;break-inside:avoid}.ol-hlt{font-size:12pt}.ol-hls{font-size:10.5pt}"
   + ".ol-ai,.ol-sum,.ol-att,.ol-w>em{font-size:8.5pt}.ol-hd{font-size:9pt}"
+  + ".ol-ai{display:inline-block;padding:0 4px;font-weight:400;letter-spacing:0;color:var(--tm-sub);background:none;border:1px solid var(--tm-line);border-radius:4px}.ol-ai::before,.ol-ai::after{content:none}"
   + ".ol-rest{margin-top:4mm;padding:3mm 3.5mm}.ol-rest h5{font-size:9pt;break-after:avoid}.ol-rest h5 small{font-size:8.5pt}"
   + ".ol-foldp{font-size:9pt;margin-top:4mm}"
   + ".ol-lead{font-size:11pt;break-after:avoid}.ol-subh{font-size:9.5pt;break-after:avoid}.ol-li.ol-q,.ol-nt>li.ol-q{font-size:9.5pt;padding:1mm 2.5mm}"

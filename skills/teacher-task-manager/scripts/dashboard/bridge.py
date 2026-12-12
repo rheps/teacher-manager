@@ -223,6 +223,7 @@ def _note_ai_fields(me) -> dict:
             "noteAiRefused": {purpose: refused.get(purpose) is True for purpose in note_ai_server.PURPOSES}
             if isinstance(refused, dict) else None,
             "schoolFeatures": isinstance(me, dict) and me.get("schoolFeatures") is True,
+            "timetable": isinstance(me, dict) and me.get("timetable") is True,
             "schoolMode": mode if mode in ("off", "trial", "on", "unknown") else None,
             "schoolAlerts": alerts if isinstance(alerts, int) and not isinstance(alerts, bool) and 0 <= alerts < 10000 else None}
 
@@ -621,6 +622,8 @@ _SESSION_READS = _SESSION_EMPTY_READS | frozenset({
     # Their writes run on the server under this account's session, so they take no local write
     # lock. The account token is still compared before and after the call.
     "data_call", "attendance_ai_input",
+    # Do not lock the account while a Save dialog is open. The final write uses account_sessions.work.
+    "timetable_save_file",
     # NOTE-AI-KEYS-01: the admin's two 쪽지 AI keys live on the server; nothing is written on this PC.
     "ai_keys_read", "ai_keys_save", "ai_keys_remove", "ai_keys_check",
     # AI-SHOWN-01: which AI and model a running [AI로 입력] press sends to (memory only, nothing written).
@@ -2650,6 +2653,68 @@ class Api:
         return {"saved": True}
 
     @guarded
+    def timetable_save_file(self, name="", text=""):
+        """Save one displayed report, template or received text. Only the native dialog supplies a path."""
+        import webview
+
+        token = self._session_context.observed
+        denied = {"saved": False, "error": "denied"}
+        invalid = {"saved": False, "error": "invalid"}
+        if (tool_windows.calling_kind() != "timetable" or not token or not token[0]
+                or self._session_context.expected != list(token)):
+            return denied
+        asking = tool_windows.calling_window(webview)
+        if asking is None or asking is tool_windows.home_window(webview):
+            return denied
+        if not isinstance(name, str) or not isinstance(text, str) or not text or "\x00" in text:
+            return invalid
+        if name == "template.tsv":
+            suffix, limit = ".tsv", 16384
+        elif re.fullmatch(r"timetable-[0-9]{4}-[12]-(?:published|draft)-[0-9]{1,16}-(?:class|teacher|room|neis|changes)\.csv", name):
+            suffix, limit = ".csv", 40 * 1024 * 1024
+        elif re.fullmatch(r"[\w -]{1,76}\.txt", name, re.IGNORECASE):
+            suffix, limit = ".txt", 16384
+        else:
+            return invalid
+        if re.fullmatch(r"(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *\.txt", name, re.IGNORECASE):
+            return invalid
+        try:
+            data = text.encode("utf-8")
+        except UnicodeError:
+            return invalid
+        if len(data) > limit:
+            return {"saved": False, "error": "capacity"}
+        selected = asking.create_file_dialog(webview.FileDialog.SAVE, save_filename=name,
+                                             file_types=(f"{suffix[1:].upper()} (*{suffix})",))
+        if not selected:
+            return {"saved": False, "cancelled": True}
+        path = Path(selected if isinstance(selected, str) else selected[0])
+        # Never silently append a suffix and overwrite a different file from the one confirmed.
+        if not path.is_absolute() or path.suffix.lower() != suffix or ":" in path.name:
+            return invalid
+        if account_sessions.token(self._account_root) != token or tool_windows.calling_kind() != "timetable":
+            return denied
+        identity = self._read_server_identity()
+        if identity.get("login_state") == "error":
+            return {"saved": False, "error": "unknown"}
+        if identity.get("timetable") is not True or identity["user"].strip().casefold() != token[0]:
+            return denied
+        with account_sessions.work(self._account_root, expected_token=token, timeout=self._session_timeout()):
+            if tool_windows.calling_kind() != "timetable" or tool_windows.calling_window(webview) is not asking:
+                return denied
+            temporary = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as output:
+                    temporary = Path(output.name)
+                    output.write(data)
+                os.replace(temporary, path)
+            except OSError:
+                if temporary is not None:
+                    temporary.unlink(missing_ok=True)
+                return {"saved": False, "error": "failed"}
+        return {"saved": True}
+
+    @guarded
     def data_call(self, route, body=None):
         """One server call for the screens: {"status": int, "body": dict or None, "unknown": bool}.
 
@@ -3013,7 +3078,10 @@ class Api:
         active = session.get("phase") == "active" and not inactive and status.get("token") == token
         view = account_settings_sync.status_view(self._config_dir) if session.get("phase") == "active" and not inactive else {
             "notice": None, "blocked": [], "pending": False, "restore_failed": False}
-        return {"state": status["state"] if active else "off", **view}
+        name = status["state"] if active else "off"
+        if name == "synced" and (view["pending"] or view["blocked"]):
+            name = "unknown"
+        return {"state": name, **view}
 
     @guarded
     def account_settings_status(self):

@@ -1014,6 +1014,7 @@ def _sync(config_dir: Path, source_hash: str, parts: tuple, settings, mark: str 
 RECORD_FEATURE = "brity-note-record"
 # PHONE-STAGES-01: the server serves the teacher phone app; the record then also carries its list properties.
 PHONE_FEATURE = "phone-app"
+NOTICE_FEATURE = "brity-note-notice"   # PHONE-NOTICE-01: the server takes the tmNotice list property
 RECORD_READ_ROUTE = "/v1/data/brity-files/notes/record"
 RECORD_LIST_ROUTE = "/v1/data/brity-files/notes/list"
 RECORD_SCHEMA = 1
@@ -1129,8 +1130,9 @@ def outbox_part(config_dir, source_hash: str, state: dict) -> dict:
     try:
         results = {_text(row.get("actionKey")): row for row in entry.get("results") or () if isinstance(row, dict)}
         actions = [action for action in entry.get("actions") or () if isinstance(action, dict)]
-        settled = entry.get("choice") == "skip" or all(
-            _text((results.get(_text(action.get("actionKey"))) or {}).get("status")) in OUTBOX_SETTLED for action in actions)
+        allowed = OUTBOX_SETTLED | {"", "deferred"} if entry.get("choice") == "skip" else OUTBOX_SETTLED
+        settled = all(_text((results.get(_text(action.get("actionKey"))) or {}).get("status")) in allowed
+                      for action in actions)
     except Exception:  # noqa: BLE001
         return {"settled": False}
     if not settled:
@@ -1359,6 +1361,11 @@ def _write_record(config_dir: Path, source_hash: str, client, server, mark: str,
     except capture_view.ViewBusy:
         _log(config_dir, True, source_hash, f"{mark}record skip=view-busy")
         return "skip:view-busy"   # the message file is in use: written at the next sync or sweep, never without its view
+    if isinstance(view, dict) and view.get("notice") is not None and NOTICE_FEATURE not in (_server_features(config_dir, client) or ()):
+        # PHONE-NOTICE-01: a server that does not list the notice cannot take its tmNotice. The view goes without the
+        # notice and the digest saved is that view's, so the record goes again (with tmNotice) once the server lists it.
+        view = {key: value for key, value in view.items() if key != "notice"}
+        view_digest = content_digest(view)
     known = state.get("rev") if isinstance(state.get("rev"), int) else 0
     listed = server.get("rev") if isinstance(server, dict) and isinstance(server.get("rev"), int) else None
     same_content = bool(known and state.get("digest") == digest and not (listed is not None and listed < known))
@@ -1408,6 +1415,13 @@ def _write_record(config_dir: Path, source_hash: str, client, server, mark: str,
     origin = state.get("origin") if isinstance(state.get("origin"), dict) and state["origin"] else {
         "device": device, "at": _text((document.get("message") or {}).get("first_seen"))}
     text, trimmed = record_json(source_hash, rev, content, digest, writer, origin, state.get("trimmed") is True, view)
+    sent_view = view
+    if not text and isinstance(view, dict) and view.get("notice") is not None:
+        # PHONE-NOTICE-01: a note that does not fit with its notice goes without it, as it went before the notice was
+        # in the view (the note's record comes first). The phone does not list it; the digest saved stays the whole
+        # view's, so it is not tried again until the note changes.
+        sent_view = {key: value for key, value in view.items() if key != "notice"}
+        text, trimmed = record_json(source_hash, rev, content, digest, writer, origin, state.get("trimmed") is True, sent_view)
     if not text:
         _save_record_state(config_dir, source_hash, {**state, "too_large": digest})
         _log(config_dir, False, source_hash, f"{mark}record skip=too-large")
@@ -1416,8 +1430,11 @@ def _write_record(config_dir: Path, source_hash: str, client, server, mark: str,
     body = {"note": {key: value for key, value in note.items() if key not in ("files", "folder")},
             "folderName": _text(folder.get("name")) or _text(note.get("folder")) or source_hash[:12],
             "create": False, "record": {"json": text, "rev": rev}}
-    if view is not None and phone_feature(config_dir, client):
-        body["record"]["props"] = capture_view.phone_props(view)   # the phone's 쪽지 list reads these
+    if sent_view is not None and phone_feature(config_dir, client):
+        props = capture_view.phone_props(sent_view)   # the phone's 쪽지 list reads these
+        if NOTICE_FEATURE not in (_server_features(config_dir, client) or ()):
+            props.pop("tmNotice", None)   # an older server refuses the whole record write for a property it does not know
+        body["record"]["props"] = props
     answer = _call(client, body)
     status = getattr(answer, "status", 0) if answer is not None else 0
     got = getattr(answer, "body", None) if answer is not None else None

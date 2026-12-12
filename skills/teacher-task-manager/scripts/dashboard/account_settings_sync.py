@@ -83,8 +83,8 @@ def state_path(config_dir) -> Path:
 
 def _fresh() -> dict:
     # appliedVersion None: this folder never applied or made a version of the server's document.
-    return {"appliedVersion": None, "dirty": [], "sent": None, "synced": {}, "blocked": {}, "notice": None,
-            "restoreFailed": False}
+    return {"appliedVersion": None, "dirty": [], "revisions": {}, "sent": None, "synced": {}, "blocked": {}, "notice": None,
+            "restoreFailed": False, "retryRead": False}
 
 
 def load_state(config_dir) -> dict:
@@ -99,9 +99,14 @@ def load_state(config_dir) -> dict:
     version = raw.get("appliedVersion")
     state["appliedVersion"] = version if isinstance(version, int) and not isinstance(version, bool) and version >= 0 else None
     state["dirty"] = [name for name in (*SECTIONS, SETUP) if name in (raw.get("dirty") or [])]
+    if isinstance(raw.get("revisions"), dict):
+        state["revisions"] = {k: v for k, v in raw["revisions"].items()
+                              if k in (*SECTIONS, SETUP) and isinstance(v, str)}
     sent = raw.get("sent")
     if isinstance(sent, dict) and isinstance(sent.get("requestId"), str) and isinstance(sent.get("body"), dict):
         state["sent"] = {"requestId": sent["requestId"], "body": sent["body"]}
+        if isinstance(sent.get("revisions"), dict):
+            state["sent"]["revisions"] = sent["revisions"]
     for name in ("synced", "blocked"):
         if isinstance(raw.get(name), dict):
             state[name] = {key: str(value) for key, value in raw[name].items() if key in SECTIONS}
@@ -110,6 +115,7 @@ def load_state(config_dir) -> dict:
         state["notice"] = {"kind": notice["kind"], "first": notice.get("first") is True,
                            "sections": [name for name in SECTIONS if name in (notice.get("sections") or [])]}
     state["restoreFailed"] = raw.get("restoreFailed") is True
+    state["retryRead"] = raw.get("retryRead") is True
     return state
 
 
@@ -134,6 +140,9 @@ def mark_dirty(config_dir, sections) -> None:
 
     def change(state):
         state["dirty"] = [name for name in (*SECTIONS, SETUP) if name in state["dirty"] or name in names]
+        # Identify a save even when it changes a section back to an earlier value.
+        for name in names:
+            state["revisions"][name] = uuid.uuid4().hex
 
     _update(config_dir, change)
 
@@ -361,15 +370,20 @@ class Pass:
             self._log("stop=state-unreadable")
             return "unknown"
         if state["sent"] and not self._settle_sent(state["sent"]):
-            return ""  # nothing else is sent or read before it is settled
+            return "unknown"  # nothing else is sent or read before it is settled
         completed = self.env.completed()
         # A pass after a save only uploads. It reads first when asked to (start, sign-in, [다시 확인]),
-        # or when this finished folder never applied a version: D3 decides before anything is sent.
-        if self.need_read or (completed and self._state()["appliedVersion"] is None):
+        # or after an incomplete initial offer: D3 decides before anything is sent.
+        state = self._state()
+        if self.need_read or (completed and (not state["appliedVersion"] or state["retryRead"])):
             if not self._read_and_apply():
                 return self.state_name
         if self.env.completed():
             self._upload(retry_stale=True)
+            if self.state_name == "synced":
+                state = self._state()
+                if state["dirty"] or state["sent"] or state["blocked"] or state["retryRead"] or not state["appliedVersion"]:
+                    self.state_name = "unknown"
         return self.state_name
 
     def _settle_sent(self, sent) -> bool:
@@ -381,6 +395,10 @@ class Pass:
         status, code = reply.get("status"), _answer_code(reply)
         body = reply.get("body") if isinstance(reply.get("body"), dict) else {}
         names = [name for name in (*SECTIONS, SETUP) if name in sent["body"].get("sections", {})]
+
+        def same_save(state, name):
+            return state["revisions"].get(name) == sent.get("revisions", {}).get(name)
+
         if status == 200 and body.get("status") == "ok" and isinstance(body.get("version"), int):
             hashes = {name: _digest(sent["body"]["sections"][name]) for name in names if name in SECTIONS}
 
@@ -390,20 +408,22 @@ class Pass:
                 state["synced"].update(hashes)
                 still = []
                 for name in state["dirty"]:
-                    if name not in names:
+                    if name not in names or not same_save(state, name):
                         still.append(name)
                     elif name in SECTIONS and self._local_digest(name) != hashes[name]:
                         still.append(name)  # saved again while this request was on its way
                 state["dirty"] = still
 
             _update(self.config_dir, done)
+            if not self.state_name:
+                self.state_name = "synced"
             if self.server_has is not None:
                 self.server_has |= set(hashes)
             if SETUP in names:
                 self.server_setup = True
             self._log(f"write status=ok version={body['version']} sections={','.join(names)}")
             return "ok"
-        if reply.get("unknown") or status in (0, 401) or (isinstance(status, int) and status >= 500) or not isinstance(status, int):
+        if reply.get("unknown") or status in (0, 200, 401) or (isinstance(status, int) and status >= 500) or not isinstance(status, int):
             # Nothing says whether it was applied: it stays as sent (C7).
             self._log(f"write status=unknown http={status} sections={','.join(names)}")
             return "unknown"
@@ -419,7 +439,8 @@ class Pass:
             reason = str(body.get("reason") or "")[:40]
 
             def refused(state):
-                refused_names = [section] if section in SECTIONS else [name for name in names if name in SECTIONS]
+                refused_names = [name for name in names if name in SECTIONS and same_save(state, name)
+                                 and (section not in SECTIONS or name == section)]
                 for name in refused_names:
                     state["blocked"][name] = "server:" + reason
                 state["dirty"] = [name for name in state["dirty"] if name not in refused_names]
@@ -456,8 +477,8 @@ class Pass:
             # The server holds no version: the next write creates it (version 0).
             _update(self.config_dir, lambda state: state.update(appliedVersion=0, synced={}))
             if completed:
-                # D3: the PC that starts first defines the account's settings; everything goes up once.
-                mark_dirty(self.config_dir, (*SECTIONS, SETUP))
+                # _upload offers every missing section. Do not mark an initial offer as a user save:
+                # after a competing create, only real saves take precedence over that PC's values.
                 self.state_name = "synced"
             return True
         version = document["version"]
@@ -522,22 +543,27 @@ class Pass:
         if state["appliedVersion"] == version:
             self.state_name = "synced"
             return True
-        first = state["appliedVersion"] is None
-        keep = set(state["dirty"]) | set(state["blocked"])
-        names = [name for name in SECTIONS if name in self.server_has and name not in keep]
         hotkey_before = hotkey_after = None
         try:
             with self.env.local_write():
+                # A local save may have finished while we waited for the account lock.
+                state = self._state()
+                first = not state["appliedVersion"]
+                keep = set(state["dirty"]) | set(state["blocked"])
+                names = [name for name in SECTIONS if name in self.server_has and name not in keep]
                 hotkey_before = self._local_hotkey()
                 changed = apply_sections(self.config_dir, document, names)
                 hotkey_after = self._local_hotkey()
                 if changed:
                     parse_after_apply(self.config_dir)  # as a card save: Home's checks show a parser problem
-                hashes = {name: self._local_digest(name) for name in names}
+                # A retained local section must be compared with this version's server value,
+                # even when the teacher returned it to exactly the previous version's value.
+                hashes = {name: self._local_digest(name) if name in names else _digest(document[name])
+                          for name in self.server_has}
 
                 def adopted(current):
                     current["appliedVersion"] = version
-                    current["synced"].update(hashes)
+                    current["synced"] = hashes
                     if changed:
                         current["notice"] = {"kind": "adopted", "first": first, "sections": changed}
 
@@ -577,7 +603,7 @@ class Pass:
         if self.server_has is not None:
             # A section the server never got goes up from a finished folder, like the first upload.
             wanted += [name for name in SECTIONS if name not in self.server_has and name not in wanted]
-        sections, hashes, blocked, unread = {}, {}, {}, []
+        sections, blocked, unread = {}, {}, []
         for name in wanted:
             try:
                 value = _READERS[name](self.config_dir)
@@ -592,19 +618,29 @@ class Pass:
             digest = _digest(value)
             if state["synced"].get(name) == digest and (self.server_has is None or name in self.server_has):
                 continue  # the server already has exactly this
-            sections[name], hashes[name] = value, digest
+            sections[name] = value
         if SETUP in state["dirty"] or self.server_setup is False:
-            sections[SETUP] = True  # only a finished folder uploads (run), so this is true
+            wanted.append(SETUP)
+            if self.server_setup is not True:
+                sections[SETUP] = True  # only a finished folder uploads (run), so this is true
+
+        revisions = state["revisions"]
 
         def settle(current):
-            for name in SECTIONS:
+            # An unreadable section missing on the server must stay pending without
+            # becoming a user edit. Re-read before offering it in case another PC filled it.
+            if self.server_has is not None:
+                current["retryRead"] = any(name not in self.server_has for name in unread)
+            # Only a section collected at this exact save revision can be acknowledged.
+            collected = {name for name in wanted if current["revisions"].get(name) == revisions.get(name)}
+            for name in collected:
                 if name in blocked:
                     current["blocked"][name] = blocked[name]
-                elif name in wanted and name not in unread:
+                elif name not in unread:
                     current["blocked"].pop(name, None)
             # What needs no send is no longer pending; a blocked or unread section stays pending.
             current["dirty"] = [name for name in current["dirty"]
-                                if name in sections or name in blocked or name in unread]
+                                if name not in collected or name in sections or name in blocked or name in unread]
 
         state = _update(self.config_dir, settle)
         if blocked:
@@ -615,7 +651,8 @@ class Pass:
         if len(json.dumps(body, ensure_ascii=False).encode("utf-8")) > BODY_MAX_BYTES - 200:
             self._log("upload blocked=too-large")
             return
-        sent = {"requestId": "as-" + uuid.uuid4().hex, "body": body}
+        # Revisions stay local, including on replay. They never enter the request body.
+        sent = {"requestId": "as-" + uuid.uuid4().hex, "body": body, "revisions": revisions}
         # Written before the request leaves: an answer that never comes finds it here after a restart.
         _update(self.config_dir, lambda current: current.update(sent=sent))
         reply = self.env.call(WRITE_ROUTE, {"requestId": sent["requestId"], **body})
@@ -631,6 +668,6 @@ def status_view(config_dir) -> dict:
     try:
         state = load_state(config_dir)
     except (OSError, ValueError):
-        return {"notice": None, "blocked": [], "pending": False, "restore_failed": False}
+        return {"notice": None, "blocked": [], "pending": True, "restore_failed": False}
     return {"notice": state["notice"], "blocked": sorted(state["blocked"]),
-            "pending": bool(state["dirty"] or state["sent"]), "restore_failed": state["restoreFailed"]}
+            "pending": bool(state["dirty"] or state["sent"] or state["retryRead"]), "restore_failed": state["restoreFailed"]}

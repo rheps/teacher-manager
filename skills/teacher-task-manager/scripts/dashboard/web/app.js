@@ -927,6 +927,9 @@ function adoptGoogleStatus(status) {
     attendanceMemoAccount = "";
     attendanceReturnPending = false;
   }
+  if (S.google?.timetable && (!status?.timetable || !isGoogleReady(status) || status.user !== S.google.user)) {
+    window.TMWire.request("close_tool_window", ["timetable"], null).catch(reportBackgroundFailure);
+  }
   S.google = status;
   // SCHOOL-ADMIN-07: an answer waiting for this account (no polling). Only when school-admin.js is on the page,
   // so pages without it (and the connection checks that count the 0 ms recovery timer) get no extra timer.
@@ -1691,9 +1694,8 @@ function stepIdentity() {
   return `
     <h1>선생님을 알려주세요</h1>
     ${S.mode === "edit" ? window.TMSchool?.ownerBanner() || "" : ""}
-    <p class="sub">캘린더 제목과 안내 문구에 쓰여요</p>
     ${syncWizardLineHtml()}
-    ${classUnavailable ? `<p class="sub" role="status">${serverClass?.phase === "failed" ? esc(serverClass.detail || "학급 정보를 확인하지 못했어요.") : "학급 정보를 확인 중…"}</p>` : ""}
+    ${classUnavailable ? (serverClass?.phase === "failed" ? `<div class="banner warn setup-err" role="status"><span>${esc(serverClass.detail || "학급 정보를 확인하지 못했어요.")}</span></div>` : `<p class="sub" role="status">학급 정보를 확인 중…</p>`) : ""}
     ${formTable(
       fieldRow("선생님이름", IDENTITY_ROW_NAMES.name, p["선생님이름"], { disabled: classUnavailable }) +
       rawRow("학년도", `<div class="field"><span data-school-year="automatic">${esc(year)}학년도</span><span class="hint">한국 시간 기준으로 자동 적용</span></div>`) +
@@ -1989,7 +1991,9 @@ function rosterRowsFromServer(students) {
 }
 function rosterEditorFromRead(answer, context) {
   const rows = rosterRowsFromServer(answer.students || []);
-  return { rows: rosterEditableRows(rows), state: "ready", context, dirty: false, busy: false, detail: "", pendingWrite: null,
+  const year = answer.year ?? answer.currentSchoolYear;
+  const readOnly = answer.readOnly === true || !Number.isInteger(year) || year !== answer.currentSchoolYear;
+  return { rows: rosterEditableRows(rows), year, readOnly, state: "ready", context, dirty: false, busy: false, detail: "", pendingWrite: null,
     baseline: Object.fromEntries(rows.map(row => [row[4], rosterCells(row).join("\u0000")])) };
 }
 // There is no local-first copy: the roster is read from and saved to the server (MAIN §7.14).
@@ -2006,7 +2010,8 @@ async function loadRosterEditor(refresh = false) {
   try {
     const reply = await dataCall("/v1/data/read", {});
     if (version !== rosterEditorRequest || context !== rosterEditorContext() || owner !== screenKey()) return;
-    if (reply?.status === 200 && reply.body?.complete === true) S.rosterEditor = rosterEditorFromRead(reply.body, context);
+    if (reply?.status === 200 && reply.body?.complete === true && Number.isInteger(reply.body.currentSchoolYear)
+        && (reply.body.year === null || Array.isArray(reply.body.students))) S.rosterEditor = rosterEditorFromRead(reply.body, context);
     // A failed read is never an empty roster (C1, C2): no rows to type over, only 다시 불러오기.
     else S.rosterEditor = { rows: [], state: "unavailable", context, detail: dataFailureText(reply) };
   } catch (_) {
@@ -2085,7 +2090,7 @@ function rosterUnknownText() {
 }
 async function saveRosterEditor() {
   let editor = S.rosterEditor;
-  if (!editor || editor.busy || editor.pendingWrite || editor.context !== rosterEditorContext()) return false;
+  if (!editor || editor.busy || editor.pendingWrite || editor.readOnly || !Number.isInteger(editor.year) || editor.context !== rosterEditorContext()) return false;
   const problem = rosterInputProblem();
   if (problem) { setBanner("warn", problem, "roster-validation"); return false; }
   if (S.banner?.topic === "roster-sync" || S.banner?.topic === "roster-validation") S.banner = null;
@@ -2101,10 +2106,17 @@ async function saveRosterEditor() {
     if (visible()) render();
     return true;
   }
+  // Corrections keep the existing links and history. Never silently assign them to a replacement pupil.
+  const corrected = changes.filter(change => change.studentId && !change.delete).flatMap(change => {
+    const [number, name, email] = editor.baseline[change.studentId].split("\u0000");
+    if (Number(change.number) === Number(number) && change.name === name && change.email.toLowerCase() === email.toLowerCase()) return [];
+    return [`${number} ${name} (${email}) → ${change.number} ${change.name} (${change.email})`];
+  });
+  if (corrected.length && !window.confirm("같은 학생의 정보를 고치는 건가요? 이 학생의 출결 기록과 보호자 정보는 그대로 남아요. 다른 학생이라면 취소하고 새 줄에 추가해 주세요.\n\n" + corrected.join("\n"))) return false;
   editor.busy = true;
   try {
     render();  // inside try: a failed paint must still clear editor.busy in finally (OBS-10)
-    const body = { requestId: newRequestId(), changes };
+    const body = { requestId: newRequestId(), year: editor.year, changes };
     let reply = await dataCall("/v1/data/students", body);
     if (!current()) return false;
     if (reply?.body?.error === "YEAR_NOT_STARTED") {
@@ -2115,14 +2127,20 @@ async function saveRosterEditor() {
       reply = await dataCall("/v1/data/students", body);
       if (!current()) return false;
     }
-    if (reply?.unknown) {
+    if (reply?.unknown || (reply?.status === 200 && reply.body?.year !== editor.year)) {
       // G4: the input stays locked with its request ID; 다시 불러오기 replays it once, then reads.
       editor.pendingWrite = body;
       editor.detail = rosterUnknownText();
       if (visible()) setBanner("warn", editor.detail, "roster-sync");
       return false;
     }
-    if (reply?.status === 200) {
+    if (reply?.body?.error === "YEAR_READ_ONLY" || reply?.body?.error === "YEAR_NOT_CURRENT") {
+      // Keep the old draft visible until the teacher explicitly reloads, even after a rollover on another PC.
+      editor.readOnly = true;
+      if (visible()) setBanner("warn", "지난 학년도 명단은 조회만 할 수 있어요. 새 학년도를 시작한 뒤 명단을 다시 불러와 주세요.", "roster-sync");
+      return false;
+    }
+    if (reply?.status === 200 && reply.body?.year === editor.year) {
       S.rosterEditor = editor = { ...applyRosterAnswer(editor, rows, reply.body), busy: true };
       dropClassYearRead();
       S.classYear = null;   // The Tasks row and the gate count students from a new read.
@@ -2166,14 +2184,19 @@ async function settleRosterWrite(editor) {
   try {
     const reply = await dataCall("/v1/data/students", editor.pendingWrite);
     if (S.rosterEditor !== editor) return;
-    answered = !reply?.unknown && Boolean(reply?.status);
+    answered = !reply?.unknown && Boolean(reply?.status) && (reply.status !== 200 || reply.body?.year === editor.year);
     if (!answered) { setBanner("warn", rosterUnknownText(), "roster-sync"); return; }
     editor.pendingWrite = null;
+    if (reply.body?.error === "YEAR_READ_ONLY" || reply.body?.error === "YEAR_NOT_CURRENT") {
+      editor.readOnly = true;
+      setBanner("warn", "지난 학년도 명단은 조회만 할 수 있어요. 새 학년도를 시작한 뒤 명단을 다시 불러와 주세요.", "roster-sync");
+      return;
+    }
     if (reply.status !== 200) S.banner = { kind: "warn", text: dataFailureText(reply), topic: "roster-sync" };
     else { dropClassYearRead(); S.classYear = null; }
   } finally {
     editor.busy = false;
-    if (S.rosterEditor === editor && !answered) render();
+    if (S.rosterEditor === editor && (!answered || editor.readOnly)) render();
   }
   await loadRosterEditor(true);
 }
@@ -2185,7 +2208,7 @@ async function rosterSavedBeforeLeaving() {
 function rosterSavedForNext() {
   if (!isHomeroomTeacher()) return true;
   const editor = S.rosterEditor;
-  return Boolean(editor?.context === rosterEditorContext() && editor.state === "ready" && !editor.dirty && !editor.busy
+  return Boolean(editor?.context === rosterEditorContext() && editor.state === "ready" && !editor.readOnly && !editor.dirty && !editor.busy
     && !editor.pendingWrite && editor.rows.some(row => row[4]) && !rosterInputProblem());
 }
 async function validateRoster() {
@@ -2193,6 +2216,7 @@ async function validateRoster() {
   await loadRosterEditor();
   const editor = S.rosterEditor;
   if (editor?.state === "unavailable" || editor?.pendingWrite) return editor.detail || rosterUnknownText();
+  if (editor?.readOnly) return "지난 학년도 명단은 조회만 할 수 있어요. 새 학년도를 시작한 뒤 명단을 다시 불러와 주세요.";
   const problem = rosterInputProblem();
   if (problem) return problem;
   return rosterSavedForNext() ? "" : "명단 저장을 먼저 눌러 주세요. 저장한 뒤 다음으로 진행할 수 있어요.";
@@ -2202,7 +2226,7 @@ function stepRoster() {
   if (S.rosterEditor?.context !== rosterEditorContext()) loadRosterEditor();
   const editor = S.rosterEditor || { state: "loading", rows: [] };
   if (editor.state === "loading") return `<h1>담임학급 학생·학부모 명단</h1><p class="sub fill-center">명단을 불러오고 있어요…</p>`;
-  const disabled = editor.busy || editor.pendingWrite ? " disabled" : "";
+  const disabled = editor.busy || editor.pendingWrite || editor.readOnly ? " disabled" : "";
   const rows = editor.rows.map((row, index) => {
     // A row without a name shows no 학적 and no relation; a named row shows 재적 and 학부모 by default (owner 2026-12-01).
     const named = Boolean(String(row[1] || "").trim());
@@ -2223,16 +2247,16 @@ function stepRoster() {
   if (S.rosterEmailFix) setTimeout(rosterEmailFixAfterPaint, 0);
   const unavailable = editor.state === "unavailable";
   // After a failed save it is also the way out: the window closes only on a saved or reread roster.
-  const reloadShown = unavailable || Boolean(editor.pendingWrite) || Boolean(editor.saveFailed);
-  const status = editor.busy ? "명단 저장 결과를 확인하고 있어요." : editor.dirty ? "수정한 명단을 저장해 주세요." : editor.detail || "";
+  const reloadShown = unavailable || editor.readOnly || Boolean(editor.pendingWrite) || Boolean(editor.saveFailed);
+  const status = editor.readOnly ? "지난 학년도 명단은 조회만 할 수 있어요. 새 학년도를 시작한 뒤 명단을 다시 불러와 주세요." : editor.busy ? "명단 저장 결과를 확인하고 있어요." : editor.dirty ? "수정한 명단을 저장해 주세요." : editor.detail || "";
   return `<h1>담임학급 학생·학부모 명단</h1>
-    <p class="sub">학생 이메일은 경기도교육청 클라우드 계정(@goedu.kr)을 권장합니다. 엑셀·구글시트에서 복사·붙여넣기 가능합니다.</p>
+    <p class="sub">이메일은 구글 계정(gmail.com) 또는 경기도교육청 클라우드 계정을 사용해야 합니다. 엑셀·구글시트에서 복사·붙여넣기 가능합니다.</p>
     <div class="roster-scroll"><table class="grid-table roster-table"><thead><tr><th scope="col">번호</th><th scope="col">이름</th><th scope="col">이메일 · 필수</th><th scope="col">학적</th><th scope="col">학부모</th><th scope="col">학부모 Google 이메일</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="roster-actions"><button class="btn-tonal" data-action="roster-add"${disabled || unavailable || editor.rows.length >= 199 ? " disabled" : ""}>행 추가</button>
       ${reloadShown ? `<button class="btn-quiet" data-action="roster-reload"${editor.busy ? " disabled" : ""}>다시 불러오기</button>` : ""}
       <button class="${S.mode === "wizard" ? "btn-tonal" : "btn"}" data-action="roster-save"${disabled || unavailable || !editor.dirty ? " disabled" : ""}>${editor.busy ? "저장 중…" : "명단 저장"}</button>
     </div>
-    <p class="sub" role="status">${esc(status)}</p>`;
+    ${unavailable && status ? `<div class="fill-center"><div class="banner warn setup-err" role="status"><span>${esc(status)}</span></div></div>` : `<p class="sub" role="status">${esc(status)}</p>`}`;
 }
 function timetableEditBody() {
   const active = S.timetableTab || "timetable";
@@ -2242,7 +2266,7 @@ function timetableEditBody() {
 }
 document.addEventListener("input", event => {
   const key = event.target.dataset?.rosterCell;
-  if (!key || !S.rosterEditor || S.rosterEditor.busy) return;
+  if (!key || !S.rosterEditor || S.rosterEditor.busy || S.rosterEditor.pendingWrite || S.rosterEditor.readOnly) return;
   const [row, column] = key.split(":").map(Number);
   S.rosterEditor.rows[row][column] = event.target.value;
   S.rosterEditor.dirty = true;
@@ -2256,7 +2280,7 @@ document.addEventListener("input", event => {
 });
 document.addEventListener("paste", event => {
   const key = event.target.dataset?.rosterCell;
-  if (!key || !S.rosterEditor || S.rosterEditor.busy) return;
+  if (!key || !S.rosterEditor || S.rosterEditor.busy || S.rosterEditor.pendingWrite || S.rosterEditor.readOnly) return;
   const text = event.clipboardData?.getData("text/plain") || "";
   if (!/[\t\r\n]/.test(text)) return;
   event.preventDefault();
@@ -2273,6 +2297,21 @@ document.addEventListener("paste", event => {
       : "학부모·학부모 Google 이메일 두 열까지만 복사해 주세요."); return;
   }
   S.rosterEditor.rows = rosterEditableRows(S.rosterEditor.rows, Math.max(30, start + pasted.length));
+  // A block sorted in Sheets must move each saved ID, version, status and guardian together. Never pull a row
+  // from outside the pasted block. New or corrected identities in remaining positions are reviewed on save.
+  if (column === 0 && pasted.every(row => row.length === 3)) {
+    const editor = S.rosterEditor;
+    const block = editor.rows.slice(start, start + pasted.length);
+    const owners = new Map(block.filter(row => row[4]).map(row =>
+      [editor.baseline[row[4]].split("\u0000")[2].toLowerCase(), row]));
+    const remaining = new Set(block);
+    const ordered = pasted.map(cells => {
+      const match = owners.get(cells[2].trim().toLowerCase());
+      return match && remaining.delete(match) ? match : null;
+    });
+    const rest = remaining.values();
+    editor.rows.splice(start, block.length, ...ordered.map(row => row || rest.next().value));
+  }
   pasted.forEach((row, offset) => {
     const target = S.rosterEditor.rows[start + offset];
     row.forEach((value, c) => { target[visual[from + c]] = visual[from + c] === 7 && value.trim() === "학부모" ? "보호자" : value.trim(); });
@@ -2282,7 +2321,7 @@ document.addEventListener("paste", event => {
 });
 bindActions({
   "roster-add": () => {
-    if (!S.rosterEditor || S.rosterEditor.busy || S.rosterEditor.rows.length >= 199) return;
+    if (!S.rosterEditor || S.rosterEditor.busy || S.rosterEditor.pendingWrite || S.rosterEditor.readOnly || S.rosterEditor.rows.length >= 199) return;
     const next = Math.max(0, ...S.rosterEditor.rows.map(row => Number(row[0]) || 0)) + 1;
     S.rosterEditor.rows.push([String(next), "", ""]); S.rosterEditor.dirty = true; render();
     document.querySelector(`[data-roster-cell="${S.rosterEditor.rows.length - 1}:1"]`)?.focus();
@@ -3990,10 +4029,11 @@ function classTaskRowHtml() {
   const unread = googleAuthCheckFailed(S.google);
   let tone = "muted", status = "확인 중…", button = "", note = "";
   if (S.classTaskSaving) status = "연결 중…";
-  else if (unread) { status = "확인하지 못했어요"; note = S.google.server_unreachable ? SERVER_UNREACHABLE_TEXT : ""; }
+  // The read failure below the card already says why (owner 2026-12-12 「둘 중에 하나가 되게 해」): no second line here.
+  else if (unread) status = "확인하지 못했어요";
   else if (!year || year.phase === "pending") status = "확인 중…";
   else if (year.pendingWrite) { tone = "warn"; status = "확인 필요"; note = attendanceUnknownText(); }
-  else if (year.phase === "failed") { status = "확인하지 못했어요"; note = year.detail || ""; }
+  else if (year.phase === "failed") { status = "확인하지 못했어요"; note = year.detail === SERVER_UNREACHABLE_TEXT ? "" : (year.detail || ""); }
   else if (year.taskState === "pending") status = "확인 중…";
   else if (linked && (!chosen || linked === chosen) && year.taskState === "ready") { tone = "ok"; status = "연결됨"; }
   else if (linked && (!chosen || linked === chosen) && year.taskState !== "unavailable") { status = "확인하지 못했어요"; note = googleTargetCheckFailedMessage(); }
@@ -6092,7 +6132,7 @@ async function readNoteRestore() {
 // The 도우미 window's list follows Home's poll (no second poll): a changed captures.jsonl or a finished note is told on
 // the channel and the window reads its list and its note again.
 function notifyNotesWindow(finished) {
-  if (toolWindowsOpen) toolChannel.post({ type: "home-notes-changed", token: accountWireToken, finished: Boolean(finished) });
+  if (openToolKinds.size) toolChannel.post({ type: "home-notes-changed", token: accountWireToken, finished: Boolean(finished) });
 }
 
 /* ---------- 처리 진행 폴링: 평소 2초, active면 0.4초 ---------- */
@@ -6515,7 +6555,7 @@ function homeAttention() {
 // SETUP-WIN-01 (owner 2026-12-08, 나안): the bar is one button in the plain colours, whatever the checks say. Its
 // name stays still; on its right the rows of the 기본 설정 window run past without stopping, and only a row that
 // needs a check is orange. A row no check reads carries no state word (C6, C8). The run keeps its place when Home is
-// drawn again (the delay comes from one clock), stops under the mouse, and does not move with reduced motion.
+// drawn again (the delay comes from one clock) and stops under the mouse.
 const SETUP_MARQUEE_SECONDS = 34;
 const setupMarqueeStart = Date.now();
 function homeSetupHtml() {
@@ -6543,19 +6583,19 @@ const HOME_CARDS = window.TMHomeCards;
 // each card shows one feature at a time, centred, moving right to left; the second card runs half a step apart.
 // When a slide lands a soft disc fades in, the icon turns from grey to blue and moves once in its own way; then it
 // rests as the product icon. Hover: the motion that is going finishes, then the slide holds until the mouse leaves.
-// With prefers-reduced-motion the CSS shows the still five-row list and no loop runs.
 // One requestAnimationFrame loop for both cards. It runs only while it can be seen: it stops when the page is hidden,
-// when no card is in #app, with reduced motion, and when Home is behind a window (inert) once the motion that is
+// when no card is in #app, and when Home is behind a window (inert) once the motion that is
 // going has finished. homeCardsHtml() wakes it; Home repaints never start a second loop. Each card's clock is kept
 // across repaints (paused while stopped), so a repaint continues the same slide instead of jumping.
 // No polling, no server call.
 const homeSlides = (() => {
   const STEP = 3600, MOVE = 450, EMPH_AT = 340, EMPH = 1300;
   const TINT = 150, HALO = 300;   // grey -> blue, and the soft disc fading in (opacity only)
-  // Where there is no matchMedia (the build's script checks load this file outside a browser) no loop runs.
-  const reduce = typeof matchMedia === "function" ? matchMedia("(prefers-reduced-motion: reduce)")
-    : { matches: true, addEventListener() {} };
-  const clocks = { att: 0, notes: STEP / 2 };
+  // REDUCED-MOTION-GONE-01 (owner 2026-12-12): the slides do not follow Windows' 「애니메이션 효과」 setting.
+  // Where there is no requestAnimationFrame (the build's script checks load this file outside a browser) no loop runs.
+  const canRun = typeof requestAnimationFrame === "function";
+  // HOME-THREE-01: the third card runs a quarter step apart, so no two cards move at the same moment.
+  const clocks = { att: 0, notes: STEP / 2, tt: STEP / 4 };
   let raf = 0, last = 0, clipN = 0;
   // The slide icons, drawn in parts (the same 24x24 geometry and strokes as the index.html symbols) so each part can
   // move. At rest every part sits where the symbol draws it; parts marked data-x exist only while moving.
@@ -6581,6 +6621,13 @@ const homeSlides = (() => {
       <g data-p="front"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></g>`,
     drive: () => `<g data-p="drv"><path d="M9 3.5h6L21.5 14.5l-3 5.5h-13l-3-5.5Z"/><path d="M9 3.5 15.4 14.5H21.5"/><path d="M15.4 14.5H8.6"/><path d="M5.5 20 11.9 8.5"/></g>
       <g data-p="arr" data-x="1"><path d="M12 24v-5"/><path d="M9.8 21.2 12 19l2.2 2.2"/></g>`,
+    // HOME-THREE-01 (수업 시간표 관리): the same geometry as the index.html symbols ic-timetable, ic-swap, ic-send, ic-clipboard
+    timetable: () => `<rect x="3" y="4" width="18" height="17" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/>
+      <line data-p="v1" pathLength="1" x1="9" y1="9" x2="9" y2="21"/><line data-p="v2" pathLength="1" x1="15" y1="9" x2="15" y2="21"/>
+      <line data-p="h1" pathLength="1" x1="3" y1="15" x2="21" y2="15"/>`,
+    swap: () => `<path data-p="a1" d="M4 8h14l-3.5-3.5"/><path data-p="a2" d="M20 16H6l3.5 3.5"/>`,
+    send: () => `<g data-p="plane"><path d="M21 3 10 14"/><path d="M21 3 14.5 21l-4.5-7-7-4.5Z"/></g>`,
+    clipboard: () => `<g data-p="board"><rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1"/></g><path data-p="chk" pathLength="1" d="m9 13 2 2 4-4"/>`,
     printer: () => { const id = `home-slide-pc${++clipN}`; return `<defs><clipPath id="${id}"><rect x="-4" y="13.2" width="32" height="14"/></clipPath></defs>
       <path data-p="tray" d="M7 8V3h10v5"/><rect x="3" y="8" width="18" height="9" rx="2"/>
       <g clip-path="url(#${id})"><g data-p="paper"><rect x="7" y="14" width="10" height="7"/><line data-p="pl1" data-x="1" pathLength="1" x1="9.5" y1="19" x2="14.5" y2="19"/></g></g>`; },
@@ -6679,6 +6726,28 @@ const homeSlides = (() => {
       const v = seg(ms, 560, 1100);
       move(p.drv, { y: -1.3 * bump(v / .6) + .35 * bump((v - .6) / .4) });
     } },
+    // HOME-THREE-01: the grid lines draw one after another, then the table settles
+    timetable: { dur: 1150, run(p, ms) {
+      draw(p.v1, easeInOut(seg(ms, 60, 360)));
+      draw(p.v2, easeInOut(seg(ms, 260, 560)));
+      draw(p.h1, easeInOut(seg(ms, 460, 800)));
+    } },
+    // the two arrows slide past each other the way they point, twice, the second smaller
+    swap: { dur: 1100, run(p, ms) {
+      const d = 2.4 * bump(seg(ms, 0, 520)) + 1.1 * bump(seg(ms, 560, 980));
+      move(p.a1, { x: d }); move(p.a2, { x: -d });
+    } },
+    // the plane flies off to the top right and comes back in from the bottom left
+    send: { dur: 1150, run(p, ms) {
+      const out = seg(ms, 0, 420), back = seg(ms, 420, 1000);
+      if (ms < 420) { const u = easeInOut(out); move(p.plane, { x: 7 * u, y: -7 * u }); fade(p.plane, 1 - out); }
+      else { const v = easeOut(back); move(p.plane, { x: -6 * (1 - v), y: 6 * (1 - v) }); fade(p.plane, back / .35); }
+    } },
+    // the clip dips once like a sheet being clipped; the check draws on the board
+    clipboard: { dur: 1050, run(p, ms) {
+      move(p.board, { y: .8 * bump(seg(ms, 0, 340)) });
+      draw(p.chk, easeOut(seg(ms, 300, 700)));
+    } },
     // the sheet slides down out of the printer with a printed line on it; the top tray dips as it prints
     printer: { dur: 1250, run(p, ms) {
       move(p.tray, { y: .8 * bump(seg(ms, 60, 480)) });
@@ -6745,7 +6814,7 @@ const homeSlides = (() => {
   }
   function tick(now) {
     raf = 0;
-    const cards = document.hidden || reduce.matches ? [] : [...document.querySelectorAll("#app .home-card")];
+    const cards = document.hidden ? [] : [...document.querySelectorAll("#app .home-card")];
     if (!cards.length) { last = 0; return; }
     const dt = last ? Math.min(100, now - last) : 0;
     last = now;
@@ -6762,29 +6831,29 @@ const homeSlides = (() => {
     raf = requestAnimationFrame(tick);
   }
   function wake() {
-    if (!raf && !document.hidden && !reduce.matches) raf = requestAnimationFrame(tick);
+    if (canRun && !raf && !document.hidden) raf = requestAnimationFrame(tick);
   }
   document.addEventListener("visibilitychange", () => { if (document.hidden) stop(); else wake(); });
-  reduce.addEventListener("change", () => { if (reduce.matches) stop(); else wake(); });
   return { slideHtml, wake };
 })();
 function homeCardHtml(card) {
   const slides = card.rows.map(([name, short, line], i) => homeSlides.slideHtml(name, short, line, i)).join("");
-  // HOME-SLIDES-01: the still five-row list is the look with prefers-reduced-motion (app.css). Screen readers get
-  // the five features once, as text (.home-card-sr); the slides and the list are hidden from them.
-  const rows = card.rows.map(([name, short, line]) => `<span class="home-card-row">${icon(name)}<span class="home-card-tx"><b>${esc(short)}</b><span>${esc(line)}</span></span></span>`).join("");
+  // Screen readers get the five features once, as text (.home-card-sr); the slides are hidden from them.
   const spoken = card.rows.map(([, short, line]) => `${short}: ${line}`).join(" ");
-  return `<button type="button" class="home-card" data-action="open-attendance" data-window="${card.window}">
-      <span class="home-card-head"><span class="icbox">${icon(card.icon)}</span><span class="tn">${esc(card.title)}</span><svg class="ic home-card-cue" aria-hidden="true"><use href="#ic-new-window"/></svg></span>
+  // HOME-THREE-01: a card with no window yet (card.soon) has 「준비 중」 in the corner and a press only shows its message.
+  // HOME-CARD-HEAD-01 (owner 2026-12-12): no new-window mark; the icon and name sit in the middle as one group.
+  const timetable = card.window === "tt" && S.google?.timetable === true && isGoogleReady(S.google);
+  const corner = card.soon && !timetable ? `<span class="home-card-soon">준비 중</span>` : "";
+  return `<button type="button" class="home-card" data-action="${timetable ? "open-timetable" : card.soon ? "home-card-soon" : "open-attendance"}" data-window="${card.window}">
+      <span class="home-card-head"><span class="icbox">${icon(card.icon)}</span><span class="tn">${esc(card.title)}</span>${corner}</span>
       <span class="home-card-body">
         <span class="home-slides" aria-hidden="true"><span class="home-slides-stage">${slides}</span><span class="home-slides-dots">${"<i></i>".repeat(card.rows.length)}</span></span>
         <span class="home-card-sr">${esc(spoken)}</span>
-        <span class="home-card-rows" aria-hidden="true">${rows}</span>
       </span>
     </button>`;
 }
-// 출결관리 follows the rule of the old 출결 tile (attendanceTileVisible): without it the 도우미 card stays in the left
-// column at the same size.
+// 출결관리 follows the rule of the old 출결 tile (attendanceTileVisible): without it the other cards move left and keep
+// their size (HOME-THREE-01: three columns).
 function homeCardsHtml() {
   const cards = HOME_CARDS.filter(card => card.window !== "att" || attendanceTileVisible());
   homeSlides.wake();   // the first frame runs after this markup is in the page, before it is painted
@@ -7427,6 +7496,11 @@ bindActions({
   "open-about": () => { S.mode = "about"; render(); },
   // HOME-CARDS-01: a Home card opens its window on its first screen.
   "open-attendance": (el) => openAttendanceWindow(el.dataset.window === "notes" ? "notes" : "att"),
+  // Keep the existing placeholder when the account is not eligible for the school timetable.
+  "open-timetable": el => {
+    if (S.google?.timetable === true && isGoogleReady(S.google)) openToolWindow("timetable", el?.dataset?.tab ? { tab: el.dataset.tab } : null);
+  },
+  "home-card-soon": (el) => { const card = HOME_CARDS.find(c => c.window === el.dataset.window); if (card?.soon) showToast(card.soon); },
 });
 
 /* ---------- the attendance windows (web/attendance.js) ----------
@@ -7556,17 +7630,17 @@ async function openAttendanceLink(target, fromTool = false) {
    window never signs in, and Home closes it when the account on screen ends or changes. Page data crosses on the
    channel of tm-wire.js: what the tool window read goes to Home's year read, a link to a card that lives on Home
    opens that card here, and Home tells the tool window what this PC knows (class label, whether an AI key is here). */
-let toolWindowsOpen = false;
+const openToolKinds = new Set();
 function openToolWindow(kind, jump = null) {
   if (signedOutConfirmed()) return;   // the sign-in card covers Home; nothing opens over it
-  toolWindowsOpen = true;
-  readAttendancePcInfo();
+  openToolKinds.add(kind);
+  if (kind !== "timetable") readAttendancePcInfo();
   // jump: { tab?, note?: { sourceHash, when }, chatSetup? } — plain values only.
   call("open_tool_window", kind, jump ? JSON.parse(JSON.stringify(jump)) : null).catch(handleCaughtError);
 }
 function closeToolWindows() {
-  if (!toolWindowsOpen) return;
-  toolWindowsOpen = false;
+  if (!openToolKinds.size) return;
+  openToolKinds.clear();
   // No account token: the windows of an ended session close whatever the new session is.
   try { Promise.resolve(window.TMWire.request("close_tool_windows", [], null)).catch(reportBackgroundFailure); }
   catch (error) { reportBackgroundFailure(error); }
@@ -7585,6 +7659,10 @@ async function openToolLink(target, kind) {
   await openAttendanceLink(target, true);
 }
 const toolChannel = window.TMWire.channel((message) => {
+  if (message.type === "tool-hello" && message.kind === "timetable") {
+    toolChannel.post({ type: "home-welcome", kind: message.kind, token: accountWireToken });
+    return;
+  }
   if (message.type === "tool-hello") {
     const year = currentClassYear();
     toolChannel.post({ type: "home-welcome", kind: message.kind, token: accountWireToken, pcInfo: attendancePcInfo(),
@@ -7601,7 +7679,7 @@ const toolChannel = window.TMWire.channel((message) => {
 });
 // tool_windows.py tells Home that a tool window closed: the year read follows what was done there.
 window.TMHomeWindows = {
-  closed() { toolWindowsOpen = false; scheduleYearRevisionCheck(); },
+  closed(kind) { openToolKinds.delete(kind); scheduleYearRevisionCheck(); },
 };
 // 다시 로그인: the status read signs this PC out if the session really ended, then the sign-in starts.
 async function signInAgainFromAttendance() {

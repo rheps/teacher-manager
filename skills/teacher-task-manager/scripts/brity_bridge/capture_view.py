@@ -401,16 +401,17 @@ def _message_status(latest, delivery, unread, ai_wait: str = "") -> tuple[str, s
     if unread:
         return "n", "확인 못 함"
     if delivery is not None:
-        if delivery.get("skipped"):
-            return "n", "보내지 않음"
         actions = [action for action in (delivery.get("actions") or []) if isinstance(action, dict)]
         statuses = [_text(action.get("status")) for action in actions]
-        if delivery.get("old") or any(status in _DECIDE for status in statuses):
+        if (delivery.get("old") or any(status in _DECIDE for status in statuses)
+                or delivery.get("skipped") and "in-progress" in statuses):
             return "y", "확인 필요"
         if any(action.get("status") == "rejected" and action.get("code") == _PERMISSION_CODE for action in actions):
             return "y", "확인 필요"
         if any(status in _REFUSED for status in statuses):
             return "r", "일부만 등록" if any(status in _DONE for status in statuses) else "등록 못 함"
+        if delivery.get("skipped") and "deferred" in statuses:
+            return ("r", "일부만 등록") if any(status in _DONE for status in statuses) else ("n", "보내지 않음")
         if any(status not in _DONE for status in statuses):
             return "n", "등록 대기"
         if statuses:
@@ -582,6 +583,7 @@ def _board_row(config_dir: Path, group: dict, now: datetime, account: str | None
         pairs = [(item.get("title"), "") for item in _row_items(row)]
     attachments = _attachment_total(row)
     info = _sync_info(config_dir, source_hash)
+    unresolved = delivery and any(a.get("status") in outbox.UNRESOLVED for a in delivery.get("actions") or ())
     title, sender, to = _saved_head(paths.bridge_state_dir(config_dir), source_hash, account, now)
     if not sender:   # a record without the message file: the sender and time the capture row kept
         sender = _board_sender(row.get("message_sender"), _text(row.get("message_sent_at")).replace("T", " "), now)
@@ -601,9 +603,9 @@ def _board_row(config_dir: Path, group: dict, now: datetime, account: str | None
         # A note whose registration another PC made can be ticked; [통합] reads the server for it when it is
         # pressed (note_merge.plan). It is off here only when the last read in this process refused it: pick_off
         # is that reason's code (design §5.4) and pick_off_text its sentence. elsewhere marks such a row.
-        "pickable": bool(_SOURCE_HASH_RE.fullmatch(source_hash)) and not _gate_off(info),
+        "pickable": bool(_SOURCE_HASH_RE.fullmatch(source_hash)) and not _gate_off(info) and not unresolved,
         "pick_off": _gate_off(info),
-        "pick_off_text": _gate_view(info)["text"],
+        "pick_off_text": note_merge.DECIDE_FIRST if unresolved else _gate_view(info)["text"],
         "elsewhere": _elsewhere(info),
         "origin": "other-pc" if info.get("adopted") else "",
     }
@@ -868,9 +870,9 @@ def _action_state(kind: str, status: str, code: str = "", detail: str = "", *,
         return state("g", "보낼 목록에 넣음" if notice else "등록함")
     if status == "duplicate":
         return state("g", "이미 넣어 둠" if notice else "이미 등록됨")
-    if skipped:
+    if skipped and status == "deferred":
         return state("n", "보내지 않음", "보내지 않기로 한 항목이에요.")
-    if status in _DECIDE:
+    if status in _DECIDE or (skipped and status == "in-progress"):
         return state("y", "확인 필요", _DECIDE_REASON)
     if status == "rejected" and code == _PERMISSION_CODE:
         # Owner 2026-12-07: the line has no [권한 다시 승인]; it tells only what is known (C11). No place is
@@ -1027,16 +1029,16 @@ def _lead(latest, delivery, unread: bool, retryable: bool, ai_wait: str = "") ->
     if delivery is not None:
         actions = [action for action in (delivery.get("actions") or []) if isinstance(action, dict)]
         statuses = [_text(action.get("status")) for action in actions]
-        if delivery.get("skipped"):
-            return {"tone": "muted", "text": "보내지 않기로 한 메시지예요."}
         if delivery.get("old"):
             return {"tone": "warn", "text": f"7일 넘게 등록하지 못한 메시지예요. [{reregister.RECORD_TAB}]에서 지금 보낼지 골라 주세요."}
-        if any(status in _DECIDE for status in statuses):
+        if any(status in _DECIDE for status in statuses) or (delivery.get("skipped") and "in-progress" in statuses):
             return {"tone": "warn", "text": f"등록 결과를 확인하지 못한 항목이 있어요. Google에 이미 만들어졌을 수 있어요. [{reregister.RECORD_TAB}]에서 어느 항목인지 볼 수 있어요."}
         if any(action.get("status") == "rejected" and action.get("code") == _PERMISSION_CODE for action in actions):
             return {"tone": "warn", "text": f"Google 권한이 없어 등록하지 못한 항목이 있어요. [{reregister.RECORD_TAB}]에서 어느 항목인지 볼 수 있어요."}
         if any(status in _REFUSED for status in statuses):
             return {"tone": "bad", "text": f"등록하지 못한 항목이 있어요. [{reregister.RECORD_TAB}]에서 이유를 확인해 주세요."}
+        if delivery.get("skipped") and "deferred" in statuses:
+            return {"tone": "muted", "text": "보내지 않기로 한 항목이에요."}
         if any(status not in _DONE for status in statuses):
             return {"tone": "muted", "text": "아직 등록하지 못한 항목이 있어요. 로그인되어 있으면 자동으로 다시 시도해요."}
         return None
@@ -1125,6 +1127,8 @@ def reregister_view(config_dir: Path, source_hash: str, label: str, delivery, un
         reason = reregister.REASON_AI_WAIT
     elif unread:
         reason = reregister.REASON_UNKNOWN
+    elif delivery and any(action.get("status") in outbox.UNRESOLVED for action in delivery.get("actions") or ()):
+        reason = reregister.REASON_DELIVERY
     elif completed or label == "등록함":
         reason = reregister.REASON_REGISTERED
     elif label == "일부만 등록":
@@ -1789,7 +1793,61 @@ def phone_view(config_dir, source_hash) -> dict | None:
     if "file_rows" in meta:
         meta["file_rows"] = _phone_rows(meta["file_rows"])   # (a size is the size of the file on this PC)
     view["outline_meta"] = meta
+    notice = _phone_notice(config_dir, source_hash)
+    if notice is not None:
+        view["notice"] = notice
     return view
+
+
+_merged_seen: dict = {}
+
+
+def _merged_away(state_dir) -> set:
+    """NOTE-MERGE-01: the notes merged into another (daily_notices skips them), read again only when the capture file
+    changed. Raises OSError when the file cannot be read."""
+    path = capture_store.captures_path(state_dir)
+    try:
+        info = path.stat()
+        mark = (str(path), info.st_mtime_ns, info.st_size)
+    except FileNotFoundError:
+        return set()
+    if _merged_seen.get("mark") != mark:
+        _merged_seen.clear()
+        _merged_seen.update(mark=mark, hashes=capture_store.merged_from_hashes(capture_store._capture_rows(state_dir)))
+    return _merged_seen["hashes"]
+
+
+def _phone_notice(config_dir, source_hash) -> dict | None:
+    """PHONE-NOTICE-01 (owner 2026-12-12 「지금 앱에 없는 것들 전부 다 만들어」): the note's 학생·학부모 알림장 for the phone, the
+    same part daily_notices() lists on the PC ({"first": the day the note was first processed, "server_key", "title",
+    "items", "headline"?}), or None when the note says nothing to students or parents (or its 종합 정리 is not saved yet).
+    Whether it was sent is not in it: the phone asks the server (notice-note-status). Raises ViewBusy like phone_view."""
+    config_dir = Path(config_dir)
+    state_dir = paths.bridge_state_dir(config_dir)
+    document, state = _message(state_dir, source_hash, _session_account(config_dir), NOTICE_LOCK_WAIT)
+    if state == "busy":
+        raise ViewBusy(source_hash)
+    message = document.get("message") if state == "saved" and isinstance(document, dict) else None
+    try:
+        merged = source_hash in _merged_away(state_dir)
+    except OSError:
+        return None   # not known whether it was merged: no notice this time (the view is made again later)
+    if not isinstance(message, dict) or merged:
+        return None   # (NOTE-MERGE-01: an original of a merged note has no notice of its own, as in daily_notices)
+    seen = [when for when in (_text(message.get("first_seen")), *(_text(run.get("when")) for run in _runs(document)))
+            if re.fullmatch(r"\d{4}-\d{2}-\d{2}.*", when)]
+    if not seen:
+        return None
+    try:
+        part = (structure_summary.notice_part(document) if structure_summary.has_outline(document)
+                else structure_summary.short_notice_part(document)) or {}
+    except Exception:  # noqa: BLE001 - a record that cannot be read has no notice to offer (as daily_notices)
+        return None
+    if not part.get("items"):
+        return None
+    return {"first": min(seen)[:10], "server_key": _notice_server_key(message, source_hash),
+            "title": _text(part.get("title")) or "제목 없는 쪽지", "items": part["items"],
+            **({"headline": part["headline"]} if isinstance(part.get("headline"), dict) else {})}
 
 
 def phone_props(view) -> dict:
@@ -1803,6 +1861,9 @@ def phone_props(view) -> dict:
         props["tmTone"] = tone
     if label:
         props["tmState"] = label
+    notice = view.get("notice") if isinstance(view, dict) else None
+    if isinstance(notice, dict) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", _text(notice.get("first"))):
+        props["tmNotice"] = notice["first"]   # PHONE-NOTICE-01: the phone reads only these notes' records for its 알림장
     return props
 
 
@@ -1824,7 +1885,7 @@ NOTICE_PERSONAL = "personal"
 NOTICE_PERSONAL_MAX = 200
 _NOTICE_STUDENT_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 _NOTICE_SIG_RE = re.compile(r"^[0-9.]{1,400}$")
-NOTICE_SCAN = 120            # message files of today looked at
+NOTICE_SCAN = 400            # newest message files looked at (NOTICE-KEEP-01: any day)
 NOTICE_JUST_SENT_S = 15      # a "pending" this young is a send that is just leaving, not an unknown one
 _NOTICE_SENT_DIR = "notice-sent"
 _NOTICE_RESULTS = ("pending", "sent", "unknown")
@@ -1939,6 +2000,23 @@ def _notice_state(entry: dict | None, blocked: bool, now: datetime, in_flight=()
     return view
 
 
+def _notice_done(record: dict) -> bool:
+    """NOTICE-KEEP-01: an older note leaves the list once its notice went (or was taken off with [삭제]) for every
+    reader this PC has an entry for, and for at least one. Pending or unknown keeps it there (shown, never re-sent, C7)."""
+    entries = [record.get(reader) for reader in NOTICE_READERS if isinstance(record.get(reader), dict) and "result" in record[reader]]
+    entries += [entry for entry in (record.get(NOTICE_PERSONAL) or {}).values() if isinstance(entry, dict) and "result" in entry]
+    return bool(entries) and all(entry["result"] in ("sent", _NOTICE_SKIP) for entry in entries)
+
+
+def _recent_note_hashes(state_dir: Path) -> list[str]:
+    """NOTICE-KEEP-01: the newest NOTICE_SCAN message files of any day, oldest first (today's are among them)."""
+    try:
+        files = sorted(message_archive.messages_dir(state_dir).glob("*.json"), key=lambda path: path.stat().st_mtime)
+    except OSError:
+        return []
+    return [path.stem for path in files[-NOTICE_SCAN:] if _SOURCE_HASH_RE.fullmatch(path.stem)]
+
+
 def _today_note_hashes(state_dir: Path, today: str) -> list[str]:
     try:
         start = datetime.strptime(today, "%Y-%m-%d").timestamp()
@@ -1991,7 +2069,7 @@ def daily_notices(config_dir, today="", in_flight=()) -> dict:
         merged_away = capture_store.merged_from_hashes(capture_store._capture_rows(state_dir))   # NOTE-MERGE-01
     except OSError:
         merged_away = set()
-    for source_hash in _today_note_hashes(state_dir, today):
+    for source_hash in _recent_note_hashes(state_dir):
         if source_hash in merged_away:
             continue   # its notice is the merged note's now
         # The tab strip, the tab and the Home tile read at the same moment (after ↻ all three do). Each read
@@ -2010,18 +2088,28 @@ def daily_notices(config_dir, today="", in_flight=()) -> dict:
         seen = [when for when in (_text(message.get("first_seen")), *(_text(run.get("when")) for run in _runs(document)))
                 if re.fullmatch(r"\d{4}-\d{2}-\d{2}.*", when)]
         first = min(seen) if seen else ""
-        if not first.startswith(today):
+        # NOTICE-KEEP-01 (owner 2026-12-12 「어제 그저게 처리해도 내가 안보냈으면 … 남아있어야지」): a note of an
+        # earlier day stays on the list while its notice still waits for a reader (not sent, not taken off with
+        # [삭제]). A note of today is listed as before, sent or not. Which day a note belongs to is unchanged.
+        is_today = first.startswith(today)
+        if not is_today and not re.fullmatch(r"\d{4}-\d{2}-\d{2}.*", first):
             continue
+        if not is_today:
+            record, blocked = _read_notice_sent(state_dir, source_hash, account)
+            if blocked or _notice_done(record):
+                continue
         if not structure_summary.has_outline(document):
             try:
                 running = structure_summary.status(config_dir, source_hash).get("state") == "running"
             except Exception:  # noqa: BLE001 - a state that cannot be read is not "being made"
                 running = False
+            # An older note's 종합 정리 is not counted as being made or missing (those counts are today's);
+            # it joins the list once one is saved.
             if running:
-                out["making"] += 1
+                out["making"] += 1 if is_today else 0
                 continue
             if _outline_expected(document):
-                out["missing"] += 1
+                out["missing"] += 1 if is_today else 0
                 continue
         try:
             # SHORT-NOTICE-01: a note too short for an outline still offers the row that tells the teacher

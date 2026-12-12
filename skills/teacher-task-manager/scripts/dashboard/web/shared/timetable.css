@@ -1,0 +1,206 @@
+/* The desktop frame, menu, read time and page width are the existing .att-win rules.
+   The phone provides its own title, navigation, safe area and refresh control. */
+.ct-app { color:var(--tm-ink); word-break:keep-all; overflow-wrap:anywhere; }
+.ct-app * { box-sizing:border-box; }
+.ct-content {
+  display:grid; grid-template-columns:minmax(0,1fr); gap:var(--tm-space-4); align-content:start;
+  padding:0; margin:0; border:0; min-width:0; line-height:1.5;
+}
+.ct-content > *, .ct-split > *, .ct-app form { min-width:0; }
+.ct-head, .ct-actions, .ct-inline, .ct-context, .ct-row, .ct-person, .ct-disclose, .ct-launch,
+.ct-candidate, .ct-pages, .ct-msg { display:flex; align-items:center; flex-wrap:wrap; gap:6px 10px; }
+.ct-head, .ct-launch { justify-content:space-between; }
+.ct-actions { margin-left:auto; justify-content:flex-end; gap:6px; }
+.ct-actions:empty { display:none; }
+.ct-context { color:var(--tm-ink2); font-size:13px; margin-bottom:12px; }
+.ct-context .ct-chip, .ct-person .ct-chip, .ct-disclose .ct-chip, .ct-row > .ct-btn, .ct-candidate .ct-chip { margin-left:auto; }
+.ct-context .ct-sub { color:var(--tm-ink2); }
+.ct-app .ct-card {
+  background:var(--tm-white); border:1px solid var(--tm-line); border-radius:var(--tm-radius-lg);
+  padding:var(--tm-space-5); min-width:0; container-type:inline-size;
+}
+.ct-card h3, .ct-card h4 { margin:0; color:var(--tm-ink); font-weight:700; line-height:1.4; }
+.ct-card h3 { font-size:15px; }
+.ct-card h4 { font-size:14px; }
+.ct-card > h3, .ct-card h4 { margin-bottom:10px; }
+.ct-app .ct-hint, .ct-app .ct-sub, .ct-quiet, .ct-muted { font-size:13px; color:var(--tm-sub); }
+.ct-app .ct-hint { margin:8px 0; }
+.ct-app .ct-head .ct-hint { margin:0; }
+.ct-app .ct-empty {
+  text-align:center; padding:32px 10px; font-size:14px; line-height:1.6; color:var(--tm-sub);
+  margin:0; display:grid; place-items:center;
+}
+.ct-app .att-body > .ct-empty:only-child { height:100%; }
+.ct-inline > *, .ct-head > *, .ct-actions > *, .ct-row > *, .ct-disclose > *, .ct-context > * { max-width:100%; }
+.ct-card .ct-head + *, .ct-card > * + .ct-head, .ct-card * + .ct-actions, .ct-detail > * + form, .ct-card * + .ct-field { margin-top:12px; }
+.ct-card .ct-head .ct-actions, .ct-card .ct-fields > .ct-field { margin-top:0; }
+.ct-card summary { font-size:13px; color:var(--tm-blue-deep); font-weight:600; cursor:pointer; }
+.ct-app .ct-chip {
+  display:inline-flex; align-items:center; padding:2px 8px; color:var(--tm-ink2); background:var(--tm-fill);
+  border:1px solid transparent; font-size:12px; font-weight:600; line-height:18px; border-radius:var(--tm-radius-pill); white-space:nowrap;
+}
+.ct-msg { padding:10px 14px; font-size:14px; line-height:1.5; font-weight:600; border-radius:var(--tm-radius-lg); margin-bottom:12px; }
+.ct-msg .ct-btn { margin-left:auto; }
+.ct-app .ct-chip.warn, .ct-msg { background:var(--tm-amber-soft); color:var(--tm-amber-text); border-color:var(--tm-amber-line); }
+.ct-app .ct-chip.good, .ct-msg.good { background:var(--tm-green-soft); color:var(--tm-green-text); border-color:var(--tm-green-line); }
+
+/* BTN-SURFACE-01 and BTN-SIZE-01. The practice bar, card actions and planner use the same button tokens. */
+.ct-app .ct-btn {
+  display:inline-flex; justify-content:center; align-items:center; gap:6px; cursor:pointer; white-space:nowrap;
+  font-family:inherit; font-size:var(--tm-btn-fs); font-weight:var(--tm-btn-fw); line-height:var(--tm-btn-lh);
+  min-height:var(--tm-btn-h); padding:0 var(--tm-btn-px); border-radius:var(--tm-btn-r); text-decoration:none;
+  color:var(--tm-ink); border:1px solid var(--tm-frame); background:var(--tm-white);
+}
+.ct-card .ct-btn { background:var(--tm-fill); color:var(--tm-ink2); }
+.ct-app .ct-btn.primary { background:var(--tm-blue); border-color:transparent; color:var(--tm-white); font-weight:700; }
+.ct-app .ct-btn.danger { background:var(--tm-red-soft); border-color:var(--tm-red-line); color:var(--tm-red-text); }
+.ct-app .ct-btn:disabled { color:var(--tm-faint); cursor:default; }
+.ct-app .ct-btn.primary:disabled { background:var(--tm-blue-line); color:var(--tm-white); }
+.ct-app .ct-btn.danger:disabled { color:var(--tm-red-text); opacity:.55; }
+.ct-app .ct-btn:hover:enabled { filter:brightness(.97); }
+.ct-app .ct-btn.primary:hover:enabled { filter:brightness(.95); }
+.ct-app .ct-btn.danger:hover:enabled { border-color:var(--tm-red); }
+.ct-app :focus-visible { outline:2px solid var(--tm-blue); outline-offset:1px; }
+.ct-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(158px,100%),1fr)); gap:12px; margin:12px 0; }
+.ct-field { display:grid; gap:5px; font-weight:600; font-size:13px; min-width:0; grid-template-columns:minmax(0,1fr); }
+.ct-field:has([name="teacher"], [type="datetime-local"]) { grid-column:1/-1; }
+.ct-app :is(input:not([type="checkbox"],[type="radio"],[type="file"]), select, textarea) {
+  font:inherit; font-weight:400; font-size:13px; min-width:0; min-height:var(--tm-btn-h); max-width:100%; color:var(--tm-ink);
+  background:var(--tm-white); border:1px solid var(--tm-frame); border-radius:var(--tm-radius-md); padding:4px 9px;
+}
+.ct-app input[type="search"], .ct-field :is(input,select,textarea) { width:100%; }
+.ct-app select { cursor:pointer; }
+.ct-app select:disabled, .ct-app input:disabled { cursor:default; color:var(--tm-sub); }
+.ct-app .ct-inline select { max-width:min(100%,246px); }
+.ct-app .ct-check { display:inline-flex; align-items:center; min-height:30px; gap:6px; font-size:13px; font-weight:600; cursor:pointer; }
+.ct-app :is(input[type="checkbox"],input[type="radio"]) { margin:0; flex:none; accent-color:var(--tm-blue); width:16px; height:16px; }
+.ct-split { display:grid; gap:12px; align-items:start; grid-template-columns:minmax(0,1fr) minmax(333px,41%); }
+.ct-split > :last-child { position:sticky; top:0; }
+.ct-list, .ct-card > .ct-entry { margin-top:8px; }
+.ct-person, .ct-disclose, .ct-candidate, .ct-slot, .ct-add {
+  border:none; border-radius:var(--tm-radius-md); width:100%; background:transparent; color:inherit; font:inherit;
+  text-align:left; padding:10px 8px; cursor:pointer;
+}
+.ct-person:hover, .ct-disclose:hover, .ct-candidate:hover, .ct-app button.ct-slot:hover, .ct-add:hover { background:var(--tm-surface); }
+.ct-app .ct-person[aria-pressed="true"], .ct-app .ct-disclose[aria-expanded="true"], .ct-app .ct-slot[aria-pressed="true"] {
+  background:var(--tm-blue-soft); color:var(--tm-blue-deep);
+}
+.ct-person + .ct-person, .ct-entry + .ct-entry, .ct-select-row + .ct-select-row, .ct-row + .ct-row { border-top:1px solid var(--tm-line); }
+.ct-row { padding:8px 0; }
+.ct-row b { font-weight:600; }
+.ct-disclose::after {
+  content:""; flex:none; width:7px; height:7px; border:solid var(--tm-sub); border-width:0 1.5px 1.5px 0;
+  transform:rotate(45deg); margin:0 3px 3px 1px;
+}
+.ct-disclose[aria-expanded="true"]::after { transform:rotate(225deg); margin-top:5px; }
+.ct-detail, .ct-select-row { padding:10px 0; }
+.ct-select-row { display:flex; align-items:center; flex-wrap:wrap; gap:6px 16px; }
+.ct-select-row .ct-diff { flex:1 1 340px; min-width:0; }
+.ct-diff { padding:6px 12px; margin:6px 0; border-radius:var(--tm-radius-md); background:var(--tm-surface); }
+.ct-diff:empty { display:none; }
+.ct-diff .ct-row { font-size:13px; padding:5px 0; }
+.ct-pages { gap:4px; justify-content:center; margin-top:12px; }
+.ct-pages button { min-width:30px; min-height:30px; padding:0 6px; border:0; border-radius:8px; background:none; color:var(--tm-ink2);
+  font-size:13px; font-weight:600; cursor:pointer; }
+.ct-pages button:disabled { color:var(--tm-faint); cursor:default; }
+.ct-pages button:hover:enabled { color:var(--tm-blue-deep); }
+.ct-pages button[aria-current="page"] { background:var(--tm-blue); color:var(--tm-white); }
+
+/* A period occupies the same row across the week. Use a day-by-day agenda when the card is narrow. */
+.ct-grid { width:100%; table-layout:fixed; border-collapse:separate; border-spacing:0; border:1px solid var(--tm-line);
+  border-radius:var(--tm-radius-md); overflow:hidden; margin-top:12px; }
+.ct-grid th, .ct-grid td { padding:0; text-align:center; color:var(--tm-ink); }
+.ct-grid tr > * + * { border-left:1px solid var(--tm-line); }
+.ct-grid tbody tr > * { border-top:1px solid var(--tm-line); }
+.ct-grid th, .ct-grid .ct-outside { background:var(--tm-surface); }
+.ct-grid th { padding:9px 1px; font-size:13px; font-weight:600; color:var(--tm-ink2); }
+.ct-grid tr > th:first-child { width:48px; }
+.ct-grid [aria-current=date], .ct-agenda [aria-current=date] { text-decoration:underline; text-underline-offset:4px; font-weight:700; }
+.ct-slot { display:flex; flex-wrap:wrap; gap:2px 6px; align-items:center; cursor:default; padding:8px; }
+.ct-grid .ct-slot { justify-content:center; }
+.ct-app button.ct-slot { cursor:pointer; }
+.ct-slot + .ct-slot { border-top:1px solid var(--tm-line); }
+.ct-slot .ct-sub { font-size:12px; }
+.ct-add { min-height:42px; font-size:18px; text-align:center; color:var(--tm-faint); }
+.ct-add:hover { color:var(--tm-blue-deep); }
+.ct-grid :focus-visible { outline-offset:-2px; }
+.ct-agenda { display:none; }
+.ct-agenda section { padding:12px 0; border-top:1px solid var(--tm-line); }
+.ct-agenda section:last-child { padding-bottom:0; }
+.ct-agenda .ct-hint { margin:0; }
+@container (max-width:770px) {
+  .ct-split { grid-template-columns:minmax(0,1fr); }
+  .ct-split > :last-child { position:static; grid-row:1; }
+}
+@container (max-width:485px) {
+  .ct-grid { display:none; }
+  .ct-agenda { display:block; }
+  .ct-row, .ct-inline, .ct-head { gap:6px; }
+}
+
+/* Touch controls and inset cards follow the teacher phone shell. */
+.ct-phone { container-type:inline-size; font-size:16px; }
+.ct-phone .ct-card { padding:16px; border:0; border-radius:20px; box-shadow:var(--tm-shadow-card); }
+.ct-phone .ct-card :is(h3,h4) { font-size:16px; }
+.ct-phone .ct-hint, .ct-phone .ct-sub, .ct-phone .ct-context, .ct-phone .ct-field { font-size:14px; }
+.ct-phone .ct-chip { font-size:13px; }
+.ct-phone .ct-msg { font-size:14.5px; }
+.ct-phone .ct-btn { min-height:44px; padding:0 14px; border-radius:14px; font-size:15px; }
+.ct-phone :is(input:not([type="checkbox"],[type="radio"]),select,textarea) { font-size:16px; min-height:44px; }
+.ct-phone .ct-seg { display:flex; align-items:stretch; max-width:100%; padding:3px; background:var(--tm-fill); border-radius:13px; }
+.ct-phone .ct-seg button { min-height:44px; flex:1 0 auto; font-size:15px; font-weight:600; padding:0 10px;
+  border:none; border-radius:11px; background:none; color:var(--tm-ink2); }
+.ct-phone .ct-seg .att-on { background:var(--tm-white); color:var(--tm-ink); box-shadow:var(--tm-shadow-card); }
+.ct-phone .ct-pages button { min-width:36px; min-height:44px; }
+.ct-phone .ct-slot, .ct-phone .ct-disclose { min-height:44px; padding-inline:4px; }
+.ct-phone .ct-diff .ct-row { font-size:14px; }
+.ct-phone .ct-agenda .ct-slot { gap:4px 10px; }
+@container (max-width:485px) {
+  .ct-phone .ct-jump { display:none; }
+  .ct-phone .ct-week .ct-btn { padding:0 10px; min-width:44px; }
+  .ct-phone .ct-head .ct-seg { width:100%; }
+}
+
+/* The practice host keeps its identity selector and reset button outside the tool. */
+.ct-lab { overflow:auto; user-select:text; background:var(--tm-window); }
+.ct-lab > main { margin:0 auto; padding:12px 16px; width:100%; }
+.ct-lab > main > .ct-app { display:flex; flex-direction:column; min-height:max(620px,calc(100dvh - 24px)); }
+.ct-lab .ct-launch { margin-bottom:12px; flex:none; }
+.ct-lab .ct-app.att-overlay { position:relative; display:flex; flex:1; min-height:540px; z-index:auto; }
+.ct-lab .ct-app > .ct-hint { margin:8px 0 0; }
+
+/* Scheduling tabs live inside the standard tool content column. */
+.tp-stack { display:grid; grid-template-columns:minmax(0,1fr); min-width:0; margin:0; padding:0; border:0; gap:var(--tm-space-4); }
+.tp-sections { display:flex; flex-wrap:wrap; align-items:center; gap:4px; padding:4px; background:var(--tm-white); border:1px solid var(--tm-line); border-radius:var(--tm-radius,12px); }
+.tp-sections button { min-height:34px; padding:6px 12px; flex:auto; cursor:pointer; border:0; border-radius:9px; font:inherit; font-weight:600; background:transparent; color:var(--tm-ink2); }
+.tp-sections button[aria-current] { color:var(--tm-blue-deep); background:var(--tm-blue-soft); }
+.tp-sections button:hover { background:var(--tm-fill); }
+.tp-card,.tp-form,.tp-row,.tp-fields>* { min-width:0; }
+.ct-card .tp-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr)); align-items:end; gap:12px; }
+.tp-form + .tp-form,.tp-sub,.tp-scroll,.tp-detail,.tp-form>.tp-fields+.tp-fields { margin-top:12px; }
+.tp-row { display:flex; align-items:center; flex-wrap:wrap; gap:10px; padding:10px 0; }
+.tp-row+.tp-row,.tp-sub { border-top:1px solid var(--tm-line); }
+.tp-fields .ct-field { display:grid; gap:4px; grid-template-columns:minmax(0,1fr); }
+.tp-fields input,.tp-fields select,.tp-card textarea { width:100%; min-width:0; max-width:100%; }
+.tp-fields select[multiple] { height:auto; min-height:80px; }
+.tp-card textarea { resize:vertical; font:inherit; border:1px solid var(--tm-frame); border-radius:10px; padding:10px; color:var(--tm-ink); }
+.tp-check { display:flex; gap:6px; align-items:center; min-height:34px; }
+.tp-check input { width:16px; height:16px; }
+.tp-metrics { display:flex; flex-wrap:wrap; gap:8px 24px; color:var(--tm-sub); align-items:baseline; }
+.tp-metrics b { padding-left:8px; font-size:18px; color:var(--tm-ink); }
+.tp-scroll { max-width:100%; overflow:auto; border-radius:10px; border:1px solid var(--tm-line); max-height:390px; }
+.tp-table { width:100%; border-collapse:separate; border-spacing:0; font-size:13px; }
+.tp-table :is(th,td) { text-align:left; padding:8px 10px; white-space:nowrap; border-bottom:1px solid var(--tm-line); }
+.tp-table th { position:sticky; top:0; background:var(--tm-fill); z-index:1; color:var(--tm-ink2); }
+.tp-table tr:last-child td { border-bottom:0; }
+.tp-table td button+button { margin-left:5px; }
+.ct-card.tp-proposal { border-color:var(--tm-blue); }
+.tp-card .ct-actions { display:flex; flex-wrap:wrap; align-items:end; justify-content:flex-end; }
+.ct-phone .tp-row { align-items:baseline; font-size:15px; }
+@media print {
+  html:has(body[data-tool="timetable"]),html:has(body.ct-lab) { height:auto!important; overflow:visible!important; }
+  .ct-lab :is(.ct-launch,.ct-hint), :is(body[data-tool="timetable"],body.ct-lab) :is(.tp-sections,.ct-actions,form,button,nav,.att-menu,aside,header) { display:none!important; }
+  body[data-tool="timetable"],body.ct-lab,:is(body[data-tool="timetable"],body.ct-lab) :is(#att-root,main,.ct-app,.att-modal,.att-win-main,.att-body,.ct-content,.att-win,.att-pg,.tp-scroll,.tp-stack,.tp-card,.ct-card) { position:static!important; inset:auto!important; transform:none!important; min-height:0!important; height:auto!important; max-height:none!important; width:auto!important; overflow:visible!important; display:block!important; }
+  .tp-table :is(th,td) { white-space:normal; }
+  .tp-table tr { break-inside:avoid; }
+}

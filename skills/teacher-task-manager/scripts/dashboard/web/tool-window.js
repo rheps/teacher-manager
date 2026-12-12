@@ -20,7 +20,7 @@
    button is pressed. */
 (function () {
   "use strict";
-  const KIND = document.body.dataset.tool === "notes" ? "notes" : "attendance";
+  const KIND = ["notes", "timetable"].includes(document.body.dataset.tool) ? document.body.dataset.tool : "attendance";
   const W = window.TMWire;
   const HOME_WAIT_MS = 400;
   W.watchPageErrors();
@@ -47,6 +47,7 @@
   function end() {
     if (ended) return;
     ended = true;
+    if (KIND === "timetable") window.preact.render(null, document.getElementById("att-root"));
     channel.post({ type: "tool-session-ended", token });
     closeNow();
   }
@@ -77,7 +78,8 @@
   // the screens keep their band and last data (G1) and Home reads the status, which is where signing in happens.
   async function dataCall(route, body) {
     const reply = await call("data_call", route, body);
-    if (reply?.status === 401) channel.post({ type: "tool-session-ended", token });
+    if (KIND === "timetable" && reply?.status === 401) end();
+    else if (reply?.status === 401) channel.post({ type: "tool-session-ended", token });
     return reply;
   }
   async function openLinked(target) {
@@ -120,6 +122,25 @@
     if (same && hello.pcInfo) pcInfo = hello.pcInfo;
     if (ended) return;
     const jump = start?.jump || {};
+    if (KIND === "timetable") {
+      if (hello && !same) { end(); return; }
+      // The embedded Windows engine disables generic downloads. Only this
+      // account-scoped method may start a native timetable save dialog.
+      window.TMTimetable.saveFile = (name, text) => call("timetable_save_file", name, text);
+      let jumpTick = 0;
+      const show = tab => {
+        if (ended) return;
+        const h = window.preact.h;
+        window.preact.render(h(window.TMTimetable.Screen, {
+          // Keep the mounted screen (and its pending write) even for a repeated jump to the same tab.
+          call: dataCall, close: closeNow, initialSection: tab, tick: 1, jumpTick: ++jumpTick,
+        }), root);
+      };
+      mounted = { close: closeNow, jump: show };
+      show(jump.tab);
+      window.addEventListener("focus", probe);
+      return;
+    }
     mounted = window.TMAttendance.mount(root, {
       ...W.attendanceBridge(call),
       window: KIND === "notes" ? "note" : "att", frame: "window", startTab: typeof jump.tab === "string" ? jump.tab : "",

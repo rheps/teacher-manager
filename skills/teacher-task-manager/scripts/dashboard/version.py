@@ -126,12 +126,13 @@
 # title heads its first card, note body centred between menu and list, thin scrollbars, one row per PC.
 # v5.13: record sheet [+] popup, right-click date change and drag to another day, 개인 구독 중인 AI 연결,
 # admin key [키 확인], goedu.kr sign-in only, smaller home cards, link popup, AI-off keeps notes, WebView cache.
-APP_VERSION = "5.13"
+# v5.14: school timetable, cover and swap workflow, exam planning and message review.
+APP_VERSION = "5.14"
 
 BRANDING = {
     "name": "Teacher Manager",
     "tagline": "경기도 선생님을 위한 구글 업무 자동화",
-    "credit": "만든 사람: Big-Silver EDU LAB (https://big-silver.xyz, 부천 중원고등학교 교사 김대은)",
+    "credit": "만든 사람: 부천 중원고등학교 교사 김대은",
     "publisher": "Big-Silver EDU LAB",
     "website": "https://big-silver.xyz/teacher-google-automation",
 }

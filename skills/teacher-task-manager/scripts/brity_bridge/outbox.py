@@ -68,6 +68,8 @@ KST = timezone(timedelta(hours=9))
 WAITING = "로그인하면 등록돼요"
 UNKNOWN = "Google에 이미 만들었을 수 있으니 같은 메시지를 다시 누르지 말고 기록에서 확인해 주세요."
 TERMINAL = {"created", "duplicate", "rejected", "refused", "unknown", "needs-decision", "not-registered"}
+REGISTRATION_BATCH = 100  # registrations.js: applies to registration, removal and status reads
+UNRESOLVED = frozenset({"unknown", "needs-decision", "in-progress"})
 ATTACHMENT_STATES = frozenset({"attached", "unverified", "dropped", "not-added"})
 
 
@@ -220,29 +222,57 @@ class Outbox:
             if not pending:
                 answers.append(entry)
                 continue
-            reply = client.data_call("/v1/data/registrations", {"requestId": entry["requestId"],
-                "expected": {"subjectKey": entry["subjectKey"], "schoolYear": entry["schoolYear"]},
-                "capture": entry["capture"], "actions": pending})
-            # Lost replies remain pending. Registration claims allow recovery reads, never a second insert.
-            if reply.status == 200 and isinstance(reply.body, dict) and isinstance(reply.body.get("results"), list):
-                by_key = {r["actionKey"]: r for r in entry.get("results", [])}
-                allowed = {a["actionKey"]: a for a in pending}
-                answered: dict = {}
-                for result in reply.body["results"]:
-                    if isinstance(result, dict) and result.get("actionKey") in allowed and isinstance(result.get("status"), str):
-                        answered.setdefault(result["actionKey"], []).append(result)
-                for key, rows in answered.items():
-                    # REG-DUPKEY-01: answers of one key that do not agree are not laid over each other. Which
-                    # of them is this item's is not known: the key waits for the teacher (unknown, C7).
-                    if all((row["status"], row.get("googleId", "")) == (rows[0]["status"], rows[0].get("googleId", "")) for row in rows):
-                        by_key[key] = rows[0]
-                    else:
-                        named = next((row.get("claimKey") for row in rows if row.get("claimKey")), "")
-                        by_key[key] = {"actionKey": key, "status": "unknown",
-                                       "claimKey": named or server_claim_key(entry["subjectKey"], entry["capture"]["sourceHash"], allowed[key]),
-                                       **{name: rows[-1][name] for name in ("at", "updatedBy") if name in rows[-1]}}
+            # Preserve the fixed entry. Only pending actions count against the server limit,
+            # and the next batch never leaves until this batch's results are on disk.
+            for offset in range(0, len(pending), REGISTRATION_BATCH):
+                done = {r["actionKey"] for r in entry["results"] if r["status"] in TERMINAL}
+                batch = [a for a in pending[offset:offset + REGISTRATION_BATCH] if a["actionKey"] not in done]
+                if not batch:
+                    continue
+                # An unanswered Calendar or Tasks request may already have succeeded. Keep
+                # a claim to check even across a crash, without marking the unasked tail.
+                before = entry["results"]
+                by_key = {r["actionKey"]: r for r in before}
+                for action in batch:
+                    if action["kind"] in {"calendar", "task"}:
+                        key = action["actionKey"]
+                        by_key[key] = {"actionKey": key, "status": "in-progress",
+                                       "claimKey": server_claim_key(entry["subjectKey"], entry["capture"]["sourceHash"], action)}
                 entry["results"] = list(by_key.values())
-                self.save(entry)
+                if entry["results"] != before:
+                    self.save(entry)
+                reply = client.data_call("/v1/data/registrations", {"requestId": entry["requestId"],
+                    "expected": {"subjectKey": entry["subjectKey"], "schoolYear": entry["schoolYear"]},
+                    "capture": entry["capture"], "actions": batch})
+                # Lost replies remain pending. Registration claims allow recovery reads, never a second insert.
+                if not getattr(reply, "sent", True):
+                    entry["results"] = before  # only this attempt proved unsent
+                    self.save(entry)
+                    break
+                if reply.status == 200 and isinstance(reply.body, dict) and isinstance(reply.body.get("results"), list):
+                    allowed = {a["actionKey"]: a for a in batch}
+                    answered: dict = {}
+                    for result in reply.body["results"]:
+                        if (isinstance(result, dict) and isinstance(result.get("actionKey"), str)
+                                and result["actionKey"] in allowed and isinstance(result.get("status"), str)
+                                and result["status"] in TERMINAL | {"deferred", "in-progress"}):
+                            answered.setdefault(result["actionKey"], []).append(result)
+                    for key, rows in answered.items():
+                        # REG-DUPKEY-01: answers of one key that do not agree are not laid over each other. Which
+                        # of them is this item's is not known: the key waits for the teacher (unknown, C7).
+                        if all((row["status"], row.get("googleId", "")) == (rows[0]["status"], rows[0].get("googleId", "")) for row in rows):
+                            by_key[key] = rows[0]
+                        else:
+                            named = next((row.get("claimKey") for row in rows if row.get("claimKey")), "")
+                            by_key[key] = {"actionKey": key, "status": "unknown",
+                                           "claimKey": named or server_claim_key(entry["subjectKey"], entry["capture"]["sourceHash"], allowed[key]),
+                                           **{name: rows[-1][name] for name in ("at", "updatedBy") if name in rows[-1]}}
+                    entry["results"] = list(by_key.values())
+                    self.save(entry)
+                    if set(answered) != set(allowed) or any(by_key[k]["status"] in UNRESOLVED for k in answered):
+                        break
+                else:
+                    break
             answers.append(entry)
         return answers
 
@@ -371,6 +401,40 @@ def entry_state(entry):
     } for a in entry["actions"]]}
 
 
+def _check_before_skip(folder, entry):
+    """A skip cancels only unsent work. Check unanswered claims without a registration request.
+    If any are still open the old prompt stays available for another check."""
+    checking = [row for row in entry["results"] if row["status"] == "in-progress"]
+    if not checking:
+        return True
+    client = helper_for_folder(folder)
+    if not client or client.email.casefold() != entry["email"] or client.subject_key != entry["subjectKey"]:
+        return False
+    actions = {a["actionKey"]: a for a in entry["actions"]}
+    for offset in range(0, len(checking), REGISTRATION_BATCH):
+        group = checking[offset:offset + REGISTRATION_BATCH]
+        keys = [server_claim_key(entry["subjectKey"], entry["capture"]["sourceHash"], actions[r["actionKey"]])
+                for r in group]
+        reply = client.data_call("/v1/data/registrations", {"status": keys})
+        if reply.status != 200 or not isinstance(reply.body, dict) or not isinstance(reply.body.get("claims"), list):
+            return False
+        rows = reply.body["claims"]
+        claims = {r["claimKey"]: r for r in rows if isinstance(r, dict) and isinstance(r.get("claimKey"), str)}
+        if len(claims) != len(rows) or set(claims) != set(keys):
+            return False
+        for result, key in zip(group, keys):
+            claim = claims[key]
+            if (claim.get("phase") == "CONFIRMED_RESULT" and isinstance(claim.get("googleId"), str)
+                    and claim["googleId"]):
+                result.update(status="duplicate", claimKey=key, googleId=claim["googleId"])
+            elif claim.get("phase") == "CONFIRMED_REJECTED":
+                choice = (claim.get("resolution") or {}).get("choice")
+                result.update(status="not-registered" if choice == "not-registered" else "rejected", claimKey=key)
+            else:
+                return False
+    return True
+
+
 def decide(folder, source_hash, action_key, choice):
     with component_lock.exclusive_file_lock(Path(folder) / ".brity-outbox.lock", timeout=10):
         box = Outbox(folder)
@@ -379,6 +443,10 @@ def decide(folder, source_hash, action_key, choice):
         if entry["email"] != state.get("account", "").casefold():
             raise account_sessions.AccountSessionError()
         if choice in {"send", "skip"}:
+            if not entry_state(entry)["old"]:
+                return {"status": "deferred"}  # a stale prompt cannot reverse a newer decision
+            if choice == "skip" and not _check_before_skip(folder, entry):
+                return {"status": "deferred"}
             entry["choice"] = choice
             box.save(entry)
             if choice == "send":

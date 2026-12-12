@@ -23,6 +23,13 @@
   /* BTN-SIZE-01 (owner 2026-12-01): the size of every button, measured on 설정 [로그아웃] (height 30, 13px/600,
      line 16px, radius 11px, 1px edge + 17px side padding). One rule below uses these; no button sets its own. */
   --tm-btn-h:30px; --tm-btn-px:17px; --tm-btn-fs:13px; --tm-btn-fw:600; --tm-btn-lh:16px; --tm-btn-r:11px;
+  /* AI-MARK-01 (owner 2026-12-12, mockup B): only AI features use these. Made from the blue tokens above; no new colour.
+     grad = the AI chips and [AI로 입력]; shine = the band of light that keeps passing over them; spark = the ✦ glyph. */
+  --tm-ai-light:color-mix(in srgb, var(--tm-blue) 45%, var(--tm-blue-line));
+  --tm-ai-grad:linear-gradient(120deg, var(--tm-blue-deep) 0%, var(--tm-blue) 50%, var(--tm-ai-light) 100%);
+  --tm-ai-shine:linear-gradient(100deg, transparent 0%, color-mix(in srgb, var(--tm-white) 45%, transparent) 50%, transparent 100%);
+  --tm-ai-shadow:0 2px 8px color-mix(in srgb, var(--tm-blue-deep) 28%, transparent);
+  --tm-ai-spark:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M8 0c.5 3.9 2.2 6.6 8 8-5.8 1.4-7.5 4.1-8 8-.5-3.9-2.2-6.6-8-8 5.8-1.4 7.5-4.1 8-8z'/%3E%3C/svg%3E");
 }
 @font-face {
   font-family:"Pretendard Variable";
@@ -277,6 +284,22 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 }
 /* The blue main button keeps its bold label (owner 2026-11-12: bold rather than a darker blue). */
 .btn,.att-btn { font-weight:700; }
+/* AI-MARK-01 (owner 2026-12-12 「좋아, 비안으로 하고 … AI가 일하지 않아도 AI 기능이 있는 거는 다 이렇게 그라데이션 빛나는 게
+   움직이게 해줘. 계속 왼쪽 좌측 메뉴에서의 칩 버튼도 마찬가지로」, mockup prototype-2026-12-12-ai-mark.html B): every AI mark
+   (.att-ai: menu rows, screen titles, the 등록 cell; .ol-ai of outline.js: an AI-written to-do title or reason) is one chip
+   filled with --tm-ai-grad, a white ✦ and the word AI, and a band of light keeps passing over it. [AI로 입력] (.att-btn-ai) is
+   the same gradient with the ✦ and the band; a grey [AI로 입력] (.att-btn-ai-tonal) keeps its grey and only its ✦ glints. */
+@keyframes tm-ai-sweep { from { transform:translateX(-100%); } to { transform:translateX(200%); } }
+@keyframes tm-ai-glint { from { background-position:100% 0; } to { background-position:0 0; } }
+.att-btn.att-btn-ai { position:relative; overflow:hidden; background:var(--tm-ai-grad); box-shadow:var(--tm-ai-shadow); }
+.att-btn.att-btn-ai[aria-disabled="true"], .att-btn.att-btn-ai:disabled { background:var(--tm-ai-grad); opacity:.5; box-shadow:none; }
+.att-btn.att-btn-ai::before, .att-btn-ai-tonal::before { content:""; width:12px; height:12px; flex:none;
+  -webkit-mask:var(--tm-ai-spark) center/contain no-repeat; mask:var(--tm-ai-spark) center/contain no-repeat; }
+.att-btn.att-btn-ai::before { background:var(--tm-white); }
+.att-btn.att-btn-ai::after { content:""; position:absolute; top:0; bottom:0; left:0; width:50%; pointer-events:none;
+  background:var(--tm-ai-shine); animation:tm-ai-sweep 1.6s ease-in-out infinite; }
+.att-btn-ai-tonal::before { background:linear-gradient(110deg, var(--tm-blue-deep) 0%, var(--tm-blue) 35%, var(--tm-white) 50%, var(--tm-blue) 65%, var(--tm-ai-light) 100%);
+  background-size:300% 100%; animation:tm-ai-glint 1.6s ease-in-out infinite; }
 /* BTN-GOOGLE-01 (owner 2026-12-07 「파란 버튼 말고 … 구글 하면 떠오르는 그 색깔, 그걸로 해줘야지」): every button that
    starts a Google sign-in (Home's sign-out card, the 설정 and wizard step 2 login row) has Google's own sign-in look:
    white, a #747775 edge, #1F1F1F label, the four-colour G at the left. These three values and the logo's four are
@@ -504,7 +527,7 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .home-setup-bar:focus-visible { outline:2px solid var(--tm-blue); outline-offset:-2px; border-radius:18px; }
 /* The two cards: square, side by side (one card alone keeps the left column). Each card is ONE button; the title row
    has the bar's type, the small cue says a new window opens. No status badge, no count. */
-.home-cards { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:13px; }
+.home-cards { display:grid; grid-template-columns:repeat(3, minmax(0, 1fr)); gap:13px; }
 .home-card { aspect-ratio:1 / 1; min-width:0; min-height:0; display:flex; flex-direction:column; border:1px solid var(--tm-line); border-radius:18px; background:var(--tm-white); box-shadow:var(--tm-shadow-card); padding:14px 18px 18px; text-align:left; font-family:inherit; color:var(--tm-ink); cursor:pointer; }
 .home-card:hover { border-color:var(--tm-frame); }
 .home-card:focus-visible { outline:2px solid var(--tm-blue); outline-offset:2px; }
@@ -516,6 +539,10 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .home-body { min-height:100%; }
 .home-body > .body-inner { display:flex; flex-direction:column; }
 .home-body > .body-inner > .page { max-width:773px; margin-block:auto; }
+/* HOME-THREE-01 (owner 2026-12-12 「a안으로 가자」, mockup prototype-2026-12-12-home-three-cards.html A): three cards in one row.
+   The column is 872px in the fixed window (966px inside), so each square card is 282x282 and the 기본 설정 bar is as wide as
+   the three cards and their gaps. Replaces HOME-CARD-SIZE-01's 773px column and 380px cards. */
+.home-body > .body-inner > .page { max-width:872px; }
 /* HOME-CARD-TITLE-01 (owner 2026-12-11 「출결관리랑 메신저 도우미가 좀더 네모 중앙에 오고, 정확히는 그 움직이는 것들 바로 머리위에
    있게 해줘. 오히려 움직이는 것들이 더 눈에 띄네.」): the icon and name sit centred, right above the slides, and the two
    together are centred in the square; the name is larger. The new-window mark stays in the top right corner. */
@@ -524,6 +551,20 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .home-card-head .tn { flex:none; min-width:0; max-width:calc(100% - 60px); font-size:22px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .home-card-cue { width:18px; height:18px; stroke:var(--tm-faint); }
 .home-card-head .home-card-cue { position:absolute; top:16px; right:18px; }
+/* HOME-THREE-01: in the 283px card the name is 18px and the content starts under the corner marks (the new-window mark,
+   「준비 중」), so a long name never runs under them. */
+.home-card { padding:36px 18px 16px; }
+/* HOME-TITLE-CENTER-01 (owner 2026-12-12 「왼쪽에 있는 이모지 때문에 … 오른쪽으로 좀 치우친 느낌 … 왼쪽, 오른쪽 남는 공간 조정 잘해줘」):
+   the name, not the icon and the name together, is centred over the slides, and the icon box sits just left of it.
+   Three tracks: the left one is at least the icon box and its gap (34 + 9px); when a long name leaves less room the name
+   moves right only as far as the icon needs. */
+/* HOME-CARD-HEAD-01 (owner 2026-12-12 「오른쪽 여백, 왼쪽 여백의 길이를 맞추는 거야」): the icon and name are one group in the
+   middle, so the space left and right of it is the same (replaces HOME-TITLE-CENTER-01's name-only centring). */
+.home-card-head { display:flex; justify-content:center; align-items:center; gap:9px; }
+.home-card-head .icbox { margin:0; }
+.home-card-head .tn { font-size:18px; min-width:0; max-width:none; }
+/* a card with no window yet: a quiet 「준비 중」 tag where the other cards have the new-window mark */
+.home-card-soon { position:absolute; top:12px; right:14px; display:inline-flex; align-items:center; height:22px; padding:0 9px; border-radius:var(--tm-radius-pill); background:var(--tm-fill); color:var(--tm-sub); font-size:12px; font-weight:600; }
 .home-card:hover .home-card-cue { stroke:var(--tm-ink2); }
 /* HOME-SLIDES-01 (owner 2026-12-08, 「이야 죽인다」; mockup prototype-2026-12-08-home-card-slides.html): under the title
    row each card shows one feature at a time, centred (icon in a soft disc, name, sentence), moving right to left, with
@@ -535,7 +576,7 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 /* HOME-SLIDE-TEXT-01 (owner 2026-12-11 「기본 설정 오른쪽 위에서 왼쪽으로 움직이는 탭 버튼 안에 있는 글씨 크기 … 그 크기에 맞춰서 아래에
    설명글들도 크기를 줄여.」): a slide's sentence is the size of the 기본 설정 bar's chips (.setup-chip, 12.5px). */
 .home-slides { flex:none; min-height:0; display:flex; flex-direction:column; justify-content:center; margin:0 -18px;
-  --sl-mark:96px; --sl-icon:46px; --sl-name:15px; --sl-line:12.5px; --sl-lh:19px; --sl-gap1:14px; --sl-gap2:6px; --sl-pad:34px; }
+  --sl-mark:72px; --sl-icon:35px; --sl-name:15px; --sl-line:12.5px; --sl-lh:19px; --sl-gap1:10px; --sl-gap2:6px; --sl-pad:20px; } /* HOME-THREE-01: the smaller disc of the 283px card */
 @container (min-width:460px) {
   .home-slides { --sl-mark:110px; --sl-icon:53px; --sl-name:15.5px; --sl-line:12.5px; --sl-lh:19px; --sl-gap1:16px; --sl-gap2:7px; --sl-pad:40px; }
 }
@@ -555,21 +596,8 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .home-slides-dots i.on { width:18px; background:var(--tm-blue); }
 /* the five features once, for screen readers only */
 .home-card-sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
-/* The still five-row list (HOME-CARDS-01) is the look with prefers-reduced-motion: one block in the vertical middle,
-   content not controls. On hover a row turns blue (transform only, so no neighbour moves). */
-.home-card-rows { display:none; flex-direction:column; gap:13px; }
-.home-card-row { display:flex; align-items:center; gap:var(--tm-space-4); transition:transform .16s cubic-bezier(.34,1.56,.64,1); }
-.home-card-row .ic { width:22px; height:22px; margin-top:1px; stroke:var(--tm-sub); stroke-width:1.6; transition:stroke .12s; }
-.home-card-tx { min-width:0; display:flex; flex-direction:column; gap:2px; }
-.home-card-tx b { font-size:14.5px; font-weight:600; line-height:1.35; color:var(--tm-ink2); transition:color .12s; }
-.home-card-tx > span { font-size:12.5px; line-height:1.45; color:var(--tm-sub); word-break:keep-all; }
-.home-card-row:hover b { color:var(--tm-blue-deep); }
-.home-card-row:hover .ic { stroke:var(--tm-blue-deep); }
-@media (prefers-reduced-motion: reduce) {
-  .home-setup-bar .chev, .home-card-row { transition:none; }
-  .home-slides { display:none; }
-  .home-card-rows { display:flex; }
-}
+/* REDUCED-MOTION-GONE-01 (owner 2026-12-12 「나는 그런 얘기 한 적이 없다니까, 지워.」): no screen follows Windows'
+   「애니메이션 효과」 setting (prefers-reduced-motion); the still list it used to show on the cards is gone. */
 
 /* 진행 로그(마무리) */
 .apply-list { list-style:none; margin:14px 0 0; padding:0; }
@@ -602,7 +630,6 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .stepv.fail .sic { background:var(--tm-red); border-color:var(--tm-red); color:#fff; }
 .stepv.fail .lb { color:var(--tm-red-text); font-weight:700; }
 @keyframes tm-pulse { 0%,100% { box-shadow:0 0 0 0 rgba(49,130,246,.45); } 55% { box-shadow:0 0 0 9px rgba(49,130,246,0); } }
-@media (prefers-reduced-motion: reduce) { .stepv.now .sic { animation:none; } }
 .sbar { flex:1; height:3px; border-radius:2px; background:var(--tm-line); margin:0 2px 24px; min-width:26px; }
 .sbar.full { background:var(--tm-green); }
 .live-msg { margin-top:14px; font-size:14.5px; font-weight:600; }
@@ -650,8 +677,9 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .sheet-guide { margin:8px 0 13px; padding:10px 12px; border-radius:10px; background:var(--tm-amber-soft); color:#8A5A10; font-size:12.5px; line-height:1.5; }
 .cap-pages { display:flex; align-items:center; justify-content:center; gap:6px; margin:12px 0 2px; }
 .cap-pages button { min-width:34px; min-height:34px; border:1px solid var(--tm-line); border-radius:var(--tm-radius-md); background:var(--tm-white); color:var(--tm-ink2); font-family:inherit; font-size:13px; cursor:pointer; }
-.cap-pages button:hover:not(:disabled) { border-color:var(--tm-blue); color:var(--tm-blue-deep); }
+.cap-pages button:hover:not(:disabled, .current, [aria-disabled="true"]) { border-color:var(--tm-blue); color:var(--tm-blue-deep); }
 .cap-pages button.current { border-color:var(--tm-blue); background:var(--tm-blue); color:var(--tm-white); font-weight:700; }
+.cap-pages button:focus-visible { outline:2px solid var(--tm-blue-deep); outline-offset:2px; }
 .cap-pages button:disabled { background:var(--tm-fill); color:var(--tm-faint); cursor:default; }
 .cap-page-move { padding:0 10px; }
 .cap-page-gap { min-width:20px; text-align:center; color:var(--tm-faint); }
@@ -1085,7 +1113,6 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .win-refresh:disabled { cursor:default; opacity:.55; }
 .win-refresh.checking .ic { animation:connection-refresh-spin 1.2s linear infinite; }
 @keyframes connection-refresh-spin { to { transform:rotate(360deg); } }
-@media (prefers-reduced-motion:reduce) { .win-refresh.checking .ic { animation:none; } }
 .wizard-head { display:flex; align-items:flex-start; gap:12px; }
 .wizard-head h1 { flex:1; }
 .win-body { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding:20px 24px 28px; }
@@ -1249,7 +1276,6 @@ body:has(.shell) { background:var(--tm-window); }
 .hk-acc-tx small { font-size:13px; color:var(--tm-sub); }
 .hk-acc-btn .hk-acc-chev { flex:none; width:20px; height:20px; stroke:var(--tm-faint); transition:transform .2s; }
 .hk-acc.open .hk-acc-chev { transform:rotate(180deg); }
-@media (prefers-reduced-motion:reduce) { .hk-acc-btn .hk-acc-chev { transition:none; } }
 .hk-acc-body { display:none; border-top:1px solid var(--tm-line); padding:6px 18px 10px 80px; }
 .hk-acc.open .hk-acc-body { display:block; }
 .hk-acc-row { display:flex; align-items:center; flex-wrap:wrap; gap:4px 10px; min-height:44px; padding:6px 0; font-size:14.5px; cursor:pointer; border-bottom:1px solid var(--tm-line); }
@@ -1267,7 +1293,6 @@ body:has(.shell) { background:var(--tm-window); }
 .setup-run-track { display:inline-flex; gap:8px; white-space:nowrap; animation:setup-run 34s linear infinite; }
 .home-setup-bar:hover .setup-run-track, .home-setup-bar:focus-visible .setup-run-track { animation-play-state:paused; }
 @keyframes setup-run { to { transform:translateX(calc(-50% - 4px)); } }
-@media (prefers-reduced-motion:reduce) { .setup-run-track { animation:none; } }
 .setup-chip { display:inline-flex; align-items:center; gap:6px; height:28px; padding:0 11px; border-radius:14px; background:var(--tm-fill);
   font-size:12.5px; font-weight:600; color:var(--tm-ink2); }
 .setup-chip .ic { width:14px; height:14px; stroke:var(--tm-blue); }
@@ -1337,18 +1362,22 @@ body:has(.shell) { background:var(--tm-window); }
 .sch-keyok{display:block; margin-top:4px;}
 .sch-under{display:block; font-size:12px; color:var(--tm-sub); margin-top:2px;}
 .sch-listline{gap:10px; align-items:center; margin-bottom:12px;}
-.sch-listline .sub{flex:1; margin:0;}
+.setup-win .win-body .sch-listline > .sub{flex:1; margin:0;}
+.sch-listline > .btn-tonal:not(.youtube){background:var(--tm-white); color:var(--tm-ink); border-color:var(--tm-frame);}
+.sch-listline > .btn-tonal:not(.youtube):disabled{color:var(--tm-faint);}
 .sch-in{display:flex; flex-direction:column; gap:8px; margin:14px 0 12px;}
 .sch-ta{width:100%; box-sizing:border-box; border:1.5px solid var(--tm-frame); border-radius:11px; padding:10px 14px; font:inherit; font-size:14px; line-height:1.5; color:var(--tm-ink); resize:vertical;}
 .sch-btnrow{display:flex; justify-content:flex-end;}
 /* 내 정보: the school search box and its list */
 .sch-pick{position:relative;}
 .sch-pick .sch-pickbox{width:100%;}
+.sch-pick .sch-pickbox:focus{box-shadow:0 0 0 3px var(--tm-blue-soft);}
 .form-table:has(.sch-pick){overflow:visible;}
-.win-modal:has(.sch-drop:not([hidden])), .win-modal:has(.sch-drop:not([hidden])) .setup-main, .win-modal:has(.sch-drop:not([hidden])) .win-body{overflow:visible;}
-.sch-drop{position:absolute; left:0; right:0; top:44px; z-index:5; background:var(--tm-white); border:1px solid var(--tm-line); border-radius:12px; box-shadow:var(--tm-shadow-dialog); padding:6px;}
+.sch-drop{position:absolute; left:0; right:0; top:46px; z-index:5; background:var(--tm-white); border:1px solid var(--tm-line); border-radius:12px; box-shadow:var(--tm-shadow-dialog); padding:6px; overflow-wrap:anywhere;}
 .sch-drop-head{font-size:12.5px; color:var(--tm-sub); padding:4px 12px 6px; border-bottom:1px solid var(--tm-line); margin-bottom:4px;}
-.sch-drop-list{max-height:220px; overflow-y:auto;}
+.sch-drop-list{max-height:min(220px,25vh); overflow-y:auto; overscroll-behavior:contain;}
+.sch-drop-error{display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px; padding:8px; font-size:13px; line-height:1.6; color:var(--tm-sub);}
+.sch-drop-error b{color:var(--tm-ink);}
 .sch-drop-list .sch-drop-head{border-bottom:0;}
 .sch-opt{display:flex; align-items:center; justify-content:space-between; gap:12px; padding:8px 12px; border-radius:8px; font-size:14px; color:var(--tm-ink); cursor:pointer;}
 .sch-opt b{color:var(--tm-blue-deep);}
@@ -1362,6 +1391,7 @@ body:has(.shell) { background:var(--tm-window); }
 .sch-overlay .mg-dialog{position:relative;}
 .sch-popx{position:absolute; top:12px; right:12px;}
 .sch-modes{display:flex; flex-wrap:wrap; gap:6px;}
+.sch-modes .btn-tonal[aria-pressed="true"]{color:var(--tm-blue-deep); background:var(--tm-blue-soft); border-color:var(--tm-blue); cursor:default;}
 .sch-modes [aria-disabled="true"]{color:var(--tm-faint); cursor:default;}
 .sch-modedesc{margin:4px 0 2px; padding:0; list-style:none; font-size:13px; line-height:1.6; color:var(--tm-sub); word-break:keep-all;}
 .sch-modedesc li{padding:3px 0;} .sch-modedesc li.on{color:var(--tm-ink); font-weight:600;}
@@ -1385,9 +1415,45 @@ body:has(.shell) { background:var(--tm-window); }
 .sch-cell:focus{box-shadow:inset 0 0 0 2px var(--tm-blue);}
 .sch-sheet tr.bad td:not(.rn){background:var(--tm-amber-soft);}
 .sch-sheet tr.bad .sch-cell{color:var(--tm-amber-text);}
-.sch-sheetbad{margin:8px 0 0; font-size:12.5px; line-height:1.5; color:var(--tm-amber-text);}
+.sch-sheetbad{margin:8px 0 0; font-size:12.5px; line-height:1.5; color:var(--tm-amber-text); max-height:110px; overflow-y:auto;}
 .sch-sheetbad p{margin:0;}
+.sch-overlay .mg-btns[hidden]{display:none;}
+.sch-discard p{margin:14px 0 0; color:var(--tm-ink); font-size:14px; font-weight:600;}
 .sch-picks{max-height:318px; overflow-y:auto; margin:12px 0 0;}
 .sch-pickrow label{display:flex; align-items:center; gap:10px; width:100%; cursor:pointer;}
 .sch-pickrow input{flex:none; width:17px; height:17px; margin:0; accent-color:var(--tm-blue); cursor:pointer;}
 .sch-pickrow.on{background:var(--tm-blue-soft);}
+
+/* ONE-LINE-01 (owner 2026-12-12 「한 데이터라면, 한 줄에 다 들어가게 줄바꿈하지 않게 … 태블릿이든 휴대폰이든, 아니면 PC 앱이든」):
+   one setting, one row, one item stays on one line when it fits; it goes on to a next line only as far as the width needs. */
+/* the label column is as wide as its longest label (one line each), the values take the rest */
+.form-table th { width:1%; white-space:nowrap; }
+.google-role-fields .form-table th { white-space:normal; }
+.suffix, .cell-hint { white-space:nowrap; }
+/* a shown value and its note (학년도 · 한국 시간 기준으로 자동 적용) side by side */
+.form-table .field:not(:has(input, select, textarea, button)) { flex-direction:row; flex-wrap:wrap; align-items:baseline; column-gap:12px; row-gap:2px; }
+/* an accordion's name and what it holds, a service's name and its chosen list, on one line */
+.hk-acc-tx, .nameblock { flex-direction:row; flex-wrap:wrap; align-items:baseline; column-gap:10px; row-gap:2px; }
+
+/* SETUP-DESC-01 (owner 2026-12-12 「설명글이 제목 … 하고 붙어 있고, 그리고 그 아래에 … 공간이 좀 떠 있는 게 오히려 더 자연스러워」):
+   in the 기본 설정 window a screen's short description sits right under its title; the space goes below the description. */
+.setup-win .win-head { padding-bottom:2px; }
+.setup-win .win-body { padding-top:4px; }
+.setup-win .win-body > .page > :first-child:not(.sub):not(.banner) { margin-top:14px; }
+.setup-win .win-body .sub { margin-bottom:22px; }
+.setup-win .win-body .sub:has(+ .sub) { margin-bottom:2px; }
+/* One error line, the common amber banner (owner 2026-12-12 「딱 한 줄만 다른 색깔로 … 공통화」). */
+.setup-err { margin:0 0 16px; }
+.fill-center > .setup-err { margin:0; }
+/* An error on a screen with nothing else to show sits in the middle of the screen (owner 2026-12-12). */
+.win-body:has(#attendance-card .fill-center) { display:flex; flex-direction:column; }
+.win-body:has(#attendance-card .fill-center) > .page, .page :has(> .att-card-embed .fill-center),
+#attendance-card:has(.fill-center), #attendance-card .att-card-embed:has(.fill-center), #attendance-card .att-card-embed > div:has(.fill-center) { flex:1 1 auto; display:flex; flex-direction:column; }
+/* Calendar · Tasks (owner 2026-12-12 「1, 2가 너무 찌그러졌으니까 … 위아래로 놔」): each item's name above its choice box. */
+.google-role-fields .form-table, .google-role-fields .form-table tbody, .google-role-fields .form-table tr { display:block; width:100%; }
+.google-role-fields .form-table th, .google-role-fields .form-table td { display:block; width:auto; padding-left:0; padding-right:0; }
+.google-role-fields .form-table th { padding-bottom:6px; white-space:normal; }
+/* 동작 · 단축키 설정 had a sideways scroll of 7px (owner 2026-12-12 「좌우 스크롤이 생기지 않도록 좀 타이트하게만 잡아줘」):
+   the 기본 설정 window's form rows use a little less side padding. */
+.setup-win .form-table th { padding-left:12px; padding-right:12px; }
+.setup-win .form-table td { padding-left:10px; padding-right:12px; }

@@ -44,6 +44,9 @@ class ToolSpec:
 
 
 TOOLS = {
+    "timetable": ToolSpec(
+        kind="timetable", title="수업 시간표 관리", page="timetable-window.html",
+        icon="", app_id="BigSilverEduLab.TeacherManager.Timetable"),
     "attendance": ToolSpec(
         kind="attendance", title="출결관리", page="attendance-window.html",
         icon="attendance.ico", app_id="BigSilverEduLab.TeacherManager.Attendance"),

@@ -81,6 +81,7 @@
         cat: String(r.category || ''), kind: String(r.kind || ''), reason: String(r.reason || ''), period: String(r.period || ''),
         g: String(r.reportStatus || ''), h: String(r.attachmentStatus || ''), reminder: r.reminder || null, remUnknown: remUnknown(r.reminder),
         ai: !!r.aiInputId || r.source === 'ai' || r.source === 'intake', student: r.source === 'student', reportId: String(r.studentReportId || ''), source: String(r.source || ''), hasReport: !!r.reportDocId, docId: String(r.reportDocId || ''),
+        report: r.report || null,
         raw: r.raw || null, needsReview: !!r.needsReview, updatedBy: r.updatedBy || null, updatedAt: r.updatedAt || '', deletedAt: r.deletedAt || '',
         createdAt: String(r.createdAt || ''), imported: !!r.importedFrom
       };
@@ -237,13 +238,13 @@
       const first = g.rows[0], last = g.rows[g.rows.length - 1], abs = /결석/.test(first.kind);
       return Object.assign(g, { first, docId: (g.rows.find(r => r.docId) || {}).docId || '',
         when: first.date === last.date ? md(first.date) : md(first.date) + '~' + md(last.date),
-        what: first.cat + first.kind.replace(/^(질병|미인정|기타|인정)/, '') + (abs ? ' · ' + g.rows.length + '일' : first.period ? ' · ' + first.period : '') });
+        what: first.cat + first.kind.replace(/^(질병|미인정|기타|인정)/, '') + (abs ? ' · ' + new Set(g.rows.map(r => r.date)).size + '일' : first.period ? ' · ' + first.period : '') });
     });
   }
   /* REPORT-DOCS-NOW-01 (owner 2026-12-09 「그 페이지 들어가면 바로 독스가떠야지」): no preview. The report of the shown
      group is made as soon as the screen shows it (the steps of ReportsDialog: the folder if missing, then
-     /v1/data/reports for the group's rows), and the Google Docs editor opens when the sheet is read again. One try per
-     group and row versions: a refusal shows its reason and a [다시 만들기]; a lost answer is never sent again (C7). */
+     /v1/data/reports for the group's rows), and the Google Docs editor opens when the sheet is read again. A refusal
+     shows its reason and waits for [다시 만들기] or a correction. A lost answer is never sent again (C7). */
   // The send-log rows of this row's reminders, newest first. A row the server wrote since REMIND-LOG-ROW-01 names
   // its student and attendance rows (`remind`); an earlier one is found only as the row's current send (effectId).
   // Rows are never matched by name, text or time.
@@ -376,9 +377,46 @@
     applyMask(best); format(best);
     return mod;
   }
+  // Keep every preview group in its original order. A missing reply does not prove non-delivery.
+  // A later role is a separate request, so stop before starting it if the preceding part was interrupted.
+  async function sendPreviewParts(tokens, groups, request) {
+    const results = [];
+    let failed = null, stopped = false;
+    for (let i = 0; i < tokens.length; i++) {
+      const part = groups.filter(g => g.partIndex === i);
+      if (!part.length) continue;
+      if (stopped) {
+        for (const g of part) results.push({ label: g.target, kind: g.kind, role: g.role, phase: 'not-attempted' });
+        continue;
+      }
+      let reply;
+      try { reply = await request(tokens[i]); } catch (_) { reply = { status: 0, unknown: true }; }
+      const ok = reply && reply.status === 200, body = (reply && reply.body) || {};
+      const rows = ok && Array.isArray(body.results) ? body.results : [];
+      const refused = !ok && reply && !reply.unknown && ['PREVIEW_EXPIRED', 'PREVIEW_CHANGED', 'RESEND_NOT_ALLOWED'].includes(body.error);
+      if (!ok) failed = reply || { status: 0, unknown: true };
+      stopped = !ok || body.status === 'partial' || !!body.stopped || rows.length !== part.length;
+      part.forEach((g, j) => {
+        const row = rows[j];
+        results.push({ label: g.target, kind: g.kind, role: g.role,
+          ...(row || { phase: refused ? 'not-attempted' : 'DISPATCHED_OR_UNKNOWN' }) });
+      });
+    }
+    return { results, failed };
+  }
+  function sendSummary(results) {
+    const counts = new Map();
+    for (const x of results) {
+      const label = x.phase === 'CONFIRMED_RESULT' ? '보냄' : x.phase === 'CONFIRMED_REJECTED' ? '보내지 못함'
+        : ['not-attempted', 'skipped'].includes(x.phase) || (!x.phase && x.code === 'TEACHER_RATE_LIMIT') ? '아직 보내지 않음'
+        : x.phase === 'released' ? '보내지 않음' : x.phase === 'CLAIMED' ? '보내는 중' : '확인 필요';
+      counts.set(label, (counts.get(label) || 0) + 1);
+    }
+    return [...counts].map(([label, count]) => label + ' ' + count + '건').join(' · ');
+  }
   // Greeting rows keep the greeting record's states (sent, rejected, not-sent); show them in the same words as messages.
-  const LOG_RESULT = { sent: '보냄', rejected: '보내지 못함', 'not-sent': '보낼 예정', '대기': '보낼 예정', '발송중': '보내는 중', '실패': '보내지 못함', '성공': '보냄' };
-  const logTone = x => { const res = String(LOG_RESULT[x.result] || x.result || ''); return /^(성공|보냄)/.test(res) ? 'ok' : /^(보낼 예정|보내는 중)/.test(res) ? 'muted' : 'warn'; };
+  const LOG_RESULT = { sent: '보냄', rejected: '보내지 못함', 'not-sent': '받지 못했어요', '대기': '받지 못했어요', '발송중': '보내는 중', '실패': '보내지 못함', '성공': '보냄' };
+  const logTone = x => { const res = String(LOG_RESULT[x.result] || x.result || ''); return /^(성공|보냄)/.test(res) ? 'ok' : ['not-sent', '대기', '발송중'].includes(x.result) || res === '보내는 중' ? 'muted' : 'warn'; };
   const logNumber = x => { const m = /^(\d{1,3})번?\s*[^\d\s]/.exec(String(x.targetLabel || '')); return m ? Number(m[1]) : 1000; };
   /* SENT-LOG-BATCH-01 (owner 2026-12-04): a link, greeting or reminder press is one row too. The server gives the rows
      of one press the same batch.id; rows that share it, the row kind and the audience are one send, named after what
@@ -407,5 +445,5 @@
     });
     return out;
   }
-  window.TMAttCore = { spaceLabel, CATS, KINDS, PERIODS, DOCV, MONTHS, CAT_COLOR, WD, UNKNOWN_AFTER_MS, pad, isDateKey, ymd, dObj, iso, addDays, lastDayOf, monthEnd, ymAdd, dow, md, monOf, span, mondayOf, kst, lastHangul, josaRo, josaEul, calendarFor, prepare, isMenses, KIND_OF, reportOf, reportRivals, pairRivals, classLabelOf, periodNow, matchQ, cmpRows, sheetRows, sheetUndated, lastYmWithRows, summaryRows, buckets, neisMonth, NEIS_KINDS, NEIS_CATS, REPORT_KIND, reportGroups, remSends, QR_ECC_M, QR_BLOCKS_M, qrRawModules, qrDataBytes, qrMul, qrDivisor, qrRemainder, qrEncode, LOG_RESULT, logTone, logNumber, logBatch, LOG_BATCH_NAME, logBatchName, sendLogGroups };
+  window.TMAttCore = { spaceLabel, CATS, KINDS, PERIODS, DOCV, MONTHS, CAT_COLOR, WD, UNKNOWN_AFTER_MS, pad, isDateKey, ymd, dObj, iso, addDays, lastDayOf, monthEnd, ymAdd, dow, md, monOf, span, mondayOf, kst, lastHangul, josaRo, josaEul, calendarFor, prepare, isMenses, KIND_OF, reportOf, reportRivals, pairRivals, classLabelOf, periodNow, matchQ, cmpRows, sheetRows, sheetUndated, lastYmWithRows, summaryRows, buckets, neisMonth, NEIS_KINDS, NEIS_CATS, REPORT_KIND, reportGroups, remSends, QR_ECC_M, QR_BLOCKS_M, qrRawModules, qrDataBytes, qrMul, qrDivisor, qrRemainder, qrEncode, LOG_RESULT, logTone, logNumber, logBatch, LOG_BATCH_NAME, logBatchName, sendLogGroups, sendPreviewParts, sendSummary };
 })();

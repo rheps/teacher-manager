@@ -88,6 +88,9 @@
     declined: "학교 관리자를 받지 않았어요", answered: "답을 보냈어요", approved: "승인했어요", refusedToast: "승인하지 않았어요",
     handCancelled: "넘기기를 취소했어요", checkingKeys: "Google에 두 키를 확인하는 중이에요…",
     noOther: "학교 관리자를 넘겨받을 수 있는 등록된 선생님이 없어요.", chooseFail: "학교 선택을 저장하지 못했어요. 잠시 뒤 다시 해 주세요.",
+    trialOnly: "시범 운영 기간에는 중원고등학교에만 학교 관리자를 지정할 수 있어요.", duplicate: "같은 계정이 여러 번 입력됐어요. 이 계정은 한 줄만 남겨 주세요.", unknown: "결과를 확인하지 못했어요. 다시 시도하기 전에 선생님 명단을 확인해 주세요.",
+    unsent: "아직 보내지 않은 줄이에요.", updated: "선생님 {count}명의 이름을 수정했어요.", discard: "창을 닫으면 입력한 {count}줄이 사라져요.",
+    readAgain: "다시 읽기", pickFailed: "학교 목록을 읽지 못했어요.", pickKept: "기존 학교 정보는 그대로 유지돼요.",
   };
   // SCHOOL-ADMIN-11/12 lines: mockup v7 (Papago'd there) and .superpowers/korean-quality/2026-12-11-school-admin-12.
   const M = {
@@ -133,7 +136,7 @@
     SCHOOL_ADMIN_HAND_OVER_FIRST: T.moveBlock, SCHOOL_DIRECTORY_EMPTY: N.dirEmpty, NEIS_KEY_MISSING: N.neisMissing,
     NEIS_READ_INCOMPLETE: N.neisIncomplete, FEEDBACK_EMPTY: N.fbEmpty, FEEDBACK_TOO_LONG: N.fbTooLong,
     SCHOOL_UNREADABLE: N.readFail, SCHOOL_MODE_NOT_READY: M.modeOnLater, SCHOOL_OFF: M.forcedOff,
-    SCHOOL_ADMIN_GONE: N.appGone, SCHOOL_CHOICE_GONE: N.appGone,
+    SCHOOL_ADMIN_GONE: N.appGone, SCHOOL_CHOICE_GONE: N.appGone, SCHOOL_TRIAL_ONLY: N.trialOnly,
   }[code] || (typeof AI_KEY_REFUSALS === "object" && AI_KEY_REFUSALS[code]) || "");
   const failText = reply => {
     const code = String(reply?.body?.error || "");
@@ -208,7 +211,10 @@
     SC.dir = { phase: "pending" };
     const reply = await send("/v1/data/schools/directory", {});
     if (context !== googleListContext()) return null;
-    SC.dir = reply?.status === 200 ? { phase: "ready", data: reply.body } : { phase: "failed", reply };
+    const schools = reply?.body?.schools;
+    const ready = reply?.status === 200 && Array.isArray(schools)
+      && schools.every(row => typeof row?.name === "string" && typeof row.code === "string");
+    SC.dir = ready ? { phase: "ready", data: reply.body } : { phase: "failed", reply };
     return SC.dir;
   }
   // The admin screen when this account is its school's admin; the teacher screen otherwise.
@@ -295,6 +301,8 @@
     html += meTable(data);
     const card = data.school;
     if (!card) return html;
+    if (card.trialBlocked) return html + `<div class="panel sch-card"><div class="row"><span class="nameblock"><small>${esc(N.trialOnly)}</small></span>`
+      + `<span class="row-actions"><button type="button" class="btn" disabled>${esc(T.applyBtn)}</button></span></div></div>`;
     const app = data.application && data.application.school === card.code ? data.application : null;
     const waiting = app && ["waiting-owner", "waiting-current", "current-declined"].includes(app.state);
     let left;
@@ -377,7 +385,7 @@
       ? `<table class="sch-tbl"><thead><tr><th>${esc(T.colName)}</th><th>${esc(T.colAccount)}</th><th>${esc(T.colAdded)}</th><th>${esc(T.colBy)}</th><th></th></tr></thead><tbody>${trs}</tbody></table>${pager}`
       : `<p class="sub">${esc(N.teachersNone)}</p>`;
     const teachers = `<div class="panel sch-card"><div class="row"><span class="nameblock"><b>${esc(T.teachers)}</b><small>${data.teachers.length}명</small></span>`
-      + `<span class="row-actions"><button type="button" class="btn" data-action="school-add-open">${esc(T.addBtn)}</button></span></div>${table}</div>`;
+      + `<span class="row-actions">${S.google?.timetable && isGoogleReady(S.google) ? '<button type="button" class="btn-tonal" data-action="open-timetable" data-tab="people">수업계(일과계) 선택</button>' : ''}<button type="button" class="btn" data-action="school-add-open">${esc(T.addBtn)}</button></span></div>${table}</div>`;
     const declined = Boolean(data.handover?.declined);
     const wait = data.handover
       ? `<div class="row sch-line"><span class="nameblock"><span>${declined ? badge("y", fill(M.declinedTitle, { "이예시": data.handover.name })) : badge("n", fill(T.giveWait, { "이예시": data.handover.name }))}</span><small>${esc(data.handover.name)} · ${esc(data.handover.email)}</small></span>`
@@ -432,8 +440,8 @@
       if (row.state === "approved") act = badge("g", T.eApproved);
       else if (row.state === "refused") act = badge("n", T.notApproved);
       else {
-        const off = row.state !== "waiting-owner";
-        act = `<span class="sch-act"><button type="button" class="btn-tonal" data-action="school-approve" data-id="${esc(row.id)}"${off ? ` disabled title="${esc(T.ownOff)}"` : ""}>${esc(T.eApprove)}</button>`
+        const off = row.trialBlocked ? N.trialOnly : row.state !== "waiting-owner" ? T.ownOff : "";
+        act = `<span class="sch-act"><button type="button" class="btn-tonal" data-action="school-approve" data-id="${esc(row.id)}"${off ? ` disabled title="${esc(off)}"` : ""}>${esc(T.eApprove)}</button>`
           + moreMenuHtml(`<button type="button" class="att-mi" role="menuitem" data-action="school-refuse" data-id="${esc(row.id)}">${esc(T.eRefuse)}</button>`) + `</span>`;
       }
       const where = row.where ? `<small class="sch-small">${esc([row.where.kind, shortOffice(row.where.office)].filter(Boolean).join(" · "))}</small>` : "";
@@ -466,11 +474,12 @@
     const offered = Array.isArray(data.modesOffered) ? data.modesOffered : [];
     const button = (value, label) => {
       const off = !offered.includes(value);
-      return `<button type="button" class="${now === value ? "btn" : "btn-tonal"}" data-action="school-mode" data-mode="${value}"`
-        + `${off ? ` aria-disabled="true" title="${esc(M.modeOnLater)}" data-why="${esc(M.modeOnLater)}"` : ""}${now === value ? ' aria-pressed="true"' : ""}>${esc(label)}</button>`;
+      return `<button type="button" class="btn-tonal" data-action="school-mode" data-mode="${value}" aria-pressed="${now === value}"`
+        + `${off ? ` aria-disabled="true" title="${esc(M.modeOnLater)}" data-why="${esc(M.modeOnLater)}"` : ""}>${now === value ? '<span aria-hidden="true">✓</span>' : ""}${esc(label)}</button>`;
     };
     return `<div class="panel sch-card"><div class="row"><span class="nameblock"><b>${esc(M.modeTitle)}</b></span>`
-      + `<span class="row-actions sch-modes">${button("off", M.modeOff)}${button("trial", M.modeTrial)}${button("on", M.modeOn)}</span></div>`
+      + `<span class="row-actions sch-modes" role="group" aria-label="${esc(M.modeTitle)}" aria-describedby="sch-mode-hint">${button("off", M.modeOff)}${button("trial", M.modeTrial)}${button("on", M.modeOn)}</span></div>`
+      + `<small class="sch-faint" id="sch-mode-hint">사용 가능한 다른 항목을 누르면 변경을 요청해요.</small>`
       + `<ul class="sch-modedesc"><li${now === "off" ? ' class="on"' : ""}>${esc(M.modeOffDesc)}</li><li${now === "trial" ? ' class="on"' : ""}>${esc(M.modeTrialDesc)}</li>`
       + `<li${now === "on" ? ' class="on"' : ""}>${esc(M.modeOnDesc)} <span class="sch-faint">${esc(M.modeOnLater)}</span></li></ul></div>`;
   }
@@ -514,7 +523,14 @@
       if (button.dataset.pop === "x") { close(); return; }
       onClick(button.dataset.pop, button, overlay, close);
     });
-    overlay.addEventListener("keydown", event => { if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); close(); } });
+    overlay.addEventListener("keydown", event => {
+      if (event.key !== "Escape") return;
+      event.stopPropagation();
+      if (event.isComposing) return;
+      event.preventDefault();
+      if (overlay.querySelector(".sch-sheet")) overlay.querySelector('[data-pop="cancel"]').click();
+      else close();
+    });
     document.body.appendChild(overlay);
     requestAnimationFrame(() => overlay.querySelector("input, textarea, [data-pop]")?.focus());
     return overlay;
@@ -535,7 +551,7 @@
 
   function applyPopup() {
     const data = SC.mine?.data;
-    if (!data?.school) return;
+    if (!data?.school || data.school.trialBlocked) return;
     const title = fill(T.applyTitle, { "청람고등학교": data.school.name });
     const overlay = popup(`<h2>${esc(title)}</h2><p class="mg-say">${esc(T.applyBody)}</p><p class="mg-say">${esc(T.applyKeys)}</p>${keyLink()}`
       + `<div class="sch-dlgkeys">${keyBoxes()}</div><div class="sch-popnote"></div>`
@@ -639,67 +655,176 @@
       }
       if (what !== "add") return;
       const reply = await send("/v1/data/schools/teachers-add", { rows: [{ name: row.name, email: row.email }] });
-      if (reply?.status === 200 && reply.body.added === 1) {
+      if (!lost(reply) && reply.status === 200 && teacherResult(reply.body, 1) && !reply.body.refused.length) {
         button.closest("tr")?.remove();
-        showToast(fill(T.added, { "12명": "1명" }));
+        showToast(teacherSummary(reply.body.added, reply.body.updated));
         if (!el.querySelector("tbody tr")) close();
       } else {
-        popNote(el, lost(reply) ? N.unconfirmed : reply?.status === 200 ? rowReason(reply.body.refused[0]?.reason) : failText(reply), true);
-        if (!lost(reply)) button.disabled = false;
+        const unknown = lost(reply) || (reply?.status === 200 && !teacherResult(reply.body, 1));
+        popNote(el, unknown ? N.unknown : reply?.status === 200 ? rowReason(reply.body.refused[0]?.reason) : failText(reply), true);
+        if (!unknown) button.disabled = false;
       }
       await load("admin");
       await load("mine");
     });
   }
   const rowReason = reason => ({ "not-goedu": T.rowOnlyGoedu, "bad-email": N.rowBadEmail, "no-name": N.rowNoName,
-    "admin-elsewhere": N.rowAdminElsewhere, "member-elsewhere": N.rowMemberElsewhere }[reason] || "");
+    "admin-elsewhere": N.rowAdminElsewhere, "member-elsewhere": N.rowMemberElsewhere, duplicate: N.duplicate }[reason] || "");
+  // Only a complete partition of the request can authorize clearing its cells. Older servers
+  // returned just added and refused. Do not interpret a missing or repeated refusal as success.
+  function teacherResult(body, size) {
+    if (!body || !Array.isArray(body.refused)) return false;
+    const { added, updated = 0, unchanged = 0, refused } = body;
+    return [added, updated, unchanged].every(n => Number.isInteger(n) && n >= 0)
+      && added + updated + unchanged + refused.length === size
+      && refused.every(r => Number.isInteger(r?.index) && r.index >= 0 && r.index < size && rowReason(r.reason))
+      && new Set(refused.map(r => r.index)).size === refused.length;
+  }
+  const teacherSummary = (added, updated) => [
+    added && fill(T.added, { "12명": `${added}명` }),
+    updated && N.updated.replace("{count}", String(updated)),
+  ].filter(Boolean).join(" ") || T.keySaved;
 
   // 5-1: a sheet with exactly two columns, typed or pasted from Excel (tab-separated lines).
   function addPopup() {
     const rows = 9;
+    const context = googleListContext(), school = SC.admin?.data?.school?.code;
+    let busy = false, unknown = [], lastFocus = null;
+    const clear = row => row.tr.querySelectorAll("input").forEach(input => { input.value = ""; });
+    const issues = new Map();
+    function explain() {
+      const groups = [];
+      for (const [index, text] of [...issues].sort(([a], [b]) => a - b)) {
+        const prev = groups[groups.length - 1];
+        if (prev && prev.end === index && prev.text === text) prev.end++;
+        else groups.push({ start: index + 1, end: index + 1, text });
+      }
+      overlay.querySelector(".sch-sheetbad").innerHTML = groups.map(({ start, end, text }) => {
+        const number = start === end ? String(start) : `${start}–${end}`;
+        return `<p>${esc(fill(T.rowBad, { "3": number, "goedu.kr 계정만 추가할 수 있어요.": text }))}</p>`;
+      }).join("");
+    }
+    function mark(row, text) {
+      row.tr.classList.toggle("bad", !!text);
+      if (text) issues.set(row.index, text);
+      else issues.delete(row.index);
+    }
     const line = i => `<tr><td class="rn">${i + 1}</td><td><input class="sch-cell" name="sname-${i}" aria-label="${esc(T.colName)} ${i + 1}"></td>`
       + `<td><input class="sch-cell" name="smail-${i}" aria-label="${esc(T.colGoedu)} ${i + 1}"></td></tr>`;
     const overlay = popup(`<h2>${esc(T.addTitle)}</h2><p class="mg-say">${esc(T.addNote)}</p>`
       + `<div class="sch-sheet"><table><colgroup><col class="c-rn"><col class="c-name"><col></colgroup>`
       + `<thead><tr><th class="rn"></th><th>${esc(T.colName)}</th><th>${esc(T.colGoedu)}</th></tr></thead><tbody>${Array.from({ length: rows }, (_, i) => line(i)).join("")}</tbody></table></div>`
-      + `<div class="sch-sheetbad"></div><div class="mg-btns"><button type="button" class="btn-quiet" data-pop="cancel">취소</button><button type="button" class="btn" data-pop="ok">${esc(T.add)}</button></div>`,
+      + `<div class="sch-sheetbad" role="status"></div><div class="sch-popnote"></div>`
+      + `<div class="mg-btns"><button type="button" class="btn-quiet" data-pop="cancel">취소</button><button type="button" class="btn" data-pop="ok">${esc(T.add)}</button></div>`
+      + `<div class="sch-discard" hidden><p id="sch-discard-note" role="alert"></p><div class="mg-btns"><button type="button" class="btn-quiet" data-pop="discard">입력 버리기</button>`
+      + `<button type="button" class="btn" data-pop="keep" aria-describedby="sch-discard-note">계속 편집</button></div></div>`,
     T.addTitle, async (what, button, el, close) => {
-      if (what === "cancel") return close();
-      if (what !== "ok") return;
+      if (busy || googleListContext() !== context) return;
+      const confirm = el.querySelector(".sch-discard"), actions = el.querySelector(".mg-btns");
+      const sheet = el.querySelector(".sch-sheet");
+      if (!confirm.hidden) {
+        if (what === "discard") return close();
+        confirm.hidden = true;
+        sheet.inert = actions.hidden = false;
+        lastFocus?.focus();
+        return;
+      }
       const trs = [...el.querySelectorAll(".sch-sheet tbody tr")];
       const filled = trs.map((tr, index) => ({ tr, index, name: tr.querySelector('input[name^="sname-"]').value.trim(), email: tr.querySelector('input[name^="smail-"]').value.trim() }))
         .filter(row => row.name || row.email);
-      if (!filled.length) return;
-      button.disabled = true;
-      let added = 0, bad = [], unknown = false;
-      for (let start = 0; start < filled.length; start += 100) {
-        const part = filled.slice(start, start + 100);
-        const reply = await send("/v1/data/schools/teachers-add", { rows: part.map(row => ({ name: row.name, email: row.email })) });
-        if (reply?.status !== 200) {
-          if (lost(reply)) unknown = true;
-          else bad.push(...part.map(row => ({ row, text: failText(reply) })));
-          if (unknown) break;
-          continue;
-        }
-        added += reply.body.added;
-        const refusedAt = new Map(reply.body.refused.map(r => [r.index, r.reason]));
-        part.forEach((row, i) => {
-          if (refusedAt.has(i)) bad.push({ row, text: rowReason(refusedAt.get(i)) });
-          else { row.tr.querySelectorAll("input").forEach(input => { input.value = ""; }); }
-        });
+      if (what === "cancel") {
+        if (!filled.length) return close();
+        lastFocus = document.activeElement;
+        confirm.querySelector("p").textContent = N.discard.replace("{count}", String(filled.length));
+        sheet.inert = actions.hidden = true;
+        confirm.hidden = false;
+        confirm.querySelector('[data-pop="keep"]').focus();
+        return;
       }
-      trs.forEach(tr => tr.classList.remove("bad"));
-      bad.forEach(item => item.row.tr.classList.add("bad"));
-      const lines = bad.map(item => fill(T.rowBad, { "3": String(item.row.index + 1), "goedu.kr 계정만 추가할 수 있어요.": item.text }));
-      el.querySelector(".sch-sheetbad").innerHTML = lines.map(text => `<p>${esc(text)}</p>`).join("");
-      if (added) showToast(fill(T.added, { "12명": `${added}명` }));
-      if (unknown) { close(); showToast(N.unconfirmed); }
-      else if (!bad.length) close();
-      button.disabled = false;
-      await load("admin");
+      if (what !== "ok" || !filled.length) return;
+      const current = () => el.isConnected && googleListContext() === context && SC.admin?.data?.school?.code === school;
+      if (!current()) return;
+      popNote(el, "");
+      const inputs = [...sheet.querySelectorAll("input")];
+      const cancel = actions.querySelector('[data-pop="cancel"]');
+      busy = cancel.disabled = button.disabled = true;
+      inputs.forEach(input => { input.readOnly = true; });
+      try {
+        // A lost reply switches the primary action to a read. Only a fresh admin list for
+        // this school can resolve those rows, and the read itself never resends the draft.
+        if (unknown.length) {
+          const read = await load("admin");
+          if (!current()) return;
+          if (read?.phase !== "ready" || !Array.isArray(read.data?.teachers)
+            || !read.data.teachers.every(row => typeof row?.email === "string" && typeof row.name === "string")) {
+            popNote(el, N.unknown, true);
+            return;
+          }
+          const names = new Map(read.data.teachers.map(row => [row.email.toLowerCase(), row.name]));
+          unknown.forEach(row => {
+            if (names.get(row.email.toLowerCase()) === row.name.replace(/\s+/g, " ")) clear(row);
+            mark(row, "");
+          });
+          unknown = [];
+          explain();
+          if (inputs.every(input => !input.value.trim())) { showToast(T.keySaved); close(); }
+          return;
+        }
+        const counts = new Map();
+        for (const row of filled) {
+          const email = row.email.toLowerCase();
+          if (email) counts.set(email, (counts.get(email) || 0) + 1);
+        }
+        issues.clear();
+        trs.forEach(tr => tr.classList.remove("bad"));
+        const ready = filled.filter(row => {
+          if (!row.email || counts.get(row.email.toLowerCase()) === 1) return true;
+          mark(row, N.duplicate);
+          return false;
+        });
+        let added = 0, updated = 0;
+        for (let start = 0; start < ready.length; start += 100) {
+          const part = ready.slice(start, start + 100);
+          const reply = await send("/v1/data/schools/teachers-add", { rows: part.map(row => ({ name: row.name, email: row.email })) });
+          if (!current()) return;
+          if (lost(reply) || reply.status !== 200 || !teacherResult(reply.body, part.length)) {
+            if (lost(reply) || reply?.status === 200) unknown = part;
+            const reason = unknown.length ? N.unknown : failText(reply);
+            part.forEach(row => mark(row, reason));
+            ready.slice(start + part.length).forEach(row => mark(row, N.unsent));
+            break;
+          }
+          added += reply.body.added;
+          updated += reply.body.updated || 0;
+          const refusedAt = new Map(reply.body.refused.map(r => [r.index, r.reason]));
+          part.forEach((row, i) => {
+            if (refusedAt.has(i)) mark(row, rowReason(refusedAt.get(i)));
+            else clear(row);
+          });
+        }
+        explain();
+        if (added || updated || !issues.size) showToast(teacherSummary(added, updated));
+        if (!issues.size) close();
+        else el.querySelector("tr.bad input")?.focus();
+        if (ready.length && !unknown.length) await load("admin");
+      } finally {
+        busy = cancel.disabled = button.disabled = false;
+        inputs.forEach(input => { input.readOnly = !!unknown.length; });
+        button.textContent = unknown.length ? N.readAgain : T.add;
+        if (el.isConnected && unknown.length) button.focus();
+      }
+    });
+    overlay.addEventListener("keydown", event => {
+      if (event.key !== "Tab") return;
+      const controls = overlay.querySelectorAll(".sch-sheet:not([inert]) input, .mg-btns:not([hidden]) button:not(:disabled):not(.sch-discard[hidden] *)");
+      const first = controls[0], last = controls[controls.length - 1];
+      if (!first || event.target !== (event.shiftKey ? first : last)) return;
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
     });
     overlay.addEventListener("paste", event => {
       const cell = event.target?.closest?.(".sch-cell");
+      if (cell?.readOnly) { event.preventDefault(); return; }
       const text = event.clipboardData?.getData("text") || "";
       if (!cell || !/[\t\n]/.test(text)) return;
       event.preventDefault();
@@ -710,7 +835,7 @@
         const index = startRow + r;
         while (tbody.children.length <= index) {
           const i = tbody.children.length;
-          tbody.insertAdjacentHTML("beforeend", `<tr><td class="rn">${i + 1}</td><td><input class="sch-cell" name="sname-${i}" aria-label="${esc(T.colName)} ${i + 1}"></td><td><input class="sch-cell" name="smail-${i}" aria-label="${esc(T.colGoedu)} ${i + 1}"></td></tr>`);
+          tbody.insertAdjacentHTML("beforeend", line(i));
         }
         cols.slice(0, 2 - startCol).forEach((value, c) => {
           const name = (startCol + c === 0 ? "sname-" : "smail-") + index;
@@ -817,7 +942,11 @@
       const reply = await send("/v1/data/schools/mode-set", { mode: value });
       if (reply?.status === 200) {
         showToast(M.modeSaved);
-        if (S.google) S.google = { ...S.google, schoolMode: reply.body.mode, schoolFeatures: reply.body.mode === "trial" || reply.body.mode === "on" };
+        if (S.google) {
+          const enabled = ["trial", "on"].includes(reply.body.mode);
+          adoptGoogleStatus({ ...S.google, schoolMode: reply.body.mode, schoolFeatures: enabled, timetable: enabled && S.google.timetable === true });
+          checkGoogleOnReturn().catch(reportBackgroundFailure);
+        }
         render();
       } else showToast(lost(reply) ? N.unconfirmed : failText(reply));
       await load("owner");
@@ -949,29 +1078,49 @@
     const error = typeof fieldError === "function" ? fieldError("학교명") : "";
     const note = error ? `<span class="field-error">${esc(error)}</span>` : SC.pickNote ? `<span class="hint ${SC.pickNote.warn ? "sch-warnhint" : ""}">${esc(SC.pickNote.text)}</span>` : `<span class="hint">${esc(T.pickHint)}</span>`;
     return `<div class="field sch-pick${error ? " has-error" : ""}"><input type="hidden" name="학교명" value="${esc(value || "")}">`
-      + `<input type="text" class="sch-pickbox" name="school-search" value="${esc(value || "")}" placeholder="${esc(T.pickPh)}" aria-label="학교 이름" autocomplete="off"${error ? ' aria-invalid="true"' : ""}${disabled ? " disabled" : ""}>`
-      + `<div class="sch-drop" role="listbox" hidden></div>${note}</div>`;
+      + `<input type="text" class="sch-pickbox" name="school-search" value="${esc(value || "")}" placeholder="${esc(T.pickPh)}" aria-label="학교 이름" role="combobox" aria-expanded="false" aria-autocomplete="list" autocomplete="off"${error ? ' aria-invalid="true"' : ""}${disabled ? " disabled" : ""}>`
+      + `<div class="sch-drop" hidden></div>${note}</div>`;
   }
   const ownerBanner = () => (SC.movedBanner ? `<div class="banner ok sch-owner"><span>${esc(T.ownerSentence)}</span></div>` : "");
+  function closeDrop(drop) {
+    const box = drop.parentElement.querySelector(".sch-pickbox");
+    drop.hidden = true;
+    box.setAttribute("aria-expanded", "false");
+    box.removeAttribute("aria-controls");
+    box.removeAttribute("aria-activedescendant");
+    box.value = drop.parentElement.querySelector('input[name="학교명"]').value;
+  }
   function drawDrop(box) {
     const drop = box.parentElement.querySelector(".sch-drop");
     if (!drop) return;
     const dir = SC.dir;
-    if (!dir || dir.phase === "pending") { drop.innerHTML = `<div class="sch-drop-head">확인 중…</div>`; drop.hidden = false; return; }
-    if (dir.phase === "failed") { drop.innerHTML = `<div class="sch-drop-head">${esc(dir.reply?.body?.error === "SCHOOL_DIRECTORY_EMPTY" ? N.dirEmpty : N.readFail)}</div>`; drop.hidden = false; return; }
+    drop.hidden = false;
+    box.setAttribute("aria-expanded", "true");
+    box.removeAttribute("aria-activedescendant");
+    box.removeAttribute("aria-controls");
+    if (!dir || dir.phase === "pending") { drop.innerHTML = `<div class="sch-drop-head" role="status">확인 중…</div>`; return; }
+    if (dir.phase === "failed") {
+      const reason = dir.reply?.body?.error === "SCHOOL_DIRECTORY_EMPTY" ? N.dirEmpty : N.pickFailed;
+      drop.innerHTML = `<div class="sch-drop-error"><span role="status"><b>${esc(reason)}</b><br>${esc(N.pickKept)}</span>`
+        + `<button type="button" class="btn-tonal" data-school-retry>${esc(N.readAgain)}</button></div>`;
+      drop.scrollIntoView({ block: "nearest" });
+      return;
+    }
     const text = box.value.trim();
     const all = dir.data.schools;
     const hits = text ? all.filter(row => row.name.includes(text)) : all;
     const head = text ? fill(T.pickFound, { "청람": text, "3곳": `${hits.length}곳` }) : fill(T.pickAll, { "2,682": all.length.toLocaleString("en-US") });
     const shown = hits;
-    drop.innerHTML = `<div class="sch-drop-head">${esc(head)}</div><div class="sch-drop-list">`
+    drop.innerHTML = `<div class="sch-drop-head" role="status" id="sch-results-title">${esc(head)}</div><div class="sch-drop-list" role="listbox" id="sch-results" aria-labelledby="sch-results-title">`
       + (shown.length ? shown.map((row, i) => {
         const at = text ? row.name.indexOf(text) : -1;
         const label = at >= 0 ? `${esc(row.name.slice(0, at))}<b>${esc(text)}</b>${esc(row.name.slice(at + text.length))}` : esc(row.name);
         const meta = [row.kind, shortOffice(row.office)].filter(Boolean).join(" · ");
-        return `<div class="sch-opt${i === 0 ? " on" : ""}" role="option" data-code="${esc(row.code)}" data-name="${esc(row.name)}"><span>${label}</span><small>${esc(meta)}</small></div>`;
+        return `<div class="sch-opt${i === 0 ? " on" : ""}" role="option" id="sch-opt-${i}" aria-selected="${i === 0}" data-code="${esc(row.code)}" data-name="${esc(row.name)}"><span>${label}</span><small>${esc(meta)}</small></div>`;
       }).join("") : `<div class="sch-drop-head">${esc(T.pickNone)}</div>`) + `</div>`;
-    drop.hidden = false;
+    box.setAttribute("aria-controls", "sch-results");
+    if (shown.length) box.setAttribute("aria-activedescendant", "sch-opt-0");
+    drop.scrollIntoView({ block: "nearest" });
   }
   async function pick(code, name) {
     const box = document.querySelector(".sch-pickbox"), hidden = document.querySelector('.sch-pick input[name="학교명"]');
@@ -995,48 +1144,88 @@
   document.addEventListener("focusin", event => {
     const box = event.target;
     if (!box?.classList?.contains("sch-pickbox")) return;
+    if (!SC.dir) readPicker();
     drawDrop(box);
-    if (!SC.dir || SC.dir.phase === "failed") loadDir().then(() => { if (document.activeElement === box) drawDrop(box); }).catch(reportBackgroundFailure);
+  });
+  function readPicker() {
+    loadDir().then(dir => {
+      const box = document.activeElement;
+      if (dir && box?.classList?.contains("sch-pickbox") && !box.parentElement.querySelector(".sch-drop").hidden) drawDrop(box);
+    }).catch(reportBackgroundFailure);
+  }
+  document.addEventListener("click", event => {
+    const retry = event.target?.closest?.("[data-school-retry]");
+    if (retry) {
+      const box = retry.closest(".sch-pick").querySelector(".sch-pickbox");
+      readPicker();
+      box.focus();
+      return;
+    }
+    const box = event.target;
+    if (box?.classList?.contains("sch-pickbox") && box.parentElement.querySelector(".sch-drop").hidden) drawDrop(box);
   });
   document.addEventListener("input", event => { if (event.target?.classList?.contains("sch-pickbox")) drawDrop(event.target); });
   document.addEventListener("keydown", event => {
-    const box = event.target;
-    if (!box?.classList?.contains("sch-pickbox")) return;
-    const drop = box.parentElement.querySelector(".sch-drop");
+    if (event.key === "Escape" && !event.target?.closest?.(".sch-overlay")) {
+      const sheet = document.querySelector(".sch-overlay:has(.sch-sheet)");
+      if (sheet) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!event.isComposing) sheet.querySelector('[data-pop="cancel"]').click();
+        return;
+      }
+    }
+    const field = event.target?.closest?.(".sch-pick");
+    if (!field) return;
+    if (event.isComposing) { if (event.key === "Escape") event.stopPropagation(); return; }
+    const box = field.querySelector(".sch-pickbox"), drop = field.querySelector(".sch-drop");
+    if (event.key === "Escape" && !drop.hidden) {
+      event.preventDefault();
+      event.stopPropagation();
+      box.focus();
+      closeDrop(drop);
+      return;
+    }
+    if (event.target !== box) return;
+    if (drop.hidden) {
+      if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); drawDrop(box); }
+      return;
+    }
+    if (!["ArrowDown", "ArrowUp", "Enter"].includes(event.key)) return;
     const opts = [...(drop?.querySelectorAll(".sch-opt") || [])];
     const at = opts.findIndex(opt => opt.classList.contains("on"));
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       const next = Math.max(0, Math.min(opts.length - 1, at + (event.key === "ArrowDown" ? 1 : -1)));
-      opts.forEach((opt, i) => opt.classList.toggle("on", i === next));
+      if (opts[at]) { opts[at].classList.remove("on"); opts[at].setAttribute("aria-selected", "false"); }
+      if (opts[next]) {
+        opts[next].classList.add("on");
+        opts[next].setAttribute("aria-selected", "true");
+        box.setAttribute("aria-activedescendant", opts[next].id);
+      }
       opts[next]?.scrollIntoView({ block: "nearest" });
     } else if (event.key === "Enter" && opts[at]) {
       event.preventDefault();
-      drop.hidden = true;
+      closeDrop(drop);
       pick(opts[at].dataset.code, opts[at].dataset.name).catch(reportBackgroundFailure);
-    } else if (event.key === "Escape" && drop && !drop.hidden) {
-      event.preventDefault();
-      event.stopPropagation();
-      drop.hidden = true;
     }
-  });
+  }, true);
   document.addEventListener("mousedown", event => {
     const opt = event.target?.closest?.(".sch-opt");
     if (opt) {
       event.preventDefault();
-      opt.closest(".sch-drop").hidden = true;
+      closeDrop(opt.closest(".sch-drop"));
       pick(opt.dataset.code, opt.dataset.name).catch(reportBackgroundFailure);
       return;
     }
-    if (!event.target?.closest?.(".sch-pick")) document.querySelectorAll(".sch-drop").forEach(drop => { drop.hidden = true; });
+    if (!event.target?.closest?.(".sch-pick")) document.querySelectorAll(".sch-drop:not([hidden])").forEach(closeDrop);
   });
   // The visible box is a search box: leaving it puts back the saved name, so free text is never saved.
   document.addEventListener("focusout", event => {
-    const box = event.target;
-    if (!box?.classList?.contains("sch-pickbox")) return;
+    const field = event.target?.closest?.(".sch-pick");
+    if (!field) return;
     setTimeout(() => {
-      const hidden = document.querySelector('.sch-pick input[name="학교명"]');
-      if (document.activeElement !== box && hidden) box.value = hidden.value;
+      if (field.isConnected && !field.contains(document.activeElement)) closeDrop(field.querySelector(".sch-drop"));
     }, 0);
   });
 

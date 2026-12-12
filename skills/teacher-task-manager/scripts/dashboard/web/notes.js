@@ -106,18 +106,19 @@ const accountUiEpoch = 0;
    order, or why they cannot be merged), shows the confirm window, and only then asks for the merge; the helper
    removes what the picked notes registered and registers the merged note (capture_merge). */
 const MERGE_SAY = "선생님이 서로 연관된다고 판단한 여러 쪽지의 내용을 통합할 때 사용하는 기능입니다. 이미 Google Calendar나 Tasks에 등록한 내용은 삭제되고 통합한 내용을 새롭게 등록합니다.";
-const MERGE_NEED = "쪽지를 두 개 이상 골라 주세요";
+const MERGE_NEED = "쪽지를 2개 이상 골라 주세요.";
 function mergeNo(no) { return `<span class="mg-no">${esc(no)}</span>`; }
-function mergeButtonHtml() {
-  const can = S.capPicks.size >= 2;
-  return `<span class="mg-acts"><button type="button" class="btn mg-merge" data-action="cap-merge" data-busy-text="확인 중" title="${can ? "" : MERGE_NEED}"${can ? "" : " disabled"}>통합</button></span>`;
-}
-// The picks are counted in the list head; [통합] in its [더보기] reads them when the menu opens.
+// Update both the visible explanation and the button without moving focus off the checkbox.
 function syncMergeButton() {
-  const count = root().querySelector(".nt-selcnt");
-  if (count) count.textContent = S.capPicks.size ? `${S.capPicks.size}개 선택` : "";
   const button = root().querySelector(".nt-merge");
-  if (button) { const off = S.capPicks.size < 2; button.setAttribute("aria-disabled", off ? "true" : "false"); button.title = off ? MERGE_NEED : ""; }
+  const hint = root().querySelector(".nt-selcnt");
+  if (!button || !hint) return;
+  const count = S.capPicks.size;
+  const available = !S.capsError && S.caps?.length > 0;
+  const why = available && count < 2 ? MERGE_NEED : "";
+  hint.textContent = available ? `${count}개 선택${why ? " · " + why : ""}` : "";
+  button.setAttribute("aria-disabled", String(!available || count < 2));
+  button.dataset.why = button.title = why;
 }
 function mergeDialogHtml() {
   const ask = S.mergeAsk;
@@ -254,7 +255,7 @@ function captureReregisterHtml(d) {
   const gate = noteGate(d);
   const open = gate.state === "here" || gate.state === "ok";
   const hint = !open && !busy ? gate.text : r.available && !busy ? "Brity로 돌아가지 않고 저장한 원문과 첨부파일로 다시 분석해 등록해요" : why;
-  return `<button type="button" class="btn-tonal" data-action="cap-reregister" title="${esc(hint)}"${r.available && !busy && open ? "" : " disabled"}>AI로 처음부터 다시 등록</button>`;
+  return `<button type="button" class="btn-tonal att-btn-ai-tonal" data-action="cap-reregister" title="${esc(hint)}"${r.available && !busy && open ? "" : " disabled"}>AI로 처음부터 다시 등록</button>`;
 }
 /* REANALYZE-01 (owner 2026-12-03): [다시 분석] of a handled note (also 「등록할 것 없음」). Always drawn, the card's
    only button (ONE-AGAIN-BUTTON-01), off with its reason. It re-reads the files, re-makes the 요약정리 and fills the note's Google Drive
@@ -333,7 +334,7 @@ function watchReregister(detail) {
     const r = detail.data?.reregister || {};
     if (r.state === "queued" || r.state === "running") { capReregTimer = setTimeout(tick, 2000); return; }
     if (r.last?.text) showToast(r.last.text);
-    loadCapturePage(S.capsPage || 1, { quiet: true });   // the row behind the window changes too
+    loadCapturePage(S.capsPage || 1);   // the row behind the window changes too
   };
   capReregTimer = setTimeout(tick, 1500);
 }
@@ -806,10 +807,11 @@ function printCapture(d, part) {
 async function reloadCaptureViews(page, markFresh) {
   await Promise.all([
     S.mode === "message" ? loadCaptureDetail() : null,
-    loadCapturePage(page, { quiet: true, markFresh }),
+    loadCapturePage(page, { markFresh }),
   ]);
 }
 bindActions({
+  "cap-list-retry": () => loadCapturePage(S.capsFailedPage || 1, { keepEmpty: true }),
   "cap-page": (el) => {
     const page = Number(el.dataset.page || 1);
     if (page >= 1 && page <= S.capsTotalPages && page !== S.capsPage) loadCapturePage(page);
@@ -824,7 +826,7 @@ bindActions({
     const plan = await call("capture_merge_plan", hashes);
     if (!plan || !plan.ok) {
       setBanner("warn", (plan && plan.reason) || "통합할 쪽지를 확인하지 못했어요. 원인은 아직 확인하지 못했어요.");
-      if (plan && plan.reason_code) loadCapturePage(S.capsPage || 1, { quiet: true });   // the refused row's box goes off with its reason
+      if (plan && plan.reason_code) loadCapturePage(S.capsPage || 1);   // the refused row's box goes off with its reason
       return;
     }
     S.mergeAsk = { hashes, plan };
@@ -845,7 +847,7 @@ bindActions({
       return;
     }
     setBanner("warn", (result && result.message) || "통합을 시작하지 못했어요. 원인은 아직 확인하지 못했어요.");
-    if (result && result.code) loadCapturePage(S.capsPage || 1, { quiet: true });
+    if (result && result.code) loadCapturePage(S.capsPage || 1);
   },
   // REG-DETAIL-POPUP-01: a press on a block of the 등록내역 list. A press on a button inside the block never
   // comes here (the click listener takes the nearest [data-action], which is that button).
@@ -1050,11 +1052,17 @@ function setView(view) {
   if (pane) pane.scrollTop = 0;
 }
 function applyCapturePage(data) {
-  S.caps = Array.isArray(data?.items) ? data.items : [];
+  // An unreadable response cannot establish that there are zero notes.
+  if (!Array.isArray(data?.items) || data.items.some(row => !row || typeof row !== "object") || !Number.isSafeInteger(data.total) ||
+      data.total < data.items.length || (data.total > 0 && !data.items.length)) {
+    throw new Error("Invalid capture board page");
+  }
+  S.caps = data.items;
   S.capsPage = Number(data?.page || 1);
   S.capsTotalPages = Number(data?.total_pages || 0);
-  S.capsTotal = Number(data?.total || S.caps.length);
+  S.capsTotal = data.total;
   S.capsError = false;
+  S.capsFailedPage = null;
   // NOTE-SYNC-01: the pass that brings the notes of another PC is going; a box the server read refused is unticked.
   S.capsRestore = data?.restore?.state === "running";
   S.caps.forEach((row) => { if (row && row.pick_off) S.capPicks.delete(String(row.source_hash || "")); });
@@ -1063,6 +1071,7 @@ function applyCapturePage(data) {
 async function loadCapturePage(page, options = {}) {
   if (S.capsLoading) { S.capsAgain = { page, options }; return; }
   S.capsLoading = true;
+  if (S.capsError) render();
   try {
     applyCapturePage(await call("capture_board_page", page, CAP_PAGE_SIZE));
     if (options.markFresh) S.freshWhen = S.caps.length ? S.caps[0].when : "";
@@ -1072,9 +1081,9 @@ async function loadCapturePage(page, options = {}) {
     }
   } catch (error) {
     if (host.ended(error)) return;
-    if (!options.quiet && S.caps === null) {
-      S.caps = []; S.capsPage = 1; S.capsTotalPages = 0; S.capsTotal = 0; S.capsError = true;
-    }
+    // Preserve the opened note and cross-page picks. A retry reads only the failed page.
+    S.capsError = true;
+    S.capsFailedPage = page;
   } finally {
     S.capsLoading = false;
     render();
@@ -1136,23 +1145,24 @@ function listRowHtml(row) {
     <span class="l2" title="${esc(sub)}">${esc(sub)}</span></button></div>`;
 }
 function listHtml() {
+  const ready = S.caps !== null && !S.capsError;
   let rows;
-  if (S.caps === null) rows = '<p class="nt-empty" role="status">기록을 불러오는 중이에요…</p>';
-  else if (!S.caps.length) {
-    rows = S.capsError ? '<p class="nt-empty">기록을 불러오지 못했어요. 창을 닫고 다시 열어 주세요.</p>'
-      : '<p class="nt-empty">아직 처리한 메시지가 없어요 — Brity 메시지에서 단축키를 눌러 보세요.</p>';
-  } else rows = S.caps.map(listRowHtml).join("");
+  if (S.capsError && !S.capsLoading) {
+    rows = '<div class="nt-empty"><b role="status">쪽지 목록을 읽지 못했어요.</b><button type="button" class="btn-tonal nt-read-again" data-action="cap-list-retry">다시 읽기</button></div>';
+  } else if (!ready) rows = '<p class="nt-empty" role="status">기록을 불러오는 중이에요…</p>';
+  else if (!S.caps.length) rows = '<p class="nt-empty">아직 처리한 메시지가 없어요 — Brity 메시지에서 단축키를 눌러 보세요.</p>';
+  else rows = S.caps.map(listRowHtml).join("");
   // LEFT-MENU-02 (owner 2026-12-09): the list's [더보{기}] held one item and stood next to the title row's, so two ⋮ in a row:
   // a plain grey [관련 메시지 통합] instead (owner 2026-12-09 「관련 메시지 통합으로 하자」). Off-looking under two picks; a press then says why (HINT-TOAST-01).
-  const off = S.capPicks.size < 2;
-  const merge = `<button type="button" class="btn-tonal nt-merge" data-action="cap-merge" aria-disabled="${off ? "true" : "false"}"${off ? ` title="${esc(MERGE_NEED)}"` : ""}>관련 메시지 통합</button>`;
-  return `<div class="nt-listhead"><span class="ds"><span class="nt-lt">쪽지 목록</span>${S.caps === null ? "" : ` ${Number(S.capsTotal || 0)}건`}</span>
-      <span class="nt-selcnt">${S.capPicks.size ? `${S.capPicks.size}개 선택` : ""}</span>${merge}</div>${
-      S.capsRestore ? `<div class="banner muted cap-restoring" role="status"><span>${esc(NOTE_TEXT.NOTES_RESTORING_LINE)}</span></div>` : ""}
-    <div class="nt-rows">${rows}</div>${listPagerHtml()}`;
+  return `<div class="nt-listhead"><span class="ds"><span class="nt-lt">쪽지 목록</span>${ready ? ` ${S.capsTotal}건` : ""}</span>
+      <button type="button" class="btn-tonal nt-merge" data-action="cap-merge" aria-disabled="true" aria-describedby="nt-merge-hint">관련 메시지 통합</button></div>
+    <div class="nt-selcnt" id="nt-merge-hint" role="status" aria-atomic="true"></div>${
+      ready && S.capsRestore ? `<div class="banner muted cap-restoring" role="status"><span>${esc(NOTE_TEXT.NOTES_RESTORING_LINE)}</span></div>` : ""}
+    <div class="nt-rows">${rows}</div>${ready ? listPagerHtml() : ""}`;
 }
 function noteBodyHtml() {
   if (S.capDetail) return captureWindowBodyHtml();
+  if (S.capsError) return "";
   if (S.caps === null) return '<p class="sub fill-center">메시지를 불러오는 중이에요…</p>';
   return S.caps.length ? '<p class="sub fill-center">오른쪽 목록에서 쪽지를 골라 주세요.</p>' : "";
 }
@@ -1161,6 +1171,7 @@ function paintPane() {
   if (!el) return;
   const note = el.querySelector(".nt-note");
   const noteScroll = note ? note.scrollTop : 0;
+  const mergeFocused = document.activeElement && document.activeElement === el.querySelector(".nt-merge");
   const focusKey = document.activeElement && el.contains(document.activeElement) ? document.activeElement.dataset?.more : "";
   S.painted = true;
   const band = S.banner ? `<div class="att-band att-${S.banner.kind === "warn" ? "warn" : "muted"}" role="status"><span>${esc(S.banner.text)}</span><span class="att-spacer"></span>
@@ -1168,6 +1179,8 @@ function paintPane() {
   el.innerHTML = `<div class="att-head nt-head"><h2 class="att-title">${esc(NOTE_VIEWS[S.view] || NOTE_VIEWS.original)}${S.view === "summary" || S.view === "record" ? ' <span class="att-ai" title="AI 기능">AI</span>' : ""}</h2><span class="att-save"></span>${moreHtml("title", titleItems())}</div>${band}
     <div class="nt-split"><div class="nt-note">${noteBodyHtml()}</div><aside class="nt-list" aria-label="${esc(CAP_NAMES.list)}">${listHtml()}</aside></div>
     ${mergeDialogHtml()}${captureItemViewHtml()}${S.toast ? `<div class="att-toast nt-toast" role="status"><span>${esc(S.toast)}</span></div>` : ""}`;
+  syncMergeButton();
+  if (mergeFocused && !S.mergeAsk && !S.moreOpen && !S.capDetail?.itemView) el.querySelector(".nt-merge")?.focus({ preventScroll: true });
   const next = el.querySelector(".nt-note");
   if (next && noteScroll) next.scrollTop = noteScroll;
   if (focusKey) { const again = el.querySelector(`.att-more[data-more="${focusKey}"]`); if (again) again.focus(); }

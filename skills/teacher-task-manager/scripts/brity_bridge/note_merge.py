@@ -37,7 +37,7 @@ TRIGGER = "merge"                 # the capture row's and the run's `trigger`
 SOURCE_LABEL = "쪽지 통합"
 MAX_LEAVES = 20
 NUMBERS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
-REMOVED = frozenset({"removed", "not-found"})          # nothing of this row is left to remove
+REMOVED = frozenset({"removed", "not-found", "preserved"})          # nothing of this row is left to remove
 _HASH_RE = re.compile(r"[0-9a-f]{64}")
 _ATTACHMENT_SPLIT = "\n\n[첨부파일:"
 _SENT_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})(?:\([^)]*\))?(?:\s+(\d{2}:\d{2}))?")
@@ -86,7 +86,8 @@ def row_fields(config_dir, source_hash: str) -> dict:
         return {}
     counts = removal_counts(document)
     return {"merged_from": picked,
-            "merge": {"count": len(leaves(document)), "removed": counts["removed"], "left": counts["left"]}}
+            "merge": {"count": len(leaves(document)), "removed": counts["removed"], "left": counts["left"],
+                      "not_found": counts["not_found"], "preserved": counts["preserved"]}}
 
 
 # ---------- the saved record ----------
@@ -287,12 +288,13 @@ def plan(config_dir, hashes, client=None) -> dict:
         _entry, delivery, unread = capture_view._delivery(config_dir, source_hash, account)
         if unread:
             return _refused(UNREAD)
-        if delivery is not None and not delivery.get("skipped"):
+        if delivery is not None:
             statuses = [_text(action.get("status")) for action in delivery.get("actions") or () if isinstance(action, dict)]
-            unknown = any(status in {"unknown", "needs-decision"} for status in statuses)
+            unknown = any(status in outbox.UNRESOLVED for status in statuses)
             if delivery.get("old") or unknown:
                 return _refused(DECIDE_FIRST if unknown else OLD_FIRST)
-            if any(status not in outbox.TERMINAL for status in statuses):
+            if any(status not in outbox.TERMINAL and not (delivery.get("skipped") and status == "deferred")
+                   for status in statuses):
                 return _refused(WAITING)
         if merge_of(document):
             if attempts[-1].get("ok") is not True:
@@ -589,7 +591,8 @@ def removal_counts(document) -> dict:
     rows = [row for row in merge.get("removals") or () if isinstance(row, dict)]
     removed = {kind: sum(1 for row in rows if row.get("kind") == kind and row.get("status") == "removed") for kind in _KIND_LABELS}
     return {"removed": removed, "left": sum(1 for row in rows if row.get("status") not in REMOVED),
-            "not_found": sum(1 for row in rows if row.get("status") == "not-found"), "total": len(rows)}
+            "not_found": sum(1 for row in rows if row.get("status") == "not-found"),
+            "preserved": sum(1 for row in rows if row.get("status") == "preserved"), "total": len(rows)}
 
 
 def _save_removals(state_dir: Path, merged: str, rows: list[dict]) -> bool:
@@ -601,6 +604,56 @@ def _save_removals(state_dir: Path, merged: str, rows: list[dict]) -> bool:
         _write(state_dir, merged, document)
     except (OSError, ValueError, TypeError):
         return False
+    return True
+
+
+def _removal_batches(rows, limit):
+    for source in dict.fromkeys(row["source_hash"] for row in rows):
+        group = [row for row in rows if row["source_hash"] == source]
+        for offset in range(0, len(group), limit):
+            yield source, group[offset:offset + limit]
+
+
+def _check_calendar_owners(config_dir, todo, client):
+    """Read every Calendar claim before the first deletion. A duplicate of another note's
+    confirmed event is not a removal target. Absent or ambiguous evidence stops the merge."""
+    from brity_bridge import outbox
+
+    calendar = [row for row in todo if row["kind"] == "calendar"]
+    for source, group in _removal_batches(calendar, outbox.REGISTRATION_BATCH):
+        entry = outbox.read_entry(config_dir, source) or {}
+        subject = _text(entry.get("subjectKey")) or client.subject_key
+        if not subject or subject != client.subject_key:
+            return False
+        results = {item["actionKey"]: item for item in entry.get("results", [])}
+        keys = [outbox.server_claim_key(subject, source, {"kind": "calendar", "googleTargetId": row["google_target_id"],
+                                                       "actionKey": row["action_key"]}) for row in group]
+        reply = client.data_call("/v1/data/registrations", {"status": keys, "capture": {"sourceHash": source},
+                                                           "expected": {"subjectKey": subject}})
+        if reply.status != 200 or not isinstance(reply.body, dict) or not isinstance(reply.body.get("claims"), list):
+            return False
+        claims = {item["claimKey"]: item for item in reply.body["claims"]}
+        if set(claims) != set(keys) or len(claims) != len(reply.body["claims"]):
+            return False
+        for key, row in zip(keys, group):
+            claim = claims[key]
+            if claim.get("phase") == "REMOVED" and claim.get("removedHow") in ("gone", "removed"):
+                row["status"] = "not-found" if claim["removedHow"] == "gone" else "removed"
+                continue
+            if claim.get("phase") != "CONFIRMED_RESULT" or not claim.get("googleId"):
+                return False
+            local = results.get(row["action_key"], {})
+            if local.get("googleId") and local["googleId"] != claim["googleId"]:
+                return False
+            if claim.get("ownership") == "other" and local.get("status") == "duplicate" and row["status"] == "pending":
+                row["status"] = "preserved"
+                continue
+            attempt = claim.get("attempt")
+            if claim.get("ownership") != "owned" or type(attempt) is not int or attempt < 0:
+                return False
+            if row.get("attempt", attempt) != attempt:
+                return False
+            row["attempt"] = attempt
     return True
 
 
@@ -616,10 +669,25 @@ def remove_registered(config_dir, merged: str, client=None) -> dict:
     state_dir = paths.bridge_state_dir(config_dir)
     document = message_archive.load(state_dir, merged)
     merge = merge_of(document)
-    if not merge:
+    if (not merge or not isinstance(merge.get("removals"), list)
+            or not all(isinstance(row, dict) for row in merge["removals"])):
         return {"done": False, "sent": False, "signed_out": False, "saved": False, **removal_counts(document)}
     rows = [dict(row) for row in merge.get("removals") or () if isinstance(row, dict)]
     todo = [row for row in rows if row.get("status") not in REMOVED]
+    # A resumed merge may predate the guard in plan(). Check the picked entries again
+    # even when the merge has no remaining removals and is about to register new items.
+    picked = set(picked_hashes(document))
+    try:
+        if not picked or any(row["source_hash"] not in picked for row in todo):
+            raise ValueError("merge source")
+        for source in picked | {merged}:
+            entry = outbox.read_entry(config_dir, source)
+            if entry and any(item["status"] in outbox.UNRESOLVED for item in entry["results"]):
+                return {"done": False, "sent": False, "signed_out": False, "saved": True,
+                        "stop": DECIDE_FIRST, **removal_counts(document)}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {"done": False, "sent": False, "signed_out": False, "saved": True,
+                "stop": UNREAD, **removal_counts(document)}
     if not todo:
         return {"done": True, "sent": False, "signed_out": False, "saved": True, **removal_counts(document)}
     try:
@@ -628,10 +696,19 @@ def remove_registered(config_dir, merged: str, client=None) -> dict:
         client = None
     if client is None:
         return {"done": False, "sent": False, "signed_out": True, "saved": True, **removal_counts(document)}
+    try:
+        verified = _check_calendar_owners(config_dir, todo, client)
+    except Exception:  # noqa: BLE001 - failed read, unsupported server or unreadable local evidence
+        verified = False
+    if not verified:
+        return {"done": False, "sent": False, "signed_out": False, "saved": True,
+                "stop": "어느 쪽지에서 등록했는지 확인할 수 없어 중단했어요.", **removal_counts(document)}
+    if rows != merge.get("removals") and not _save_removals(state_dir, merged, rows):
+        return {"done": False, "sent": False, "signed_out": False, "saved": False, **removal_counts(document)}
     sent = False
     saved = True
-    for source_hash in dict.fromkeys(row["source_hash"] for row in todo):
-        group = [row for row in rows if row["source_hash"] == source_hash and row.get("status") not in REMOVED]
+    todo = [row for row in todo if row.get("status") not in REMOVED]
+    for source_hash, group in _removal_batches(todo, outbox.REGISTRATION_BATCH):
         entry = outbox.read_entry(config_dir, source_hash) or {}
         stamp = datetime.now().strftime(message_archive.TIME_FORMAT)
         for row in group:
@@ -643,7 +720,8 @@ def remove_registered(config_dir, merged: str, client=None) -> dict:
         try:
             reply = client.data_call("/v1/data/registrations", {
                 "remove": {"actions": [{"kind": row["kind"], "actionKey": row["action_key"],
-                                        "googleTargetId": row["google_target_id"]} for row in group]},
+                                        "googleTargetId": row["google_target_id"],
+                                        **({"attempt": row["attempt"]} if "attempt" in row else {})} for row in group]},
                 "capture": {"sourceHash": source_hash},
                 "expected": {"subjectKey": _text(entry.get("subjectKey")) or client.subject_key},
             })
@@ -651,24 +729,32 @@ def remove_registered(config_dir, merged: str, client=None) -> dict:
             reply = None
         answered = {}
         if reply is not None and reply.status == 200 and isinstance(reply.body, dict) and isinstance(reply.body.get("removed"), list):
-            answered = {item.get("actionKey"): item for item in reply.body["removed"] if isinstance(item, dict)}
+            for item in reply.body["removed"]:
+                key = item.get("actionKey") if isinstance(item, dict) else None
+                if isinstance(key, str):
+                    answered[key] = item if key not in answered else {"status": "unknown"}
         elif reply is not None and not getattr(reply, "sent", True):
             answered = {row["action_key"]: {"status": "deferred"} for row in group}   # proved: nothing reached the server
         stamp = datetime.now().strftime(message_archive.TIME_FORMAT)
         for row in group:
             result = answered.get(row["action_key"])
             status = _text(result.get("status")) if isinstance(result, dict) else ""
-            row.update(status=status if re.fullmatch(r"[a-z-]{1,24}", status) else "unknown", at=stamp)
+            if status == "removed" and result.get("how") == "gone":
+                status = "not-found"
+            if status not in {"removed", "not-found", "deferred", "rejected", "refused", "unsettled", "in-progress"}:
+                status = "unknown"
+            row.update(status=status, at=stamp)
             code = _text(result.get("code")) if isinstance(result, dict) else ""
             if re.fullmatch(r"[A-Z_]{1,60}", code):
                 row["code"] = code
             else:
                 row.pop("code", None)
         saved = _save_removals(state_dir, merged, rows) and saved
-        if any(row.get("status") not in REMOVED for row in group):
+        if not saved or any(row.get("status") not in REMOVED for row in group):
             break   # stop at the first note that is not done: the rest is not asked in this run
     document = message_archive.load(state_dir, merged)
     counts = removal_counts(document)
+    saved = saved and bool(merge_of(document)) and counts["total"] == len(rows)
     return {"done": saved and counts["left"] == 0, "sent": sent, "signed_out": False, "saved": saved, **counts}
 
 
@@ -679,24 +765,40 @@ def removal_stop_text(outcome: dict, document, listed: bool = True) -> tuple[str
     merge = merge_of(document) or {}
     rows = [row for row in merge.get("removals") or () if isinstance(row, dict)]
     states = {_text(row.get("status")) for row in rows if row.get("status") not in REMOVED}
-    done = sum(1 for row in rows if row.get("status") in REMOVED)
-    summary = "통합하지 못함 · 앞서 등록한 항목을 다 지우지 못함"
-    tail = ""
-    if rows:
-        tail = (f" 앞서 등록한 {len(rows)}건 가운데 {done}건은 지웠고 {len(rows) - done}건이 남았어요." if done
-                else f" 앞서 등록한 {len(rows)}건은 아직 하나도 지우지 않았어요.")
+    summary = "기존 등록 내역을 확인하던 중 쪽지 통합을 멈췄어요."
+    parts = []
+    groups = (
+        ({"removed"}, "{count}건을 삭제했어요."),
+        ({"not-found"}, "{count}건은 이미 없었어요."),
+        ({"preserved"}, "다른 쪽지에서 등록한 {count}건은 그대로 뒀어요."),
+        ({"pending", "deferred", "unsettled"}, "{count}건은 아직 삭제를 요청하지 않았어요."),
+        ({"rejected", "refused"}, "{count}건은 삭제 요청이 거절됐어요."),
+    )
+    unknown = len(rows)
+    for statuses, label in groups:
+        count = sum(row.get("status") in statuses for row in rows)
+        if count:
+            parts.append(label.format(count=count))
+            unknown -= count
+    if unknown:
+        parts.append("{count}건은 삭제됐는지 확인하지 못했어요.".format(count=unknown))
+    tail = " " + " ".join(parts) if parts else ""
     again = (" 이 쪽지의 [등록내역 Calendar · Tasks]에서 [AI로 처음부터 다시 등록]을 누르면 남은 것부터 이어서 해요."
              if listed else " 같은 쪽지를 다시 골라 쪽지 목록의 [더보기] → [통합]을 누르면 이어서 해요.")
-    if outcome.get("signed_out"):
-        return SIGNED_OUT, summary
+    if outcome.get("stop"):
+        return outcome["stop"] + tail, summary
     if not outcome.get("saved", True):
-        return "통합 기록을 이 컴퓨터에 저장하지 못해 멈췄어요. 저장하지 못한 뒤로는 아무것도 지우지 않았어요." + tail, summary
-    if states & {"unknown", "asked", "in-progress"}:
+        return "이 PC에 통합 내역을 저장하지 못해 중단했어요." + tail, summary
+    if outcome.get("signed_out") and not unknown:
+        return SIGNED_OUT + tail, summary
+    if unknown:
         return ("앞서 등록한 일정·할 일을 지웠는지 결과를 확인하지 못해 멈췄어요. 새로 등록하지 않았고, 자동으로 다시 보내지 않아요."
                 + tail + again), summary
     if "unsettled" in states:
         return ("앞서 등록한 항목 가운데 등록 결과가 아직 확정되지 않은 것이 있어 지우지 않고 멈췄어요." + tail + again), summary
     if states & {"rejected", "refused"}:
+        if any(row.get("code") == "REGISTRATION_NOT_OURS" for row in rows):
+            return "어느 쪽지에서 등록했는지 확인할 수 없어 중단했어요." + tail, summary
         permission = any(row.get("code") == "GOOGLE_PERMISSION_REQUIRED" for row in rows)
         return (("Google 권한이 없어 앞서 등록한 항목을 지우지 못했어요. [기본 설정 → Google 계정 로그인]에서 권한을 다시 승인한 뒤 이어서 해 주세요."
                  if permission else "Google이 앞서 등록한 항목을 지우는 것을 받아들이지 않아 멈췄어요.") + tail + again), summary
@@ -716,6 +818,10 @@ def history_text(merge_facts, row: dict) -> tuple[str, str]:
             made_counts[item["kind"]] += 1
     made = "·".join(f"{label} {made_counts[kind]}건" for kind, label in _KIND_LABELS.items() if made_counts[kind])
     first = f"앞서 등록한 {gone}을 지우고, " if gone else "앞서 등록한 일정·할 일은 없었고, "
+    if facts.get("not_found") or facts.get("preserved"):
+        parts = [label.format(count=int(facts[key])) for key, label in
+                 (("not_found", "{count}건은 이미 없었어요."), ("preserved", "다른 쪽지에서 등록한 {count}건은 그대로 뒀어요.")) if facts.get(key)]
+        first = " ".join(parts) + " " + (first if gone else "")
     second = f"통합한 {made}을 새로 등록했어요." if made else "통합한 내용에는 새로 등록할 일정·할 일이 없었어요."
     return f"쪽지 {count}개를 통합함", first + second
 

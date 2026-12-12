@@ -35,7 +35,6 @@
 .att-refresh-ic{width:20px;height:20px;stroke:var(--lit-ink2);stroke-width:1.8;fill:none;stroke-linecap:round;stroke-linejoin:round;flex:none;display:block}
 .att-checking .att-refresh-ic{animation:att-spin 1.2s linear infinite}
 @keyframes att-spin{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){.att-checking .att-refresh-ic{animation:none}}
 .att-x{background:none;border:none;cursor:pointer;font-size:15px;color:var(--tm-faint);padding:6px 9px;border-radius:8px;line-height:1}
 .att-x:hover{background:var(--tm-fill);color:var(--tm-ink)}
 .att-tabs{display:flex;gap:6px;padding:7px 16px 8px;flex:none;white-space:nowrap;overflow:hidden;min-height:46px;align-items:center}
@@ -224,8 +223,8 @@
 .att-sheet th:nth-child(-n+3),.att-sheet tr.att-r td:nth-child(-n+3){position:sticky;z-index:3}
 .att-sheet th:nth-child(-n+3){z-index:6}
 .att-sheet th:nth-child(1),.att-sheet tr.att-r td:nth-child(1){left:0}
-.att-sheet th:nth-child(2),.att-sheet tr.att-r td:nth-child(2){left:28px}
-.att-sheet th:nth-child(3),.att-sheet tr.att-r td:nth-child(3){left:128px}
+.att-sheet th:nth-child(2),.att-sheet tr.att-r td:nth-child(2){left:48px}
+.att-sheet th:nth-child(3),.att-sheet tr.att-r td:nth-child(3){left:148px}
 .att-sheet tr.att-r td:nth-child(3){box-shadow:1px 0 0 var(--tm-line)}
 .att-cell{display:block;width:100%;height:33px;margin:0;border:0;border-radius:0;background:transparent;padding:0 7px;font-size:13px;color:var(--tm-ink);min-width:0;text-overflow:ellipsis}
 button.att-cell{cursor:pointer;text-align:left}
@@ -746,7 +745,6 @@ button.att-chip.att-rem:focus-visible{outline:2px solid var(--tm-blue);outline-o
 .att-win .att-slog{max-height:none;overflow:visible}
 .att-slog-own > .att-card-h{justify-content:flex-start}
 .att-menu{flex:none;width:240px;padding:var(--tm-space-1) var(--tm-space-3) var(--tm-space-4);overflow:hidden auto;background:var(--tm-window);transition:width .18s ease}
-@media (prefers-reduced-motion:reduce){.att-menu{transition:none}}
 /* the three-line glyph: no box at rest, a soft round fill under the pointer, a ring for keyboard focus only */
 .att-menu-ham{width:36px;height:36px;margin:0 0 var(--tm-space-1) 2px;display:flex;align-items:center;justify-content:center;border:0;border-radius:50%;background:none;padding:0;cursor:pointer}
 .att-menu-ic{flex:none;width:18px;height:18px;fill:none;stroke:var(--tm-sub);stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round;display:block}
@@ -773,7 +771,7 @@ button.att-chip.att-rem:focus-visible{outline:2px solid var(--tm-blue);outline-o
 .att-menu-rail .att-menu-row{width:40px;height:36px;padding:0;justify-content:center}
 .att-menu-rail .att-menu-nm{display:none}
 .att-menu-rail .att-menu-row .att-cnt{position:absolute;top:5px;right:5px;min-width:8px;width:8px;height:8px;padding:0;font-size:0;line-height:0;border:0;border-radius:50%;background:var(--tm-amber)}
-/* NARROW WINDOW (under 1100px): the menu never squeezes the content. The rail keeps its 56px in the layout and the
+/* NARROW WINDOW: the menu never squeezes the content. The rail keeps its 56px in the layout and the
    open menu comes out OVER the content, with a dim layer on the content. */
 .att-win-narrow{padding-left:56px}
 .att-win-narrow > .att-menu{position:absolute;left:0;top:0;bottom:0;z-index:30}
@@ -804,7 +802,7 @@ button.att-chip.att-rem:focus-visible{outline:2px solid var(--tm-blue);outline-o
 .nt-list{min-width:0;min-height:0;display:flex;flex-direction:column;border:1px solid var(--tm-line);border-radius:var(--tm-radius-lg);background:var(--tm-white);overflow:hidden}
 .nt-listhead{flex:none;display:flex;align-items:center;gap:10px;padding:10px 12px}
 .nt-listhead .ds{flex:1;min-width:0;font-size:13px;color:var(--tm-faint)}
-.nt-selcnt{font-size:13px;font-weight:700;color:var(--tm-ink2);white-space:nowrap}
+.nt-selcnt{flex:none;margin:0 12px 10px;padding:8px 10px;border-radius:var(--tm-radius-md);background:var(--tm-blue-soft);color:var(--tm-blue-deep);font-size:13px;font-weight:600;line-height:1.5;word-break:keep-all;overflow-wrap:anywhere}
 .nt-selcnt:empty{display:none}
 .nt-list .cap-restoring{margin:0 12px 8px}
 .nt-rows{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
@@ -820,6 +818,7 @@ button.att-chip.att-rem:focus-visible{outline:2px solid var(--tm-blue);outline-o
 .nt-row .l1 .chip,.nt-row .l1 .badge{flex:none}
 .nt-row .l2{margin-top:3px;font-size:12.5px;color:var(--tm-sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .nt-empty{margin:0;padding:16px 12px;font-size:13.5px;color:var(--tm-sub);border-top:1px solid var(--tm-line)}
+.nt-empty .nt-read-again{display:flex;margin-top:14px}
 .nt-list .cap-pages{flex:none;margin:8px 0;gap:8px}
 .nt-head .att-mwrap{margin-left:auto}
 .nt-listhead .att-mwrap{margin-left:0}
@@ -966,7 +965,11 @@ button.att-chip.att-rem:focus-visible{outline:2px solid var(--tm-blue);outline-o
 .att-menu-row.att-menu-parent .att-menu-t{font-weight:700;color:var(--tm-ink)}
 .att-menu-rail .att-menu-grp{display:none}
 .att-menu-rail .att-ai{display:none}
-.att-ai{flex:none;display:inline-block;margin-left:6px;padding:0 5px;border-radius:5px;font-size:10.5px;font-weight:800;line-height:15px;letter-spacing:.3px;vertical-align:middle;background:var(--tm-blue-soft);color:var(--tm-blue-deep);border:1px solid var(--tm-blue-line)}
+.att-ai{flex:none;position:relative;overflow:hidden;display:inline-flex;align-items:center;gap:3px;margin-left:6px;padding:0 6px;border-radius:6px;font-size:10.5px;font-weight:800;line-height:16px;letter-spacing:.3px;white-space:nowrap;vertical-align:middle;background:var(--tm-ai-grad);color:var(--tm-white);border:0}
+/* AI-MARK-01: the white ✦ before AI and the band of light that keeps passing over the chip (app.css tm-ai-sweep). */
+.att-ai::before{content:"";width:9px;height:9px;flex:none;background:currentColor;-webkit-mask:var(--tm-ai-spark) center/contain no-repeat;mask:var(--tm-ai-spark) center/contain no-repeat}
+.att-ai::after{content:"";position:absolute;top:0;bottom:0;left:0;width:50%;pointer-events:none;background:var(--tm-ai-shine);animation:tm-ai-sweep 1.6s ease-in-out infinite}
+.att-ai.att-ai-cell{margin-left:0}
 .att-win .att-title{font-size:20px}
 .att-win .att-title .att-ai{font-size:11.5px;line-height:17px;padding:0 6px;margin-left:4px;position:relative;top:-2px}
 /* 월별 출결 나이스 자동 입력 */
@@ -1038,8 +1041,9 @@ button.att-chip.att-rem:focus-visible{outline:2px solid var(--tm-blue);outline-o
 /* NOTE-CENTER-03 (owner 2026-12-09 「본문하고 공간이 많이 떨어져있잖아. 굳이 목록하고 본문이 붙어있을 필요 없어. 좀 왼쪽으로
    땡겨줘」): the note's middle is the middle of the room between the OPEN menu's right edge (--nt-menu, also when it is
    folded, so folding still never moves the note) and the list's left edge: equal room on both sides of the note. */
-.nt-host{--nt-menu:320px;--nt-list:300px;--nt-gap:32px;--nt-cap:1000px;--nt-pad:var(--tm-space-5)}
-@media (min-width:1500px){.nt-host{--nt-list:440px}}
+/* Grow the list gradually to 440px at 1500px instead of taking 140px from the note in one step.
+   At 1100px the rail, padding, gap and list leave 688px for the note. */
+.nt-host{--nt-menu:332px;--nt-list:clamp(300px,100vw - 1060px,440px);--nt-gap:clamp(24px,4vw - 20px,32px);--nt-cap:1000px;--nt-pad:var(--tm-space-5)}
 .nt-split{--nt-C:100%}
 .nt-host > .nt-head,.nt-host > .att-band{--nt-C:calc(100% - 2 * var(--nt-pad))}
 .nt-split,.nt-host > .nt-head,.nt-host > .att-band{
@@ -1204,11 +1208,6 @@ button.att-chip.att-rem:focus-visible{outline:2px solid var(--tm-blue);outline-o
   89%,92%{opacity:1;transform:none;background:transparent} 96%,100%{opacity:0;transform:none;background:transparent}}
 @keyframes att-pr-e1{0%,34.8%{transform:scale(0)} 37.2%{transform:scale(1.18)} 39.2%,100%{transform:scale(1)}}
 @keyframes att-pr-e2{0%,78.8%{transform:scale(0)} 81.2%{transform:scale(1.18)} 83.2%,100%{transform:scale(1)}}
-@media (prefers-reduced-motion:reduce){
-  .att-promo-art *,.att-promo-art *::before{animation:none !important}
-  .att-promo-art .s1,.att-promo-art .s2,.att-promo-art .p1,.att-promo-art .p2,.att-promo-art .p3{background:var(--tm-blue-soft);border-color:var(--tm-blue);color:var(--tm-blue-deep)}
-  .att-promo-card{display:none}
-}
 
 /* ---------- SHEET-PLUS-01 (owner 2026-12-11): the sheet without its input row ---------- */
 /* A saved row: one light green band sweeps across the whole row once, then nothing stays (not per cell). The layer
@@ -1218,11 +1217,6 @@ button.att-chip.att-rem:focus-visible{outline:2px solid var(--tm-blue);outline-o
 .att-sweep{position:absolute;overflow:hidden;pointer-events:none}
 .att-sweep::before{content:"";position:absolute;top:0;bottom:0;left:-45%;width:45%;background:linear-gradient(90deg,transparent 0%,color-mix(in srgb,var(--tm-green) 26%,transparent) 50%,transparent 100%);animation:att-sweep 1.35s cubic-bezier(.2,.6,.3,1) forwards}
 @keyframes att-sweep{from{left:-45%}to{left:100%}}
-@keyframes att-tint{from{opacity:1}to{opacity:0}}
-@media (prefers-reduced-motion:reduce){
-  .att-sweep::before{display:none}
-  .att-sweep{background:color-mix(in srgb,var(--tm-green) 14%,transparent);animation:att-tint .9s ease-out forwards}
-}
 /* 지각·조퇴·결과 with no 교시: a 2px amber box inside the cell, no fill (the layout does not move). */
 .att-cell.att-per-need,.att-cell.att-per-need:hover,.att-plain.att-per-need{box-shadow:inset 0 0 0 2px var(--tm-amber)}
 .att-sheet-empty{margin:0;padding:18px;text-align:center;font-size:13px}
@@ -1239,17 +1233,26 @@ button.att-chip.att-rem:focus-visible{outline:2px solid var(--tm-blue);outline-o
 .att-more.att-more-sr{position:absolute;right:0;top:50%;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .att-more.att-more-sr:focus-visible{width:30px;height:30px;margin-top:-15px;clip-path:none;overflow:visible;background:var(--tm-fill)}
 /* Drag a row to another day. */
-.att-sheet tr.att-r{transition:transform .15s ease}
-.att-sheet-drag tr.att-r[data-date] td.att-src,.att-sheet-drag tr.att-r[data-date] td.att-acts{cursor:grab}
+.att-sheet tr.att-r{transition:transform .26s cubic-bezier(.34,1.56,.64,1)}
+.att-sheet-drag tr.att-r[data-date] td.att-src{cursor:grab}
 .att-grip{display:inline-flex;align-items:center;justify-content:center;width:22px;height:26px;border-radius:6px;color:var(--tm-faint);font-size:15px;line-height:1;cursor:pointer;user-select:none}
 .att-sheet tr.att-r:hover .att-grip{color:var(--tm-sub);background:var(--tm-fill)}
 .att-sheet-drag .att-grip{cursor:grab}
+/* GRIP-LEFT-01: handle then check box in the first column (48px). The header and read-only rows keep the same gap. */
+.att-ckg{display:flex;align-items:center;min-height:34px;padding-left:4px}
+.att-ckg > .att-ckl{flex:1;width:auto}
+.att-ckg > .att-grip,.att-ckg > .att-grip-gap{flex:none;width:16px}
+.att-grip-gap{display:inline-block;height:1px}
+.att-ckg > .att-grip{height:24px;font-size:14px}
 .att-dragging,.att-dragging *{user-select:none !important;cursor:grabbing !important}
 .att-rt.att-sheet tr.att-drag-ghost td{opacity:.35}
 .att-rt.att-sheet tr.att-drop-on td{box-shadow:inset 0 2px 0 var(--tm-blue),inset 0 -2px 0 var(--tm-blue)}
 .att-drag-card{position:fixed;z-index:95;display:flex;align-items:center;gap:18px;padding:0 14px;box-sizing:border-box;border-radius:10px;background:var(--tm-white);box-shadow:0 12px 26px rgba(0,0,0,.2),inset 0 0 0 1.5px var(--tm-blue);transform:rotate(-.6deg) scale(1.01);font-size:13px;color:var(--tm-ink);pointer-events:none;white-space:nowrap;overflow:hidden}
-.att-drop-line{position:fixed;z-index:96;height:3px;border-radius:2px;background:var(--tm-blue);pointer-events:none}
-.att-drop-tag{position:fixed;z-index:96;background:var(--tm-blue);color:var(--tm-white);font-size:12.5px;font-weight:700;padding:4px 10px;border-radius:9px;pointer-events:none;white-space:nowrap}
+.att-drop-line{position:fixed;z-index:94;height:3px;border-radius:2px;background:var(--tm-blue);pointer-events:none}
+.att-drag-date{font-weight:700;display:inline-block}
+.att-drag-date.att-drag-new{color:var(--tm-blue-deep)}
+.att-drag-date.att-flip{animation:att-date-flip .22s ease-out}
+@keyframes att-date-flip{from{opacity:.2;transform:translateY(-6px)}to{opacity:1;transform:none}}
 /* The 「출결 입력」 and 「날짜 바꾸기」 popups. */
 .att-dlg.att-dlg-plus{width:min(480px,92%)}
 .att-plus-grid{display:grid;grid-template-columns:80px minmax(0,1fr);gap:10px;align-items:start;margin-top:12px}
@@ -1260,7 +1263,6 @@ button.att-chip.att-rem:focus-visible{outline:2px solid var(--tm-blue);outline-o
 .att-plus-date{display:flex;flex-direction:column;gap:4px;min-width:0}
 .att-plus-date .att-form-date{height:var(--tm-btn-h);box-sizing:border-box;border-color:var(--tm-frame);border-radius:8px}
 .att-plus-date .att-form-date>input:first-child{height:100%;padding:0 10px;font-size:13.5px;color:var(--tm-ink)}
-.att-date-read{font-size:12.5px;font-weight:700;color:var(--tm-green-text)}
 .att-date-bad{font-size:12.5px;font-weight:600;color:var(--tm-amber-text)}
 .att-plus-hint{font-size:12px}
 .att-plus-sum{margin:10px 0 0;font-size:12.5px}
@@ -1269,3 +1271,83 @@ button.att-chip.att-rem:focus-visible{outline:2px solid var(--tm-blue);outline-o
 /* Choices in a popup: the month strip's look (app.css .att-seg .att-on), one height, every button of a row the same width. */
 .att-seg.att-pick{display:flex;width:100%;box-sizing:border-box;height:var(--tm-btn-h);overflow:visible}
 .att-seg.att-pick button{flex:1 1 0;min-width:0;padding:0 4px;display:inline-flex;align-items:center;justify-content:center;overflow:hidden;text-overflow:ellipsis}
+
+/* ONE-LINE-01 (owner 2026-12-12 「한 데이터라면, 한 줄에 다 들어가게 줄바꿈하지 않게 … 태블릿이든 휴대폰이든, 아니면 PC 앱이든」):
+   the fields of one row sit side by side and go to the next line only as far as the width needs (order kept). */
+/* 스마트폰 앱으로 출결 신고: a report in the list is name · what · chips, its time at the end */
+.att-rl-btn{flex-direction:row;flex-wrap:wrap;align-items:baseline;column-gap:8px;row-gap:3px}
+.att-rl-l1{display:contents}
+.att-rl-l1 b{order:1;flex:0 1 auto}
+.att-rl-l2{order:2;flex:0 1 auto}
+.att-rl-l3{order:3;flex:0 1 auto;margin-top:0}
+.att-rl-t{order:4;margin-left:auto}
+/* 링크 발송: a cell is its address · status · when on one line */
+.att-lg-c{flex-direction:row;flex-wrap:wrap;align-items:center;column-gap:8px;row-gap:3px}
+.att-lg-url{flex:0 1 auto}
+/* 나이스: the mark columns are as wide as a mark, so 사유 has the room to stay on one line (and breaks only at a space) */
+.att-neis-days th.att-neis-c{width:52px}
+.att-neis-days td:last-child{word-break:keep-all}
+/* a screen's short line after its title moves under the title whole instead of breaking inside */
+.att-title:has(.att-title-sub){flex-wrap:wrap;row-gap:2px}
+.att-title-sub{flex:0 1 auto;min-width:0;max-width:100%}
+/* the left menu is wide enough that the longest name (학생·학부모 출결 신고 앱 링크 발송) and a two-digit count stay whole
+   on one line (it was cut 7px short at 320px) */
+.att-menu:not(.att-menu-rail){width:332px}
+/* 쪽지 목록 (도우미 window): the line under the title shows all of 발신자(때) · 수신인 · 첨부; it goes on to a second line
+   when the column is too narrow instead of hiding its end */
+.nt-row .l2{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+
+/* WHEEL-01 (owner 2026-12-12): a month or year list scrolls sideways; the chosen one sits in the middle with the light blue
+   pill and both ends fade out (a mask, no colour). The spacers let the first and last item reach the middle. */
+.att-wheel{position:relative;display:flex;align-items:center;gap:2px;flex:1 1 100%;min-width:0;max-width:100%;overflow-x:auto;overflow-y:hidden;padding:3px 0;
+  scroll-snap-type:x mandatory;scrollbar-width:none;
+  -webkit-mask-image:linear-gradient(90deg,transparent 0,var(--tm-ink) 26%,var(--tm-ink) 74%,transparent 100%);
+  mask-image:linear-gradient(90deg,transparent 0,var(--tm-ink) 26%,var(--tm-ink) 74%,transparent 100%)}
+.att-wheel::-webkit-scrollbar{display:none}
+.att-wheel::before,.att-wheel::after{content:"";flex:none;width:calc(50% - 26px)}
+.att-wheel>button{flex:none;min-width:52px;scroll-snap-align:center;border:0;background:none;padding:6px 8px;border-radius:9px;font:inherit;font-size:14px;font-weight:600;color:var(--tm-sub);cursor:pointer;white-space:nowrap}
+.att-wheel>button:hover{color:var(--tm-ink)}
+.att-wheel>button.att-on{background:var(--tm-blue-soft);color:var(--tm-blue-deep);font-weight:800}
+/* WHEEL-NARROW-01 (owner 2026-12-12): the month wheel is about 560px wide in the middle of its bar, so with 12월 chosen
+   10월·11월 stay clear, 7~9월 fade out and earlier months are out of sight.
+   WHEEL-CROWN-01 (owner 2026-12-12, mockup B 「용두」): fine grooves on a metal band above and below, made of the app's
+   greys only; the grooves move with the wheel (--crown-x, set by WheelRow); a small dark index mark points at the middle. */
+.att-crown{position:relative;display:flex;align-items:center;box-sizing:border-box;width:560px;max-width:100%;margin:0 auto;padding:9px 0;flex:0 1 auto}
+.att-recrow > .att-crown{flex:0 1 560px}
+.att-crown > .att-wheel{flex:1 1 100%}
+.att-crown::before,.att-crown::after{content:"";position:absolute;left:0;right:0;height:6px;border-radius:3px;pointer-events:none;
+  background:repeating-linear-gradient(90deg,var(--tm-ghost) 0 1px,transparent 1px 4px),linear-gradient(90deg,var(--tm-frame),var(--tm-white) 22%,var(--tm-fill) 50%,var(--tm-white) 78%,var(--tm-frame));
+  background-position:var(--crown-x,0px) 0,0 0;
+  -webkit-mask-image:linear-gradient(90deg,transparent 0,var(--tm-ink) 22%,var(--tm-ink) 78%,transparent 100%);
+  mask-image:linear-gradient(90deg,transparent 0,var(--tm-ink) 22%,var(--tm-ink) 78%,transparent 100%)}
+.att-crown::before{top:0}
+.att-crown::after{bottom:0}
+.att-crown-index{position:absolute;left:50%;top:-2px;z-index:2;width:0;height:0;transform:translateX(-50%);pointer-events:none;
+  border-left:5px solid transparent;border-right:5px solid transparent;border-top:6px solid var(--tm-ink2)}
+/* The glass window of mockup A (owner 「그 배제는 월을 선택하면 물방울 문양처럼 … 용두에도 그렇게 해줘」): fixed over the middle,
+   so the chosen month sits under a lens with a light top and a thin grey rim. */
+.att-crown-glass{position:absolute;left:50%;top:12px;bottom:12px;z-index:2;width:60px;transform:translateX(-50%);border-radius:11px;pointer-events:none;
+  background:linear-gradient(180deg,color-mix(in srgb,var(--tm-white) 70%,transparent) 0%,transparent 48%);
+  box-shadow:inset 0 0 0 1.5px var(--tm-frame),inset 0 1px 0 var(--tm-white),0 1px 3px rgba(25,31,40,.16)}
+.att-wheel.att-wheel-sm{flex:0 1 300px}
+.att-wheel.att-wheel-sm::before,.att-wheel.att-wheel-sm::after{width:calc(50% - 32px)}
+.att-wheel.att-wheel-sm>button{min-width:64px}
+
+/* MOVE-CAL-01 (owner 2026-12-12): the month calendar of 「날짜 바꾸기」. The picked day is the light blue chip
+   (CHIP-LIGHTBLUE-01); each row's present date has a ring; weekends and holidays are faint; days outside the year are off. */
+.att-cal{width:308px;margin:2px auto 0}
+.att-cal-head{display:flex;align-items:center;justify-content:space-between;margin:0 0 8px}
+.att-cal-head strong{font-size:15px;font-weight:700;color:var(--tm-ink)}
+.att-cal-nav{width:32px;height:32px;border:0;border-radius:10px;background:none;font:inherit;font-size:22px;line-height:1;color:var(--tm-ink2);cursor:pointer}
+.att-cal-nav:hover:not(:disabled){background:var(--tm-fill)}
+.att-cal-nav:disabled{color:var(--tm-line);cursor:default}
+.att-cal-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:3px}
+.att-cal-wd{text-align:center;font-size:12px;font-weight:600;color:var(--tm-sub);padding:0 0 4px}
+.att-cal-day{height:38px;border:0;border-radius:11px;background:none;font:inherit;font-size:14px;font-weight:600;color:var(--tm-ink);cursor:pointer}
+.att-cal-day:hover:not(:disabled){background:var(--tm-fill)}
+.att-cal-wd.att-cal-rest,.att-cal-day.att-cal-rest{color:var(--tm-faint)}
+.att-cal-day.att-cal-from{box-shadow:inset 0 0 0 1.5px var(--tm-frame)}
+.att-cal-day.att-cal-today{text-decoration:underline;text-underline-offset:4px}
+.att-cal-day.att-on,.att-cal-day.att-on:hover{background:var(--tm-blue-soft);color:var(--tm-blue-deep);font-weight:800;box-shadow:none}
+.att-cal-day:disabled{color:var(--tm-line);cursor:default}
+.att-cal-day:focus-visible,.att-cal-nav:focus-visible{outline:2px solid var(--tm-blue);outline-offset:1px}
