@@ -1422,46 +1422,39 @@ body:has(.shell) { background:var(--tm-window); }
 .sch-apply .sch-dlgkey input::placeholder {font-size:14px;}
 .sch-card .sch-no-admin {padding-bottom:10px; flex-wrap:wrap;}
 .sch-no-admin > .row-actions {width:auto; margin-left:auto;}
-@media (max-height:580px) {.sch-scene {max-height:130px; background:var(--tm-blue-soft);}}
+@media (max-height:580px) {.sch-scene {max-height:176px; background:var(--tm-blue-soft);}}
 @media (max-width:450px) {.sch-steps b, .sch-steps span {white-space:normal;}}
-/* Match the link invitation's 7.6 second cycle. Animate individual SVG parts, never text or controls. */
-.sch-scene :is(.sch-portrait,.sch-blink,.sch-stamp,.sch-sign,.sch-route,.sch-building,.sch-calendar,.sch-lesson,.sch-peer,.sch-flashes) {
+/* Two separate routes. Only the illustration moves. */
+.sch-scene :is(.sch-portrait,.sch-blink,.sch-stamp,.sch-sign,.sch-building,.sch-calendar,.sch-lesson,.sch-peer,.sch-flashes,.sch-envelope,.sch-decision,.sch-path-out,.sch-path-in) {
   transform-box:fill-box; transform-origin:center; animation-duration:7.6s; animation-iteration-count:infinite; animation-fill-mode:both;
 }
 .sch-scene .sch-portrait {animation-name:sch-id; transform-origin:50% 12%;}
 .sch-scene .sch-blink {animation-name:sch-eyes;}
 .sch-scene .sch-stamp {animation-name:sch-seal;}
 .sch-scene .sch-sign {stroke-dasharray:30; animation-name:sch-tick;}
-.sch-scene .sch-route {animation-name:sch-route; animation-timing-function:linear;}
 .sch-scene .sch-building {animation-name:sch-campus; transform-origin:50% 100%;}
 .sch-scene .sch-calendar {animation-name:sch-week;}
 .sch-scene .sch-lesson {animation-name:sch-cell;}
 .sch-scene .sch-peer {animation-name:sch-teacher;}
-.sch-scene .sch-peer:nth-child(2) {animation-delay:180ms;}
-.sch-scene .sch-peer:nth-child(3) {animation-delay:360ms;}
 .sch-scene .sch-flashes {animation-name:sch-lights;}
-@keyframes sch-id {
-  0%,18%,100% {transform:none} 6% {transform:translateY(-6px) rotate(6deg)} 12% {transform:translateY(1px) rotate(-2deg)}
-}
-@keyframes sch-eyes {0%,6%,9%,74%,77%,100% {transform:none} 7%,75% {transform:scaleY(.08)}}
-@keyframes sch-seal {
-  0%,6%,100% {transform:scale(.7); opacity:0} 11% {opacity:1; transform:scale(1.15)} 15%,94% {opacity:1; transform:none}
-}
-@keyframes sch-tick {0%,10% {stroke-dashoffset:30} 17%,100% {stroke-dashoffset:0}}
-@keyframes sch-route {0%,18% {stroke-dashoffset:0} 55%,100% {stroke-dashoffset:-40}}
-@keyframes sch-campus {0%,30%,44%,100% {transform:none} 36% {transform:translateY(-5px) scale(1.04)} 40% {transform:scale(1.01,.98)}}
-@keyframes sch-week {0%,51%,65%,100% {transform:none} 57% {transform:translateY(-6px) rotate(-6deg)} 61% {transform:translateY(1px) rotate(1deg)}}
-@keyframes sch-cell {0%,55%,100% {fill:var(--tm-blue-soft); transform:scale(.9)} 60% {transform:scale(1.1)} 63%,88% {fill:var(--lesson-color); transform:none}}
-@keyframes sch-teacher {
-  0%,66%,98%,100% {opacity:0; transform:translateY(8px) scale(.75)}
-  71% {opacity:1; transform:translateY(-3px) scale(1.09)} 74%,91% {opacity:1; transform:none}
-}
+.sch-scene .sch-path-out {animation-name:sch-blue-line;}
+.sch-scene .sch-path-in {animation-name:sch-green-line;}
+.sch-scene .sch-envelope {offset-path:path("M205 69 Q156 27 107 67"); offset-rotate:0deg; animation-name:sch-paper;}
+.sch-scene .sch-decision {offset-path:path("M105 115 C157 205 374 205 418 125"); offset-rotate:0deg; animation-name:sch-yes;}
+@keyframes sch-blue-line {0%,4% {stroke-dashoffset:0} 31%,100% {stroke-dashoffset:-45}}
+@keyframes sch-green-line {0%,41% {stroke-dashoffset:0; opacity:.35} 48% {opacity:1} 75%,91% {stroke-dashoffset:-99; opacity:1} 100% {stroke-dashoffset:-99; opacity:.35}}
+@keyframes sch-paper {0%,5% {offset-distance:0; opacity:0} 9%,26% {opacity:1} 31%,100% {offset-distance:100%; opacity:0}}
+@keyframes sch-yes {0%,42% {offset-distance:0; opacity:0} 46%,71% {opacity:1} 75%,100% {offset-distance:100%; opacity:0}}
+@keyframes sch-campus {0%,14%,100% {transform:none} 6% {transform:translateY(-5px) scale(1.03)} 10% {transform:scale(1.01,.98)}}
+@keyframes sch-id {0%,25%,39%,100% {transform:none} 31% {transform:translateY(-5px) rotate(6deg)} 35% {transform:translateY(1px) rotate(-2deg)}}
+@keyframes sch-eyes {0%,30%,33%,74%,77%,100% {transform:none} 31%,75% {transform:scaleY(.08)}}
+@keyframes sch-seal {0%,32%,100% {transform:scale(.7); opacity:0} 37% {opacity:1; transform:scale(1.15)} 40%,94% {opacity:1; transform:none}}
+@keyframes sch-tick {0%,34% {stroke-dashoffset:30} 40%,100% {stroke-dashoffset:0}}
+@keyframes sch-week {0%,70%,84%,100% {transform:none} 76% {transform:translateY(-6px) rotate(-6deg)} 80% {transform:translateY(1px) rotate(1deg)}}
+@keyframes sch-cell {0%,71%,100% {fill:var(--tm-blue-soft); transform:scale(.9)} 74% {transform:scale(1.1)} 77%,88% {fill:var(--lesson-color); transform:none}}
+@keyframes sch-teacher {0%,72%,100% {opacity:.64; transform:scale(.88)} 78% {opacity:1; transform:translateY(-3px) scale(1.09)} 83%,94% {opacity:1; transform:none}}
 @keyframes sch-lights {0%,9%,33%,67%,95%,100% {opacity:.18} 16%,78% {opacity:1}}
-.sch-pulse-1 {offset-path:path("M119 99 Q148 61 192 91"); animation:sch-send 7.6s linear infinite;}
-.sch-pulse-2 {offset-path:path("M341 92 Q381 48 417 92"); animation:sch-send 7.6s linear 1.6s infinite both;}
-@keyframes sch-send {
-  0%,18% {offset-distance:0; opacity:0} 21%,31% {opacity:1} 34%,100% {offset-distance:100%; opacity:0}
-}
+
 .sch-popnote .banner{margin:10px 0 0;}
 .sch-applicant{display:flex; align-items:baseline; gap:10px; padding:10px 14px; margin:0 0 12px; border-radius:10px; background:var(--tm-fill);}
 .sch-applicant b{font-size:14px; color:var(--tm-ink);} .sch-applicant small{font-size:13px; color:var(--tm-sub);}

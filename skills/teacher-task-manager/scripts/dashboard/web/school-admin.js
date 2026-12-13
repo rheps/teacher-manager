@@ -29,7 +29,9 @@
     applyVerify: "Teacher Manager 개발·운영자가 선생님의 성함과 학교명, goedu.kr 계정 보유 여부를 확인한 뒤 Brity messenger로 신청 확인 메시지를 보내 드려요.",
     applyUse: "선생님들이 Teacher Manager의 수업 시간표 관리 같은 기능을 원활하게 쓰려면 학교 관리자 선정이 필수예요.",
     applyKeys: "학교 관리자는 구글 AI Studio에서 서로 다른 두 프로젝트의 API 키를 하나씩 발급받아, 다음 화면에 두 키를 모두 입력해 주세요.",
-    applyArt: "학교 관리자가 연결한 같은 학교 선생님들이 수업 시간표를 공유하는 모습",
+    applyArt: "학교에서 관리자 신청을 보내면 Teacher Manager 개발·운영자가 확인해요. 신청을 승인하면 선생님이 학교 관리자가 돼요.",
+    applyOperator: "개발·운영자",
+    applySchool: "학교",
     applyFirst: "첫 번째 프로젝트",
     applySecond: "두 번째 프로젝트",
     applyBack: "안내 다시 보기",
@@ -620,7 +622,7 @@
     if (slot) slot.innerHTML = text ? `<div class="banner ${warn ? "warn" : "muted"}"><span>${esc(text)}</span></div>` : "";
   };
 
-  // One self-contained SVG. The badge, school and shared schedule animate in that order.
+  // One self-contained SVG. The school sends a request left, then the operator returns approval to the right.
   function applicationArt() {
     const colors = ["#e7f0fb", "#94c2ff", "#ffd381", "#8fe0c8"];
     const cells = [1,0,2,0,3, 0,3,0,1,0, 2,0,1,0,2, 0,1,0,3,0].map((color, i) =>
@@ -628,7 +630,7 @@
       + `fill="${colors[color]}"${color ? ` class="sch-lesson" style="--lesson-color:${colors[color]};animation-delay:${(i % 5) * 140}ms"` : ""}/>`
     ).join("");
     return `
-      <svg class="sch-scene" viewBox="0 0 536 184" role="img" aria-label="${esc(T.applyArt)}">
+      <svg class="sch-scene" viewBox="0 0 536 222" role="img" aria-label="${esc(T.applyArt)}">
       <defs>
       <linearGradient id="sch-apply-sky" x2="0" y2="1"><stop stop-color="#e2f1ff"/><stop offset="1" stop-color="#f7fbff"/></linearGradient>
       <linearGradient id="sch-apply-roof" x2=".3" y2="1"><stop stop-color="#62b1ff"/><stop offset="1" stop-color="#2879ee"/></linearGradient>
@@ -672,23 +674,20 @@
       <circle cx="3" cy="-1.5" r=".9"/></g>
       <path d="M-8-2Q-10-11 0-11Q9-11 8-1Q4-2 2-6Q-1-2-8-2" fill="#3d435d"/></g>
       </defs>
-      <rect width="536" height="184" rx="12" fill="url(#sch-apply-sky)"/>
-      <use href="#sch-apply-cloud" transform="translate(35 26) scale(.75)"/>
-      <use href="#sch-apply-cloud" transform="translate(156 37) scale(.91)"/>
-      <use href="#sch-apply-cloud" transform="translate(350 20) scale(.76)"/>
-      <use href="#sch-apply-cloud" transform="translate(467 44) scale(.95)"/>
-      <path d="M0 131Q38 98 92 127T190 114Q281 63 363 119Q392 127 456 112T536 120V184H0Z" fill="#d3e8ff" opacity=".52"/>
-      <path d="M0 156Q170 110 317 140T536 133V184H0Z" fill="#e6f4ff"/>
+      <rect width="536" height="222" rx="12" fill="url(#sch-apply-sky)"/>
+      <use href="#sch-apply-cloud" transform="translate(20 24) scale(.75)"/>
+      <use href="#sch-apply-cloud" transform="translate(333 35) scale(.82)"/>
+      <use href="#sch-apply-cloud" transform="translate(466 21) scale(.76)"/>
+      <path d="M0 114Q54 78 117 116T220 113Q281 62 365 106Q399 125 455 113T536 113V174H0Z" fill="#d3e8ff" opacity=".52"/>
+      <path d="M0 130Q170 116 317 127T536 124V222H0Z" fill="#edf7ff"/>
+      <g fill="none" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <path class="sch-path-out" d="M205 69 Q156 27 107 67" stroke="#3182f6" stroke-dasharray="3 6"/>
+        <path d="M109 56l-3 12 12-1" stroke="#1b64da"/>
+        <path class="sch-path-in" d="M105 115 C157 205 374 205 418 125" stroke="#12a57d" stroke-dasharray="3 6"/>
+        <path d="M406 127l13-4 1 13" stroke="#078764"/>
+      </g>
+      <g transform="translate(53.6 12) scale(.8)">
       <ellipse cx="268" cy="145" rx="120" ry="7" fill="#c1dcfa" opacity=".66"/>
-      <path class="sch-route" d="M119 99 Q148 61 192 91M341 92Q381 48 417 92" fill="none" stroke="#72abf9" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="2 6"/>
-      <g class="sch-pulse-1">
-      <circle r="6" fill="#fff"/>
-      <circle r="4" fill="#3182f6"/>
-      </g>
-      <g class="sch-pulse-2">
-      <circle r="6" fill="#fff"/>
-      <circle r="4" fill="#3182f6"/>
-      </g>
       <use href="#sch-apply-tree" transform="translate(176 142) scale(1.05)"/>
       <use href="#sch-apply-tree" transform="translate(363 142) scale(1.19)"/>
       <g class="sch-building" filter="url(#sch-apply-light)">
@@ -708,6 +707,8 @@
       <rect x="236" y="142" width="64" height="4" rx="2" fill="#91b4d8"/>
       </g>
       <path d="M165 143a11 11 0 0 1 16-9a14 14 0 0 1 26 2a8 8 0 0 1 12 7Zm157 0a10 10 0 0 1 15-9a11 11 0 0 1 20-1a12 12 0 0 1 18 10Z" fill="url(#sch-apply-lime)"/>
+      </g>
+      <g transform="translate(-13 1) scale(.84)">
       <g class="sch-portrait">
       <g transform="translate(92 96) rotate(-7)" filter="url(#sch-apply-shadow)">
       <rect x="-43" y="-51" width="86" height="108" rx="13" fill="#c4dffc"/>
@@ -727,10 +728,8 @@
       <ellipse cx="8" cy="-6" rx="1.6" ry="2.3"/></g>
       <path d="M-4 2q4 4 8 0" fill="none" stroke="#ab5c42" stroke-width="1.9" stroke-linecap="round"/>
       <path d="M-22 41H13" stroke="#bfd5f0" stroke-width="5" stroke-linecap="round"/></g></g>
-      <g class="sch-stamp">
-      <g transform="translate(132 132)" filter="url(#sch-apply-light)">
-      <circle r="20" fill="url(#sch-apply-lime)" stroke="white" stroke-width="4"/>
-      <path class="sch-sign" d="m-9 0 6 6L9-6" fill="none" stroke="white" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/></g></g>
+      </g>
+      <g transform="translate(73 1) scale(.895)">
       <g class="sch-calendar">
       <g transform="translate(443 90) rotate(6)" filter="url(#sch-apply-shadow)">
       <rect x="-53" y="-40" width="106" height="87" rx="13" fill="#bfdafa"/>
@@ -741,20 +740,42 @@
       <circle cx="32" cy="-34" r="5" fill="#1b64da"/>
       <rect x="29" y="-51" width="6" height="19" rx="3" fill="#ecf3fe"/>
       ${cells}</g></g>
-      <g filter="url(#sch-apply-light)">
-      <g class="sch-peer">
-      <use href="#sch-apply-smallhead" x="421" y="139" color="#ffd6ab"/></g>
-      <g class="sch-peer">
-      <use href="#sch-apply-smallhead" x="449" y="139" color="#bde8dd"/>
-      <path d="M438 151q2-8 11-8t11 8q-10 8-22 0" fill="#13a787"/></g>
-      <g class="sch-peer">
-      <use href="#sch-apply-smallhead" x="477" y="139" color="#dcdcff"/>
-      <path d="M466 151q2-8 11-8t11 8q-10 8-22 0" fill="#9073d7"/></g></g>
+      </g>
+      <g transform="translate(472 111) scale(1.22)">
+        <g class="sch-peer" filter="url(#sch-apply-light)">
+          <use href="#sch-apply-smallhead" color="#ffe3ae"/>
+          <path d="M-11 12q2-8 11-8t11 8q-10 8-22 0" fill="#13a787"/>
+        </g>
+      </g>
+      <g transform="translate(99 105) scale(.71)">
+        <g class="sch-stamp" filter="url(#sch-apply-light)">
+          <circle r="20" fill="url(#sch-apply-lime)" stroke="white" stroke-width="4"/>
+          <path class="sch-sign" d="m-9 0 6 6L9-6" fill="none" stroke="white" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </g>
+      </g>
       <g class="sch-flashes">
-      <use href="#sch-apply-glint" x="144" y="39"/>
-      <use href="#sch-apply-glint" x="390" y="109"/>
-      <use href="#sch-apply-glint" x="321" y="37"/>
-      <use href="#sch-apply-glint" x="35" y="105"/></g>
+        <use href="#sch-apply-glint" x="247" y="27"/><use href="#sch-apply-glint" x="398" y="62"/>
+        <use href="#sch-apply-glint" x="507" y="93"/>
+      </g>
+      <g class="sch-envelope" filter="url(#sch-apply-light)">
+        <rect x="-13" y="-9" width="26" height="18" rx="4" fill="white" stroke="#3182f6" stroke-width="2"/>
+        <path d="m-11-6 11 8 11-8" fill="none" stroke="#3182f6" stroke-width="2" stroke-linejoin="round"/>
+      </g>
+      <g class="sch-decision" filter="url(#sch-apply-light)">
+        <circle r="11" fill="#11a878" stroke="white" stroke-width="2.5"/>
+        <path d="m-5 0 3 3 7-7" fill="none" stroke="#fff" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+      <g text-anchor="middle" font-size="15" fill="var(--tm-ink2)" font-weight="650">
+        <text x="64" y="152">${esc(T.applyOperator)}</text>
+        <text x="268" y="152">${esc(T.applySchool)}</text>
+        <text x="471" y="152">${esc(T.admins)}</text>
+        <circle cx="137" cy="22" r="9.5" fill="#1b64da"/>
+        <text x="137" y="26.5" font-size="12" fill="white">1</text>
+        <text x="165" y="27" fill="#1b64da">${esc(T.applyOk)}</text>
+        <circle cx="249" cy="205" r="9.5" fill="#087443"/>
+        <text x="249" y="209.5" font-size="12" fill="white">2</text>
+        <text x="277" y="210" fill="#087443">${esc(T.eApprove)}</text>
+      </g>
       </svg>`;
   }
 
