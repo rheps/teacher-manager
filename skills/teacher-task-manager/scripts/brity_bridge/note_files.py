@@ -1,5 +1,5 @@
 """The attachment files of a note this PC took from another PC, fetched when an operation needs them
-(design: docs/superpowers/specs/2026-12-06-account-settings-and-notes-sync-design.en.md §3.5, owner decision D4).
+(design: account settings and notes sync design (2026-12-06) §3.5, owner decision D4).
 
 A note taken from its Drive record (note_restore) has no file on this PC: its message has no `attachment_dir` and
 no `local_attachment_names`, and its files open from Drive. [다시 분석], [AI로 처음부터 다시 등록] and [통합] read
@@ -51,7 +51,7 @@ _NAME_BAD_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]')
 _RESERVED = frozenset({"con", "prn", "aux", "nul", *(f"com{n}" for n in range(1, 10)), *(f"lpt{n}" for n in range(1, 10))})
 
 # A file's final answers and the string of the catalogue each is told with
-# (docs/superpowers/specs/2026-12-06-account-sync-strings.ko.md; the Korean is copied from it letter for letter).
+# (account sync string catalog (2026-12-06); the Korean is copied from it letter for letter).
 FILE_READY = "ready"
 FILE_CODES = {"absent": "NOTE_FILE_ABSENT", "too-large": "NOTE_FILE_TOO_LARGE", "changed": "NOTE_FILE_CHANGED"}
 STOP_CODES = {"drive": "NOTE_FILES_DRIVE_UNAVAILABLE", "rate": "NOTE_FILES_RATE_LIMITED", "stopped": "NOTE_FILES_STOPPED"}

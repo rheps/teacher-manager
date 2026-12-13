@@ -127,7 +127,8 @@
 # v5.13: record sheet [+] popup, right-click date change and drag to another day, 개인 구독 중인 AI 연결,
 # admin key [키 확인], goedu.kr sign-in only, smaller home cards, link popup, AI-off keeps notes, WebView cache.
 # v5.14: school timetable, cover and swap workflow, exam planning and message review.
-APP_VERSION = "5.14"
+# v5.15: introduce the school administrator role before collecting project keys.
+APP_VERSION = "5.15"
 
 BRANDING = {
     "name": "Teacher Manager",

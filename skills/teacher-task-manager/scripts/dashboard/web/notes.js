@@ -62,7 +62,7 @@ function capturePageNumbers(current, total) {
      the server when the window opens (capture_note_check). Until that read allowed it the button
      is off; a read that failed is never "allowed" (C6, C8, C11).
    Sentences the bridge returns (`text`) are drawn as they come. The ones held here are the final
-   Korean of docs/superpowers/specs/2026-12-06-account-sync-strings.ko.md, by ID. */
+   Korean of account sync string catalog (2026-12-06), by ID. */
 const NOTE_TEXT = {
   NOTES_RESTORING_LINE: "다른 컴퓨터에서 처리한 쪽지를 Google Drive에서 가져오는 중이에요. 이 목록에 하나씩 추가돼요.",
   NOTE_REGISTER_STATE_UNVERIFIED: "이 쪽지를 처리한 컴퓨터에 기록된 상태예요. 이 컴퓨터에서는 아직 확인하지 않았어요. ↻를 누르면 확인해요.",

@@ -1003,7 +1003,7 @@ def _sync(config_dir: Path, source_hash: str, parts: tuple, settings, mark: str 
 
 
 # ---------- the note's record in its Drive folder (tm-note.json): the note on another PC ----------
-# Design: docs/superpowers/specs/2026-12-06-account-settings-and-notes-sync-design.en.md §3.3, §3.9. The rule for
+# Design: account settings and notes sync design (2026-12-06) §3.3, §3.9. The rule for
 # revisions and for captures.jsonl is written at the top of note_restore.py; this part builds and sends the record.
 #
 # The record is this PC's copy of the note as one JSON text: the message file (without this PC's paths and the

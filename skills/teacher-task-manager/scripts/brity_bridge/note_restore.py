@@ -1,5 +1,5 @@
 """Notes handled on another PC of the same Google account: taking their records from Google Drive, and writing
-this PC's own (design: docs/superpowers/specs/2026-12-06-account-settings-and-notes-sync-design.en.md §3).
+this PC's own (design: account settings and notes sync design (2026-12-06) §3).
 
 Every handled note has a Drive folder (DRIVE-NOTE-FOLDER-01). note_drive.write_record() puts the note itself there
 as tm-note.json; this module lists those records, takes the ones this PC does not have (or has an older copy of)

@@ -25,14 +25,21 @@
     applyBtn: "학교 관리자 신청", notApproved: "승인하지 않음", refused: "총괄 관리자가 신청을 승인하지 않았어요.",
     bConfirm: "확인 기다리는 중", pendingConfirm: "12월 11일에 신청했어요. 지금 학교 관리자가 바뀌는 게 맞는지 확인하기를 기다리는 중이에요.",
     replaceNote: "이 학교에는 학교 관리자가 이미 있어요. 지금 학교 관리자가 바뀌는 게 맞다고 확인하고 총괄 관리자가 신청을 승인하면, 선생님이 대신 학교 관리자가 돼요.",
-    applyIntro: "학교 관리자는 한 학교에 한 명이에요. 이 학교 선생님들의 goedu.kr 계정을 등록하고, 쪽지 AI 키 두 개를 넣어요.",
+    applyGuide: "학교 관리자 신청 안내",
+    applyVerify: "Teacher Manager 개발·운영자가 선생님의 성함과 학교명, goedu.kr 계정 보유 여부를 확인한 뒤 Brity messenger로 신청 확인 메시지를 보내 드려요.",
+    applyUse: "선생님들이 Teacher Manager의 수업 시간표 관리 같은 기능을 원활하게 쓰려면 학교 관리자 선정이 필수예요.",
+    applyKeys: "학교 관리자는 구글 AI Studio에서 서로 다른 두 프로젝트의 API 키를 하나씩 발급받아, 다음 화면에 두 키를 모두 입력해 주세요.",
+    applyArt: "학교 관리자가 연결한 같은 학교 선생님들이 수업 시간표를 공유하는 모습",
+    applyFirst: "첫 번째 프로젝트",
+    applySecond: "두 번째 프로젝트",
+    applyBack: "안내 다시 보기",
+    applyOk: "신청",
     keyA: "첨부파일 포함 내용 요약정리 · 학생·학부모 알림장 발송", keyB: "등록내역 Calendar · Tasks",
     keyPaste: "붙여넣기", keyOpen: "AI Studio 열기", keySaved: "저장됨", keyNone: "키 없음", keyNoneSub: "저장된 키가 없어요",
     keySave: "저장", keyTitle: "쪽지 AI 키",
     keyIntro: "우리 학교 선생님들의 쪽지 요약정리와 등록은 이 두 키로 Gemini에 보내요. Gemini 무료 한도는 키 단위가 아니라 프로젝트 단위로 정해져요. 그래서 두 키는 서로 다른 Google AI Studio 프로젝트에서 받아야 해요. 키를 바꾸려면 새 키를 붙여 넣고 [저장]을 눌러 주세요.",
     keyHow: "Google AI Studio에서 [Create API key]를 눌러 새 프로젝트를 만든 뒤, 키를 복사해 아래 칸에 붙여 넣어 주세요.",
-    applyTitle: "청람고등학교 학교 관리자로 신청할까요?", applyBody: "총괄 관리자가 선생님의 이름, goedu.kr 계정, 학교를 보고 승인할지 정해요.",
-    applyKeys: "신청하려면 먼저 쪽지 AI 키 두 개를 넣어 주세요. 두 키는 서로 다른 Google AI Studio 프로젝트에서 받아 주세요.", applyOk: "신청",
+
     adminMe: "나", giveWait: "이예시 선생님이 아직 받지 않았어요", giveCancel: "넘기기 취소", giveBtn: "학교 관리자 넘기기", admins: "학교 관리자",
     notice: "우리 학교를 골랐지만 아직 등록되지 않은 선생님이 1명 있어요.", view: "보기", movedOut: "12월 10일에 새솔중학교를 골랐어요",
     remove: "우리 학교에서 빼기", addBtn: "선생님 추가", teachers: "우리 학교 선생님", colName: "이름", colAccount: "계정",
@@ -88,15 +95,15 @@
     declined: "학교 관리자를 받지 않았어요", answered: "답을 보냈어요", approved: "승인했어요", refusedToast: "승인하지 않았어요",
     handCancelled: "넘기기를 취소했어요", checkingKeys: "Google에 두 키를 확인하는 중이에요…",
     noOther: "학교 관리자를 넘겨받을 수 있는 등록된 선생님이 없어요.", chooseFail: "학교 선택을 저장하지 못했어요. 잠시 뒤 다시 해 주세요.",
-    trialOnly: "시범 운영 기간에는 중원고등학교에만 학교 관리자를 지정할 수 있어요.", duplicate: "같은 계정이 여러 번 입력됐어요. 이 계정은 한 줄만 남겨 주세요.", unknown: "결과를 확인하지 못했어요. 다시 시도하기 전에 선생님 명단을 확인해 주세요.",
+    trialOnly: "시범 운영 기간에는 지정된 학교에만 학교 관리자를 지정할 수 있어요.", duplicate: "같은 계정이 여러 번 입력됐어요. 이 계정은 한 줄만 남겨 주세요.", unknown: "결과를 확인하지 못했어요. 다시 시도하기 전에 선생님 명단을 확인해 주세요.",
     unsent: "아직 보내지 않은 줄이에요.", updated: "선생님 {count}명의 이름을 수정했어요.", discard: "창을 닫으면 입력한 {count}줄이 사라져요.",
     readAgain: "다시 읽기", pickFailed: "학교 목록을 읽지 못했어요.", pickKept: "기존 학교 정보는 그대로 유지돼요.",
   };
   // SCHOOL-ADMIN-11/12 lines: mockup v7 (Papago'd there) and .superpowers/korean-quality/2026-12-11-school-admin-12.
   const M = {
-    modeTitle: "학교 기능", modeOff: "끄기", modeTrial: "시범기간(중원고만)", modeOn: "모두 켜기",   // modeTrial: owner's words
+    modeTitle: "학교 기능", modeOff: "끄기", modeTrial: "시범기간(지정 학교만)", modeOn: "모두 켜기",
     modeOffDesc: "끄기: 어느 선생님에게도 학교 기능이 보이지 않아요. 모든 선생님이 총괄 관리자의 쪽지 AI 키 두 개를 써요.",
-    modeTrialDesc: "시범기간: 내 계정에만 학교 기능이 보여요. 중원고등학교에 등록된 선생님만 그 학교의 쪽지 AI 키를 쓰고, 다른 선생님은 모두 총괄 관리자의 키를 써요.",
+    modeTrialDesc: "시범기간: 내 계정에만 학교 기능이 보여요. 지정된 학교에 등록된 선생님만 그 학교의 쪽지 AI 키를 쓰고, 다른 선생님은 모두 총괄 관리자의 키를 써요.",
     modeOnDesc: "모두 켜기: 모든 선생님의 기본 설정에 「우리 학교 관리자」와 「불편한 점 보내기」 두 줄이 새로 보여요. 학교 관리자가 없는 학교는 메신저 도우미의 AI 기능을 쓸 수 없게 돼요.",
     modeOnLater: "시범기간이 끝나면 켤 수 있어요.", forcedOff: "서버에서 학교 기능을 꺼 두어 여기서는 바꿀 수 없어요.",
     modeSaved: "학교 기능 설정을 바꿨어요",
@@ -313,11 +320,14 @@
     } else if (app && app.state === "refused") {
       left = `<span class="nameblock"><span>${badge("y", T.notApproved)}</span><small>${esc(T.refused)}</small></span>`;
     } else {
-      left = `<span class="nameblock"><small>${esc(card.hasAdmin ? T.replaceNote : T.applyIntro)}</small></span>`;
+      left = card.hasAdmin ? `<span class="nameblock"><small>${esc(T.replaceNote)}</small></span>` : "";
     }
     const counts = card.hasAdmin ? fill(T.counts, { "38명": `${card.teachers}명` }) : fill(T.countsNone, { "0명": `${card.teachers}명` });
-    html += `<div class="panel sch-card"><div class="row"><span class="nameblock"><b>${esc(card.name)}</b><small>${esc(counts)}</small></span></div>`
-      + `<div class="row sch-line">${left}<span class="row-actions"><button type="button" class="btn" data-action="school-apply-open"${waiting ? " disabled" : ""}>${esc(T.applyBtn)}</button></span></div></div>`;
+    const name = `<span class="nameblock"><b>${esc(card.name)}</b><small>${esc(counts)}</small></span>`;
+    const action = `<span class="row-actions"><button type="button" class="btn" data-action="school-apply-open"${waiting ? " disabled" : ""}>${esc(T.applyBtn)}</button></span>`;
+    html += `<div class="panel sch-card">` + (left
+      ? `<div class="row">${name}</div><div class="row sch-line">${left}${action}</div>`
+      : `<div class="row sch-no-admin">${name}${action}</div>`) + "</div>";
     return html;
   }
 
@@ -515,7 +525,11 @@
     const x = withX ? `<button type="button" class="win-x sch-popx" data-pop="x" aria-label="닫기">✕</button>` : "";
     holder.innerHTML = `<div class="mg-overlay sch-overlay"><section class="mg-dialog" role="dialog" aria-modal="true" aria-label="${esc(label)}">${x}${html}</section></div>`;
     const overlay = holder.firstElementChild;
-    const close = () => overlay.remove();
+    const opener = label === T.applyGuide ? document.querySelector('[data-action="school-apply-open"]') : null;
+    const close = () => {
+      overlay.remove();
+      opener?.focus();
+    };
     overlay.addEventListener("click", event => {
       const button = event.target?.closest?.("[data-pop]");
       if (!button || button.disabled) return;
@@ -532,7 +546,7 @@
       else close();
     });
     document.body.appendChild(overlay);
-    requestAnimationFrame(() => overlay.querySelector("input, textarea, [data-pop]")?.focus());
+    requestAnimationFrame(() => (overlay.querySelector("[data-pop-focus]") || overlay.querySelector("input, textarea, [data-pop]"))?.focus());
     return overlay;
   }
   function timetableSchool() {
@@ -606,26 +620,235 @@
     if (slot) slot.innerHTML = text ? `<div class="banner ${warn ? "warn" : "muted"}"><span>${esc(text)}</span></div>` : "";
   };
 
-  function applyPopup() {
-    const data = SC.mine?.data;
-    if (!data?.school || data.school.trialBlocked) return;
-    const title = fill(T.applyTitle, { "청람고등학교": data.school.name });
-    const overlay = popup(`<h2>${esc(title)}</h2><p class="mg-say">${esc(T.applyBody)}</p><p class="mg-say">${esc(T.applyKeys)}</p>${keyLink()}`
-      + `<div class="sch-dlgkeys">${keyBoxes()}</div><div class="sch-popnote"></div>`
-      + `<div class="mg-btns"><button type="button" class="btn-quiet" data-pop="cancel">취소</button><button type="button" class="btn" data-pop="ok">${esc(T.applyOk)}</button></div>`,
-    title, async (what, button, el, close) => {
-      if (what === "cancel") return close();
-      if (what === "studio") return actions["link-open"]?.({ dataset: { url: STUDIO } });
-      if (what !== "ok") return;
-      button.disabled = true;
-      popNote(el, N.checkingKeys, false);
-      const reply = await send("/v1/data/schools/apply", { school: data.school.code, name: teacherName(), keys: popKeys(el) });
-      if (reply?.status === 200) { close(); showToast(N.applied); await loadSchoolScreen(); return; }
-      if (lost(reply)) { close(); showToast(N.unconfirmed); await loadSchoolScreen(); return; }
-      popNote(el, failText(reply), true);
-      button.disabled = false;
+  // One self-contained SVG. The badge, school and shared schedule animate in that order.
+  function applicationArt() {
+    const colors = ["#e7f0fb", "#94c2ff", "#ffd381", "#8fe0c8"];
+    const cells = [1,0,2,0,3, 0,3,0,1,0, 2,0,1,0,2, 0,1,0,3,0].map((color, i) =>
+      `<rect x="${-43 + 18 * (i % 5)}" y="${-13 + 13 * Math.floor(i / 5)}" width="14" height="10" rx="2.7" `
+      + `fill="${colors[color]}"${color ? ` class="sch-lesson" style="--lesson-color:${colors[color]};animation-delay:${(i % 5) * 140}ms"` : ""}/>`
+    ).join("");
+    return `
+      <svg class="sch-scene" viewBox="0 0 536 184" role="img" aria-label="${esc(T.applyArt)}">
+      <defs>
+      <linearGradient id="sch-apply-sky" x2="0" y2="1"><stop stop-color="#e2f1ff"/><stop offset="1" stop-color="#f7fbff"/></linearGradient>
+      <linearGradient id="sch-apply-roof" x2=".3" y2="1"><stop stop-color="#62b1ff"/><stop offset="1" stop-color="#2879ee"/></linearGradient>
+      <linearGradient id="sch-apply-lime" x2="0.2" y2="1"><stop stop-color="#66d9ad"/><stop offset="1" stop-color="#21ad89"/></linearGradient>
+      <linearGradient id="sch-apply-wall" x2="0" y2="1"><stop stop-color="#d7e9fd"/><stop offset=".3" stop-color="#fff"/><stop offset="1" stop-color="#f7fbff"/></linearGradient>
+      <linearGradient id="sch-apply-pane" x1="0" x2="0.8" y2="1"><stop stop-color="#9fd3ff"/><stop offset="1" stop-color="#619ff6"/></linearGradient>
+      <linearGradient id="sch-apply-skin" x2="0" y2="1"><stop stop-color="#ffe0bd"/><stop offset="1" stop-color="#ffc493"/></linearGradient>
+      <filter id="sch-apply-shadow" x="-60%" y="-50%" width="240%" height="230%"><feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#37689d" flood-opacity=".2"/></filter>
+      <filter id="sch-apply-light" x="-60%" y="-50%" width="240%" height="230%"><feDropShadow dx="0" dy="2" stdDeviation="2" flood-color="#305888" flood-opacity=".19"/></filter>
+      <g id="sch-apply-cloud" fill="white">
+      <path d="M0 12a9 9 0 0 1 11-9a13 13 0 0 1 25 0a8 8 0 0 1 11 9Z"/></g>
+      <g id="sch-apply-tree">
+      <path d="M0 0V-21" stroke="#98aeba" stroke-width="4"/>
+      <path d="M0-6C-22-6-11-45 0-45S22-6 0-6" fill="url(#sch-apply-lime)"/>
+      <path d="M-1-7v-20m0 14-6-6m6 0 5-5" stroke="#15947d" opacity=".5" stroke-width="1.5" fill="none" stroke-linecap="round"/></g>
+      <g id="sch-apply-wing">
+      <rect y="71" width="69" height="70" rx="4" fill="url(#sch-apply-wall)"/>
+      <path d="M-4 74 1 64q1-3 5-3h64v15H-4Z" fill="url(#sch-apply-roof)"/>
+      <rect x="-5" y="73" width="76" height="5" rx="2" fill="#286dd1"/>
+      <rect x="7" y="85" width="12" height="17" rx="2.5" fill="url(#sch-apply-pane)"/>
+      <path d="M7 91h12" stroke="#eff8ff"/>
+      <rect x="24" y="85" width="12" height="17" rx="2.5" fill="url(#sch-apply-pane)"/>
+      <path d="M24 91h12" stroke="#eff8ff"/>
+      <rect x="41" y="85" width="12" height="17" rx="2.5" fill="url(#sch-apply-pane)"/>
+      <path d="M41 91h12" stroke="#eff8ff"/>
+      <rect x="7" y="112" width="12" height="17" rx="2.5" fill="url(#sch-apply-pane)"/>
+      <path d="M7 118h12" stroke="#eff8ff"/>
+      <rect x="24" y="112" width="12" height="17" rx="2.5" fill="url(#sch-apply-pane)"/>
+      <path d="M24 118h12" stroke="#eff8ff"/>
+      <rect x="41" y="112" width="12" height="17" rx="2.5" fill="url(#sch-apply-pane)"/>
+      <path d="M41 118h12" stroke="#eff8ff"/>
+      <path d="M0 107H59M0 137H59" stroke="#dcecfb" stroke-width="3"/></g>
+      <g id="sch-apply-glint">
+      <path d="M0-7 Q1-1 6 0 Q1 1 0 7 Q-1 1-6 0 Q-1-1 0-7Z" fill="#ffb72c"/></g>
+      <g id="sch-apply-smallhead">
+      <circle r="18" fill="currentColor" stroke="white" stroke-width="3"/>
+      <path d="M-11 12q2-8 11-8t11 8q-10 8-22 0" fill="#4269b7"/>
+      <circle cy="-2" r="8" fill="url(#sch-apply-skin)"/>
+      <g fill="#364666">
+      <circle cx="-3" cy="-1.5" r=".9"/>
+      <circle cx="3" cy="-1.5" r=".9"/></g>
+      <path d="M-8-2Q-10-11 0-11Q9-11 8-1Q4-2 2-6Q-1-2-8-2" fill="#3d435d"/></g>
+      </defs>
+      <rect width="536" height="184" rx="12" fill="url(#sch-apply-sky)"/>
+      <use href="#sch-apply-cloud" transform="translate(35 26) scale(.75)"/>
+      <use href="#sch-apply-cloud" transform="translate(156 37) scale(.91)"/>
+      <use href="#sch-apply-cloud" transform="translate(350 20) scale(.76)"/>
+      <use href="#sch-apply-cloud" transform="translate(467 44) scale(.95)"/>
+      <path d="M0 131Q38 98 92 127T190 114Q281 63 363 119Q392 127 456 112T536 120V184H0Z" fill="#d3e8ff" opacity=".52"/>
+      <path d="M0 156Q170 110 317 140T536 133V184H0Z" fill="#e6f4ff"/>
+      <ellipse cx="268" cy="145" rx="120" ry="7" fill="#c1dcfa" opacity=".66"/>
+      <path class="sch-route" d="M119 99 Q148 61 192 91M341 92Q381 48 417 92" fill="none" stroke="#72abf9" stroke-width="2.6" stroke-linecap="round" stroke-dasharray="2 6"/>
+      <g class="sch-pulse-1">
+      <circle r="6" fill="#fff"/>
+      <circle r="4" fill="#3182f6"/>
+      </g>
+      <g class="sch-pulse-2">
+      <circle r="6" fill="#fff"/>
+      <circle r="4" fill="#3182f6"/>
+      </g>
+      <use href="#sch-apply-tree" transform="translate(176 142) scale(1.05)"/>
+      <use href="#sch-apply-tree" transform="translate(363 142) scale(1.19)"/>
+      <g class="sch-building" filter="url(#sch-apply-light)">
+      <use href="#sch-apply-wing" transform="translate(185 0)"/>
+      <use href="#sch-apply-wing" transform="translate(351 0) scale(-1 1)"/>
+      <path d="M268 50V17" stroke="#5774a1" stroke-width="3.3" stroke-linecap="round"/>
+      <path d="M269 17q7-4 14 0t14 0v14q-8 4-14 0t-14 0Z" fill="#ff805f"/>
+      <path d="M236 140V61l32-22 32 22v79" fill="#fff2ce" stroke="#ffe0a3" stroke-width="2"/>
+      <path d="m231 64 37-26 37 26" fill="none" stroke="#ffb328" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="m231 62 37-26 37 26" fill="none" stroke="#ffd571" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+      <circle cx="268" cy="73" r="15.5" fill="#fff" stroke="#2f72cb" stroke-width="3.6"/>
+      <path d="M268 64v9l6 3" stroke="#2b4e92" stroke-width="2.6" fill="none" stroke-linecap="round"/>
+      <path d="M250 140v-35q0-4 4-4h28q4 0 4 4v35" fill="url(#sch-apply-pane)"/>
+      <path d="M268 101v38m-17-27h34" stroke="#fff" stroke-width="2.7"/>
+      <rect x="244" y="97" width="48" height="7" rx="3.5" fill="url(#sch-apply-roof)"/>
+      <rect x="241" y="138" width="54" height="5" rx="2" fill="#b1cde9"/>
+      <rect x="236" y="142" width="64" height="4" rx="2" fill="#91b4d8"/>
+      </g>
+      <path d="M165 143a11 11 0 0 1 16-9a14 14 0 0 1 26 2a8 8 0 0 1 12 7Zm157 0a10 10 0 0 1 15-9a11 11 0 0 1 20-1a12 12 0 0 1 18 10Z" fill="url(#sch-apply-lime)"/>
+      <g class="sch-portrait">
+      <g transform="translate(92 96) rotate(-7)" filter="url(#sch-apply-shadow)">
+      <rect x="-43" y="-51" width="86" height="108" rx="13" fill="#c4dffc"/>
+      <rect x="-43" y="-54" width="86" height="108" rx="13" fill="white"/>
+      <rect x="-37" y="-48" width="74" height="77" rx="9" fill="#d9eaff"/>
+      <rect x="-14" y="-46" width="28" height="6" rx="3" fill="#b5cfed"/>
+      <rect x="-7" y="-64" width="14" height="22" rx="5" fill="url(#sch-apply-roof)"/>
+      <path d="M-29 29q1-20 29-20t29 20Z" fill="url(#sch-apply-roof)"/>
+      <path d="M-11 10 0 29 11 10 0 8Z" fill="white"/>
+      <rect x="-7" y="1" width="14" height="14" rx="5" fill="#f8b583"/>
+      <circle cx="-19" cy="-6" r="5" fill="#ffc498"/>
+      <circle cx="19" cy="-6" r="5" fill="#ffc498"/>
+      <rect x="-19" y="-28" width="38" height="40" rx="17" fill="url(#sch-apply-skin)"/>
+      <path d="M-19-5q-6-10-1-20q4-9 16-10q9-1 15 3q14 1 9 26l-3-2q0-11-8-14q-6 9-24 9l-2 7Z" fill="#364666"/>
+      <g class="sch-blink" fill="#33415e">
+      <ellipse cx="-8" cy="-6" rx="1.6" ry="2.3"/>
+      <ellipse cx="8" cy="-6" rx="1.6" ry="2.3"/></g>
+      <path d="M-4 2q4 4 8 0" fill="none" stroke="#ab5c42" stroke-width="1.9" stroke-linecap="round"/>
+      <path d="M-22 41H13" stroke="#bfd5f0" stroke-width="5" stroke-linecap="round"/></g></g>
+      <g class="sch-stamp">
+      <g transform="translate(132 132)" filter="url(#sch-apply-light)">
+      <circle r="20" fill="url(#sch-apply-lime)" stroke="white" stroke-width="4"/>
+      <path class="sch-sign" d="m-9 0 6 6L9-6" fill="none" stroke="white" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/></g></g>
+      <g class="sch-calendar">
+      <g transform="translate(443 90) rotate(6)" filter="url(#sch-apply-shadow)">
+      <rect x="-53" y="-40" width="106" height="87" rx="13" fill="#bfdafa"/>
+      <rect x="-53" y="-44" width="106" height="87" rx="13" fill="white"/>
+      <path d="M-53-20v-11q0-13 13-13h80q13 0 13 13v11" fill="url(#sch-apply-roof)"/>
+      <circle cx="-32" cy="-34" r="5" fill="#1b64da"/>
+      <rect x="-35" y="-51" width="6" height="19" rx="3" fill="#ecf3fe"/>
+      <circle cx="32" cy="-34" r="5" fill="#1b64da"/>
+      <rect x="29" y="-51" width="6" height="19" rx="3" fill="#ecf3fe"/>
+      ${cells}</g></g>
+      <g filter="url(#sch-apply-light)">
+      <g class="sch-peer">
+      <use href="#sch-apply-smallhead" x="421" y="139" color="#ffd6ab"/></g>
+      <g class="sch-peer">
+      <use href="#sch-apply-smallhead" x="449" y="139" color="#bde8dd"/>
+      <path d="M438 151q2-8 11-8t11 8q-10 8-22 0" fill="#13a787"/></g>
+      <g class="sch-peer">
+      <use href="#sch-apply-smallhead" x="477" y="139" color="#dcdcff"/>
+      <path d="M466 151q2-8 11-8t11 8q-10 8-22 0" fill="#9073d7"/></g></g>
+      <g class="sch-flashes">
+      <use href="#sch-apply-glint" x="144" y="39"/>
+      <use href="#sch-apply-glint" x="390" y="109"/>
+      <use href="#sch-apply-glint" x="321" y="37"/>
+      <use href="#sch-apply-glint" x="35" y="105"/></g>
+      </svg>`;
+  }
+
+  function applicationGuide() {
+    const point = (text, emphasis, phrases) => {
+      let line = esc(text).replace(emphasis, `<b>${emphasis}</b>`);
+      for (const phrase of phrases) line = line.replace(phrase, `<span>${phrase}</span>`);
+      return `<li>${line}</li>`;
+    };
+    return `<h2>${esc(T.applyGuide)}</h2>${applicationArt()}<ul class="sch-steps">`
+      + point(T.applyVerify, "Brity messenger", ["Teacher Manager", "goedu.kr 계정 보유 여부를"])
+      + point(T.applyUse, "수업 시간표 관리", ["Teacher Manager", "같은 기능을", "학교 관리자 선정이"])
+      + point(T.applyKeys, "서로 다른 두 프로젝트", ["구글 AI Studio에서", "API 키를", "다음 화면에"]) + "</ul>"
+      + `<div class="mg-btns"><button type="button" class="btn sch-confirm" data-pop-focus data-pop="next">확인</button></div>`;
+  }
+  function applicationFields(school) {
+    const boxes = KEY_ROWS.map((entry, i) => {
+      const field = "pkey-" + entry.purpose;
+      return `<div class="sch-dlgkey"><label for="${field}"><b>${esc(i ? T.applySecond : T.applyFirst)}</b>`
+        + `<small>${esc(entry.name)}</small></label>`
+        + fieldInner(field, "", { type: "password", placeholder: T.keyPaste }) + "</div>";
     });
-    watchKeys(overlay, overlay.querySelector('[data-pop="ok"]'));
+    return `<h2>${esc(T.applyBtn)}</h2><div class="sch-apply-school"><b>${esc(school)}</b>${keyLink()}</div>`
+      + `<div class="sch-dlgkeys">${boxes.join("")}</div><div class="sch-popnote" role="status"></div>`
+      + `<div class="mg-btns"><button type="button" class="text-link" data-pop="back">${esc(T.applyBack)}</button>`
+      + `<button type="button" class="btn-quiet" data-pop="cancel">취소</button>`
+      + `<button type="button" class="btn" data-pop="ok" disabled>${esc(T.applyOk)}</button></div>`;
+  }
+
+  function applyPopup() {
+    const context = fresh(), data = SC.mine?.data;
+    if (!data?.school || data.school.trialBlocked) return;
+    const school = data.school;
+    let pending = false;
+    const overlay = popup(`<div class="sch-intro">${applicationGuide()}</div><div class="sch-entry" hidden></div>`,
+      T.applyGuide, async (what, button, el, close) => {
+        if (what === "cancel") return close();
+        if (what === "studio") return actions["link-open"]?.({ dataset: { url: STUDIO } });
+        if (pending) return;
+        if (what === "next" || what === "back") return step(what === "next");
+        if (what !== "ok" || entry.hidden || !valid()) return;
+        if (context !== googleListContext() || school.code !== SC.mine?.data?.school?.code) return close();
+        pending = true;
+        const keys = popKeys(el);
+        for (const field of entry.querySelectorAll("input, button")) field.disabled = true;
+        popNote(el, N.checkingKeys, false);
+        const reply = await send("/v1/data/schools/apply", { school: school.code, name: teacherName(), keys });
+        if (context !== googleListContext()) return close();
+        if (reply?.status === 200 || lost(reply)) {
+          close();
+          showToast(reply?.status === 200 ? N.applied : N.unconfirmed);
+          await loadSchoolScreen();
+          return;
+        }
+        pending = false;
+        for (const field of entry.querySelectorAll("input, button")) field.disabled = false;
+        popNote(el, failText(reply), true);
+      }, true);
+    const dialog = overlay.querySelector(".mg-dialog"), intro = dialog.querySelector(".sch-intro"), entry = dialog.querySelector(".sch-entry");
+    dialog.classList.add("sch-apply");
+    const valid = () => {
+      const { summary, register } = popKeys(entry);
+      const submit = entry.querySelector('[data-pop="ok"]');
+      const same = !!summary && summary === register;
+      popNote(entry, same ? N.keysSame : "", true);
+      submit.disabled = pending || !summary || !register || same;
+      return !submit.disabled;
+    };
+    function step(enter) {
+      if (!enter) {
+        for (const eye of entry.querySelectorAll(".field-eye")) {
+          if (eye.parentElement.querySelector("input").type === "text") actions["field-eye"](eye);
+        }
+      }
+      if (enter && !entry.childElementCount) {
+        entry.innerHTML = applicationFields(school.name);
+        for (const input of entry.querySelectorAll("input")) {
+          input.id = input.name;
+          input.autocomplete = "off";
+        }
+        entry.addEventListener("input", valid);
+      }
+      intro.hidden = enter;
+      entry.hidden = !enter;
+      dialog.setAttribute("aria-label", enter ? T.applyBtn : T.applyGuide);
+      dialog.scrollTop = 0;
+      (enter ? entry.querySelector("input") : intro.querySelector("button")).focus();
+    }
+    overlay.addEventListener("keydown", event => {
+      if (event.key !== "Tab") return;
+      const buttons = [...dialog.querySelectorAll("button:enabled, input:enabled")].filter(e => e.getClientRects().length);
+      if (event.shiftKey && event.target === buttons[0]) { event.preventDefault(); buttons.at(-1)?.focus(); }
+      else if (!event.shiftKey && event.target === buttons.at(-1)) { event.preventDefault(); buttons[0]?.focus(); }
+    });
   }
 
   function takePopup() {

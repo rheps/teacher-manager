@@ -512,7 +512,7 @@ _LAST_PEOPLE: dict = {}   # (source_hash, account) -> (sender, to), kept like _L
 
 
 def _board_sender(sender: str, sent: str, now: datetime) -> str:
-    """X2 (owner 2026-12-02): the board's 발신자 cell, 김대은(12/2 13:00) — the sender's name without the
+    """X2 (owner 2026-12-02): the board's 발신자 cell, 이름(12/2 13:00) — the sender's name without the
     school (header_meta gives "이름 · 학교") and the note's sent time in the 처리한 때 short form; "—" when the
     record tells no sender (an old note)."""
     name = _text(sender).split(" · ")[0].strip()

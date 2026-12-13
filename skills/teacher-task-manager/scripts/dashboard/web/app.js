@@ -7965,7 +7965,7 @@ function render() {
      that starts one real read (C3, C6, C11);
    - Home: the one-time notice after a restore or an adoption, and fresh values after an adoption.
    Every wait has an upper bound (DELAY-02) and belongs to one account epoch (PEND-20, LOGIN-15). */
-// Final Korean of W9 (docs/superpowers/specs/2026-12-06-account-sync-strings.ko.md), keyed by the
+// Final Korean of W9 (account sync string catalog (2026-12-06)), keyed by the
 // IDs of the design's section 5.4. New sentences go through that catalogue, not into this file.
 const SYNC_TEXT = {
   SYNC_RESTORED_NOTICE: "이 Google 계정에 저장된 설정을 이 컴퓨터에 적용했어요. 홈에서 주황색으로 표시된 항목을 확인해 주세요. 이 항목은 컴퓨터마다 따로 설정해요.",
