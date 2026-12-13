@@ -65,6 +65,32 @@
 .ct-app .ct-btn:disabled { color:var(--tm-faint); cursor:default; }
 .ct-app .ct-btn.primary:disabled { background:var(--tm-blue-line); color:var(--tm-white); }
 .ct-app .ct-btn.danger:disabled { color:var(--tm-red-text); opacity:.55; }
+
+/* Each row is one class/subject. Expand in place for per-period exceptions. */
+.ct-neis .ct-msg { margin:10px 0 0; }
+.ct-neis .ct-msg .ct-btn { margin-left:0; }
+.ct-neis-filters, .ct-neis-line {
+  display:grid; grid-template-columns:minmax(0,1fr) minmax(0,44%); align-items:center;
+  gap:6px 12px; padding:5px 0; font-size:14px;
+}
+.ct-neis-filters { grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr)); margin-bottom:4px; }
+.ct-neis-line .ct-disclose { flex-wrap:nowrap; gap:7px; font-size:14px; }
+.ct-neis-line .ct-disclose b { min-width:0; font-weight:600; }
+.ct-neis-line .ct-disclose .ct-chip, .ct-neis-line .ct-disclose .ct-sub { margin-left:auto; }
+.ct-neis-line .ct-disclose:only-child { grid-column:1/-1; }
+.ct-neis-line .ct-neis-person, .ct-neis-filters select { width:100%; text-overflow:ellipsis; }
+.ct-neis-periods { background:var(--tm-surface); padding:5px 10px; border-radius:var(--tm-radius-md); margin-bottom:8px; }
+.ct-neis-periods .ct-neis-line + .ct-neis-line { border-top:1px solid var(--tm-line); }
+.ct-neis-conflict { grid-column:1/-1; font-size:13px; color:var(--tm-red-text); font-weight:600; }
+@container (max-width:485px) {
+  .ct-neis-line { grid-template-columns:minmax(0,1fr); gap:4px; padding-block:8px; }
+  .ct-neis-filters { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:8px; }
+  .ct-neis-filters > :last-child:not(:nth-child(2)) { grid-column:1/-1; }
+  .ct-neis .ct-inline > :is(input[type=date],button) { width:100%; }
+  .ct-neis .ct-actions { width:100%; }
+  .ct-neis .ct-btn { white-space:normal; }
+  .ct-neis .ct-pages { gap:2px; }
+}
 .ct-app .ct-btn:hover:enabled { filter:brightness(.97); }
 .ct-app .ct-btn.primary:hover:enabled { filter:brightness(.95); }
 .ct-app .ct-btn.danger:hover:enabled { border-color:var(--tm-red); }

@@ -128,7 +128,8 @@
 # admin key [키 확인], goedu.kr sign-in only, smaller home cards, link popup, AI-off keeps notes, WebView cache.
 # v5.14: school timetable, cover and swap workflow, exam planning and message review.
 # v5.15: introduce the school administrator role before collecting project keys.
-APP_VERSION = "5.15"
+# v5.16: assign teachers to the public NEIS schedule in a separate working copy.
+APP_VERSION = "5.16"
 
 BRANDING = {
     "name": "Teacher Manager",

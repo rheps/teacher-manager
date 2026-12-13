@@ -182,6 +182,193 @@
     `));
   }
 
+  // Public NEIS rows are a dated source, not a live timetable. Resolve a class
+  // and subject in bulk, but send explicit row IDs and employment stamps so a
+  // changed roster or source cannot silently reassign a teacher.
+  const neisStatus = { noKey: T.neisNoKey, unsupported: T.neisUnsupported,
+    empty: T.neisEmpty, failed: T.neisFailed };
+  const neisSlot = row => shortDate(row.date) + ' · ' + row.period + T.period;
+  const neisOpen = row => !row.linked && !row.blocked && !row.outside;
+
+  function Neis({ view: v, query, write, busy, phone, move, show, scrollUp }) {
+    const data = Array.isArray(v.result?.rows) && Array.isArray(v.result.staff)
+      && typeof v.result.revision === 'string' && v.result.status ? v.result : null;
+    const firstRead = useRef(null);
+    const [date, pickDate] = useState('');
+    const [confirm, ask] = useState(false);
+    const [review, preview] = useState(false);
+    const [filter, search] = useState('');
+    const [room, pickClass] = useState('');
+    const [teacher, find] = useState('');
+    const [open, expand] = useState(null);
+    const [choices, choose] = useState(new Map());
+    useEffect(() => {
+      if (data || busy || firstRead.current === v) return;
+      firstRead.current = v;
+      query('neisRead');
+    }, [v, busy]);
+    if (!data) return card('', busy ? empty(T.loading) :
+      footer(button(T.reload, () => query('neisRead'))));
+
+    const start = data.monday || monday(v.today);
+    const inside = day => day >= v.term.start && day <= v.term.end;
+    const target = date || (inside(start) ? start : inside(v.today) ? v.today : v.term.start);
+    const refresh = async () => {
+      ask(false);
+      const next = await query('neisRead', { monday: monday(target), force: true });
+      if (next?.result) {
+        choose(new Map()); pickClass(''); search(''); find(''); expand(null); preview(false);
+      }
+    };
+    const staff = data.staff || [];
+    const people = new Map(staff.map(person => [person.id, person]));
+    const matches = staff.filter(person => staffName(person).toLowerCase().includes(teacher.trim().toLowerCase()));
+    const batch = new Map(), links = [], conflicts = new Map(), used = new Map();
+    const reserve = (key, id, warning) => {
+      if (used.has(key)) {
+        conflicts.set(used.get(key), warning);
+        conflicts.set(id, warning);
+      } else used.set(key, id);
+    };
+    const choice = row => {
+      const chosen = choices.get(row.id);
+      return chosen && chosen.revision === data.revision && people.get(chosen.teacher)?.post === chosen.post
+        ? chosen.teacher : '';
+    };
+    for (const row of data.rows) {
+      const key = JSON.stringify([label(row), row.subject]);
+      if (!batch.has(key)) batch.set(key, { key, group: label(row), subject: row.subject, rows: [], free: [] });
+      const group = batch.get(key);
+      group.rows.push(row);
+      if (!neisOpen(row)) continue;
+      group.free.push(row);
+      const id = choice(row);
+      if (id) {
+        links.push({ id: row.id, teacher: id, post: people.get(id).post });
+        const slot = row.date + '/' + row.period + '/';
+        // Different grades can have different bells for the same period.
+        // Cross-grade overlap must be decided by the server's actual times.
+        reserve(slot + 'teacher/' + row.grade + '/' + id, row.id, T.teacherBusy);
+        reserve(slot + 'class/' + group.group, row.id, T.classBusy);
+      }
+    }
+    const select = (rows, id) => {
+      const next = new Map(choices);
+      for (const row of rows) {
+        if (id) next.set(row.id, { teacher: id, post: people.get(id).post, revision: data.revision });
+        else next.delete(row.id);
+      }
+      choose(next);
+    };
+    const waiting = data.rows.filter(neisOpen).length;
+    const linked = data.rows.filter(row => row.linked).length;
+    const outside = data.rows.filter(row => row.outside).length;
+    const blocked = data.rows.length - waiting - linked - outside;
+    const teachers = (rows, name) => {
+      const selected = unique(rows.map(choice));
+      const current = selected.length > 1 ? '*' : selected[0] || '';
+      const keep = people.get(current);
+      const options = keep && !matches.includes(keep) ? [keep, ...matches] : matches;
+      return html`<select class="ct-neis-person" aria-label=${[name, T.staff].join(' · ')}
+        disabled=${!staff.length} value=${current} onChange=${value(id => select(rows, id))}>
+        <option value="">${T.pick}</option>
+        ${current === '*' && html`<option disabled value="*">${T.neisMixed}</option>`}
+        ${options.map(x => html`<option key=${x.id} value=${x.id}>${staffName(x)}</option>`)}
+      </select>`;
+    };
+    const groups = [...batch.values()].sort((a, b) =>
+      a.group.localeCompare(b.group, 'ko', { numeric: true }) || a.subject.localeCompare(b.subject, 'ko'));
+    const visible = groups.filter(g => review ? g.free.some(choice)
+      : (!room || g.group === room) && g.subject.toLowerCase().includes(filter.trim().toLowerCase()));
+    const summary = (row, name) => {
+      const flag = row.linked ? T.neisLinked : row.outside ? T.neisOutside : T.neisBlocked;
+      const saved = row.teacher && people.get(row.teacher);
+      return html`<div class="ct-neis-line" key=${row.id}>
+        <span>${neisSlot(row)}${row.room ? meta(' · ' + row.room) : null}</span>
+        ${neisOpen(row) ? teachers([row], name + ' · ' + neisSlot(row))
+          : meta([flag, saved && staffName(saved)].filter(Boolean).join(' · '))}
+        ${conflicts.has(row.id) && html`<strong class="ct-neis-conflict">${conflicts.get(row.id)}</strong>`}
+      </div>`;
+    };
+    const draw = g => {
+      const name = g.group + ' · ' + g.subject;
+      const assigned = g.free.filter(choice);
+      const errors = g.free.filter(row => conflicts.has(row.id)).length;
+      const expanded = open === g.key;
+      return html`<div class="ct-entry" key=${g.key}>
+        <div class="ct-neis-line">
+          <button type="button" class="ct-disclose" aria-expanded=${expanded}
+            aria-label=${[name, T.neisByPeriod].join(' · ')} onClick=${() => expand(expanded ? null : g.key)}>
+            <b>${name}</b>
+            ${g.free.length ? chip(assigned.length + '/' + g.free.length, errors ? 'warn' : assigned.length === g.free.length ? 'good' : '')
+              : meta(g.rows.every(r => r.linked) ? T.neisLinked : g.rows.every(r => r.outside) ? T.neisOutside : T.neisBlocked)}
+          </button>
+          ${g.free.length ? teachers(g.free, name) : null}
+          ${errors > 0 && html`<strong class="ct-neis-conflict">${T.conflict}</strong>`}
+        </div>
+        ${expanded && html`<div class="ct-neis-periods">${g.rows.map(r => summary(r, name))}</div>`}
+      </div>`;
+    };
+    const reviewLinks = next => { preview(next); expand(null); find(''); scrollUp(); };
+    const apply = async () => {
+      if (!links.length || conflicts.size) return;
+      const saved = await write('neisApply', { revision: data.revision, links });
+      if (saved) move(start);
+    };
+    const error = data.status !== 'ready' ? neisStatus[data.status] || T.neisFailed
+      : !data.rows.length ? T.neisEmpty : !staff.length ? T.neisNoStaff : !waiting ? T.neisLocked : '';
+    const number = (label, n) => label + ' ' + n;
+    const weekText = start + ' – ' + shortDate(add(start, 6));
+    const source = html`<section class="ct-card ct-neis">
+      <div class="ct-head">
+        <h3>${weekText}</h3>
+        ${data.fetchedAt && meta(T.neisFetched + ' ' + when(data.fetchedAt))}
+      </div>
+      ${hint(T.neisGuide)}
+      <div class="ct-inline">
+        <input type="date" aria-label=${T.neisSelectWeek} value=${target} min=${v.term.start} max=${v.term.end}
+          onChange=${value(day => { pickDate(day); ask(false); })} />
+        ${button(T.neisRefresh, () => links.length ? ask(true) : refresh(), '', !inside(target) || confirm)}
+      </div>
+      ${confirm && html`<div class="ct-msg" role="alert">${T.neisRefreshAsk}
+        ${footer(button(T.cancel, () => ask(false)), button(T.confirm, refresh, 'primary'))}</div>`}
+      ${data.skipped > 0 && hint(number(T.neisSkipped, data.skipped))}
+      ${error && html`<p class="ct-hint" role="status">${error}</p>`}
+      ${data.status !== 'ready' && button(T.reload, () => query('neisRead'))}
+    </section>`;
+    if (!data.rows.length) return source;
+    return html`${!review && source}
+      <section class="ct-card ct-neis">
+        <div class="ct-head">
+          <div class="ct-inline">
+            ${review && html`<h3>${T.neisReview} · ${weekText}</h3>`}
+            ${chip(number(T.neisSelected, links.length), links.length ? 'good' : '')}
+            ${!review && chip(number(T.neisUnlinked, waiting - links.length))}
+            ${!review && linked > 0 && chip(number(T.neisLinked, linked))}
+            ${!review && blocked > 0 && chip(number(T.neisBlocked, blocked))}
+            ${!review && outside > 0 && chip(number(T.neisOutside, outside))}
+          </div>
+          ${review ? footer(button(T.cancel, () => reviewLinks(false)), button(T.neisApply, apply, 'primary', !links.length || !!conflicts.size))
+            : footer(links.length > 0 && button(T.neisClear, () => { choose(new Map()); ask(false); }),
+              !phone && data.count > 0 && button(T.neisOpenDraft, () => show('edit')),
+              waiting > 0 && button(T.neisReview, () => reviewLinks(true), 'primary', !links.length || confirm))}
+        </div>
+        ${conflicts.size > 0 && html`<div role="alert" class="ct-msg">${T.neisReviewFailed}</div>`}
+        ${review ? hint(T.neisPolicy + ' ' + T.neisTeacherMissing) : waiting > 0 && hint(T.neisInstructions)}
+        <div class="ct-neis-filters">
+          ${!review && html`<select aria-label=${T.classFilter} value=${room} onChange=${value(pickClass)}>
+            <option value="">${T.neisAllClasses}</option>
+            ${unique(groups.map(g => g.group)).map(group => html`<option value=${group}>${group}</option>`)}
+          </select>
+          <input type="search" placeholder=${T.neisFilter} aria-label=${T.neisFilter} value=${filter} onInput=${value(search)} />`}
+          ${waiting > 0 && html`<input type="search" placeholder=${T.neisTeacherFilter} aria-label=${T.neisTeacherFilter}
+            value=${teacher} onInput=${value(find)} />`}
+        </div>
+        ${teacher && !matches.length && hint(T.empty)}
+        <${Pages} key=${JSON.stringify([review, room, filter])} rows=${visible} draw=${draw} pageSize=${phone ? 4 : 7} />
+      </section>`;
+  }
+
   function Week({ week, day, move, view: v }) {
     const off = week > v.term.end || add(week, 4) < v.term.start;
     const jump = value(x => { if (x && x >= v.term.start && x <= v.term.end) move(monday(x), x); });
@@ -770,10 +957,12 @@
       { glyph: 'notice', title: T.notice, items: [item('notice', T.showAll), item('unread', T.unread, 'history'),
         ...(!phone && (v.canPublish || v.confirmations?.length) ? [item('confirmations', T.confirmations, 'done')] : [])] }
     ];
-    if (phone) return [...groups, { items: [item('planner', T.exam), item('request', T.request)] }];
+    const neis = v.canNeis && v.term ? [item('neis', T.neis, 'link')] : [];
+    if (phone) return [...groups, { items: [item('planner', T.exam), item('request', T.request), ...neis] }];
     if (v.canPlan || v.canPublish || mayCreate(v) || v.canCover) {
       const items = [
         ...(mayCreate(v) ? [item('create', T.create, 'mine')] : []),
+        ...neis,
         ...(v.term && (v.canPlan || v.canPublish) ? [item('edit', T.draft)] : []),
         ...(v.term ? [item('published', T.published, 'planner')] : []),
         ...(v.term && v.canPublish ? [item('publish', T.publish, 'send')] : [])
@@ -791,10 +980,11 @@
     if (v.admin || inCharge(v)) groups.push({ glyph: 'history', standalone: true, items: [item('history', T.history)] });
     return groups;
   }
-  const home = (v, tabs) => (v.canPlan || v.canPublish) && tabs.includes('edit') ? 'edit'
+  const home = (v, tabs) => tabs.includes('neis') && !v.draft.length && !v.edition ? 'neis'
+    : (v.canPlan || v.canPublish) && tabs.includes('edit') ? 'edit'
     : mayCreate(v) && (!v.term || termMissing(v)) ? 'create'
     : v.canApprove ? 'swap' : v.canCover ? 'cover' : v.canExam && tabs.includes('plan-dutyPage') ? 'plan-dutyPage' : 'mine';
-  const okText = { publish: T.publishedNow, save: T.savedDraft, remove: T.savedDraft,
+  const okText = { publish: T.publishedNow, save: T.savedDraft, remove: T.savedDraft, neisApply: T.neisAdded,
     swap: T.sentRequest, cover: T.sentRequest, restore: T.restored };
   const requestId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), x => x.toString(16).padStart(2, '0')).join('');
   const defaultWeek = v => {
@@ -972,6 +1162,13 @@
     const write = async (action, payload = {}) => {
       const saved = await send({ ...command(action, payload), requestId: requestId() }, true);
       if (saved && action === 'save') preferClass(payload.grade + '-' + payload.group);
+      if (saved && action === 'neisApply') {
+        // The first successful import makes the draft nonempty. Stay on the
+        // source so a planner can assign the remaining classes in batches.
+        choose('neis');
+        const row = view.result?.rows?.find(x => x.id === payload.links[0]?.id);
+        if (row) preferClass(label(row));
+      }
       return saved;
     };
     const query = (action, payload = {}) => send(command(action, payload));
@@ -991,10 +1188,11 @@
       if (['notice', 'unread', 'confirmations'].includes(section)) return html`<${Notices} ...${props} />`;
       if (['request', 'swap', 'done', 'cover'].includes(section)) return html`<${Requests} ...${props} />`;
       if (section === 'history') return html`<${History} ...${props} />`;
+      if (section === 'neis') return html`<${Neis} ...${props} />`;
       if (planning) return view.term ? html`<${window.TMTimetablePlanner} ...${props} />` : empty(T.termMissing);
       if (section === 'create') return html`<${Term} view=${view} write=${async (...args) => {
         const saved = await write(...args);
-        if (saved) choose('edit');
+        if (saved) choose(saved.canNeis ? 'neis' : 'edit');
         return saved;
       }} cancel=${() => show(view.term ? 'edit' : 'mine')} />`;
       return html`<${Schedule} ...${props} />`;
