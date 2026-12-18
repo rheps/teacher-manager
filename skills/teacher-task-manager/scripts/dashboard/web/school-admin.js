@@ -1271,12 +1271,17 @@
       if (reply?.status !== 200) showToast(lost(reply) ? N.unconfirmed : failText(reply));
       await load("owner");
     },
+    // MENU-SCREEN-POPUP-01 (owner 2026-12-18 「그 메인 창에서 무언가를 눌렀을 때 결과는 무조건 팝업인 거야」): what the fetch
+    // brought (the count, or why nothing was stored) is a popup over the page once it is read again, not a toast.
     "school-dir-reload": async el => {
       el.disabled = true;
       const reply = await send("/v1/data/schools/directory-reload", {});
-      if (reply?.status === 200) { SC.dir = null; showToast(fill(N.loaded, { "2,682": Number(reply.body.count).toLocaleString("en-US") })); }
-      else showToast(lost(reply) ? N.unconfirmed : failText(reply));
+      if (reply?.status === 200) SC.dir = null;
+      const [tone, text] = reply?.status === 200 ? ["ok", fill(N.loaded, { "2,682": Number(reply.body.count).toLocaleString("en-US") })]
+        : lost(reply) ? ["muted", N.unconfirmed] : ["warn", failText(reply)];
       await load("owner");
+      popup(`<h2>${esc(N.reload)}</h2><div class="banner ${tone} sch-result" role="status"><span>${esc(text)}</span></div>`
+        + `<div class="mg-btns"><button type="button" class="btn" data-pop-focus data-pop="ok">닫기</button></div>`, N.reload, (what, button, overlay, close) => close());
     },
   });
   document.addEventListener("input", event => {

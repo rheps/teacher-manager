@@ -14,7 +14,7 @@
   const TS = window.TMWire.sort;
   const heads = (cols, sort, set, labels) => labels.map(([k, label, cls]) => window.preact.h(TS.Head, { key: k, sort, k, label, cols, set, cls }));
   const X = TT.Text, C = TT.Core, P = TT.Parts, M = TT.Mine;
-  const { html, Btn, Chip, Card, Empty, Sub, Why, More, Row, WeekHead } = P;
+  const { html, Btn, Chip, Card, Empty, Sub, Why, More, Row, WeekHead, Popup } = P;
   const { field, text, pick, firstGrade, gradePick } = TT.PlanParts;
   const K = X.course, N = X.neis;
   const BANDS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('');
@@ -157,13 +157,16 @@
     const [who, setWho] = useState({});                // row id -> teacher id
     const [klass, setKlass] = useState('');             // the class on screen, 'grade-group'
     const [order, setOrder] = useState(null);           // TABLE-SORT-01: null is the answer's own order
-    useEffect(() => { setSeen(null); setWho({}); }, [week, v.term?.id]);
+    const [shownPop, setShownPop] = useState(false);    // what was read is in the popup 「나이스에서 읽기」 (owner 2026-12-18)
+    const [putting, setPutting] = useState(false);      // [n개 수업 넣기] is running
+    useEffect(() => { setSeen(null); setWho({}); setShownPop(false); }, [week, v.term?.id]);
     if (!v.term) return html`<${M.Nothing} p=${p} />`;
     const read = async force => {
       setBusy(true);
       const done = await p.query('neisRead', { monday: week, ...(force ? { force: true } : {}) });
       setBusy(false);
-      if (done.ok) { setSeen(done.result); setWho({}); } else p.say(done.error === 'stale' ? N.refused : p.words(done.error));
+      // The teachers chosen stay when the same reading comes back (the popup was closed and opened again).
+      if (done.ok) { setWho(old => seen && done.result.revision && done.result.revision === seen.revision ? old : {}); setSeen(done.result); setShownPop(true); } else p.say(done.error === 'stale' ? N.refused : p.words(done.error));
     };
     // The week on screen is Monday to Friday; a school's NEIS timetable can also hold a Saturday.
     const rows = seen?.status === 'ready' ? seen.rows.filter(r => r.date >= seen.monday && r.date <= C.add(seen.monday, 4))
@@ -188,32 +191,45 @@
       return next; });
     const put = async () => {
       if (!links.length) { p.say(N.needPick); return; }
+      setPutting(true);
       const done = await p.write('neisApply', { revision: seen.revision, links });
+      setPutting(false);
       if (done.ok) { p.say(N.done(done.result?.count ?? links.length)); if (done.result?.rows) { setSeen(done.result); setWho({}); } }
-      else if (done.error !== 'lost') p.say(done.error === 'conflict' || done.error === 'stale' ? N.refused : p.words(done.error));
+      // No answer: the popup gives way to the window's band and its [결과 확인]; nothing is sent again.
+      else if (done.error === 'lost') setShownPop(false);
+      else p.say(done.error === 'conflict' || done.error === 'stale' ? N.refused : p.words(done.error));
     };
-    return html`<${Card}>
-        <${WeekHead} v=${v} week=${week} move=${p.move} />
-        <p class="tt-sub">${N.lead}</p>
-        <div class="tt-rowb">${seen?.fetchedAt ? html`<${Sub}>${N.fetched(C.stamp(seen.fetchedAt))}<//>` : null}
-          ${seen ? html`<${Btn} disabled=${p.off || busy} onClick=${() => read(true)}>${busy ? N.reading : N.again}<//>`
-            : html`<${Btn} primary disabled=${p.off || busy} onClick=${() => read(false)}>${busy ? N.reading : N.read}<//>`}</div>
-      <//>
-      ${!seen ? null : seen.status !== 'ready' ? html`<${Empty}>${N.state[seen.status] || N.state.failed}<//>` : html`<${Card}>
+    const close = () => setShownPop(false);
+    const ready = seen && seen.status === 'ready';
+    const busyLeft = open.filter(r => busyAt(r, who[r.id])).length, unpicked = open.filter(r => !who[r.id]).length;
+    // [나이스에서 읽기] opens what was read in a popup: the lessons of one class with a teacher to choose, [다시 읽기] and
+    // [n개 수업 넣기] (owner 2026-12-18). The table scrolls inside it.
+    const pop = shownPop && seen ? html`<${Popup} title=${N.read} size=${ready && rows.length ? 'wide' : ''} busy=${busy || putting} onClose=${close}
+      foot=${html`${ready && rows.length && (busyLeft || unpicked) ? html`<span class="tt-dlg-say">${busyLeft ? html`<${Sub}>${N.busyLeft(busyLeft)}<//>` : null}
+          ${unpicked ? html`<${Sub}>${N.left(unpicked)}<//>` : null}</span>` : null}
+        <${Btn} data-autofocus disabled=${busy || putting} onClick=${close}>${X.close}<//>
+        ${ready && rows.length ? html`<${Btn} primary disabled=${p.off || busy || putting || !links.length} onClick=${put}>${N.put(links.length)}<//>` : null}`}>
+      <div class="tt-week">${ready && rows.length ? pick(shownClass, val => setKlass(val), classes.map(k => { const [g, n] = k.split('-').map(Number); return [k, X.classOf(g, n)]; }), { 'aria-label': X.menu.class, class: 'tt-select tt-short' }) : null}
+        <span class="tt-sp"></span>${seen.fetchedAt ? html`<${Sub}>${N.fetched(C.stamp(seen.fetchedAt))}<//>` : null}
+        <${Btn} disabled=${p.off || busy || putting} onClick=${() => read(true)}>${busy ? N.reading : N.again}<//></div>
+      ${!ready ? html`<p class="tt-say">${N.state[seen.status] || N.state.failed}</p>` : html`
         ${seen.monday && seen.monday !== week ? html`<${Why}>${N.otherWeek(C.md(seen.monday), C.md(C.add(seen.monday, 4)))}<//>` : null}
         ${seen.skipped ? html`<p class="tt-sub first">${N.skipped(seen.skipped)}</p>` : null}
         ${rows.length ? html`<p class="tt-sub first">${N.same}</p>
-          <div class="tt-week">${pick(shownClass, val => setKlass(val), classes.map(k => { const [g, n] = k.split('-').map(Number); return [k, X.classOf(g, n)]; }), { 'aria-label': X.menu.class, class: 'tt-select tt-short' })}</div>
           <table class="tt-ba tt-neis"><thead><tr>${heads(neisCols, order, setOrder, ['date', 'period', 'klass', 'subject', 'room', 'teacher'].map((k, i) => [k, N.head[i]]))}</tr></thead>
           <tbody>${TS.rows(shown, neisCols, order).map(r => html`<tr key=${r.id} class=${r.linked || r.blocked ? 'dim' : ''}><td>${C.mdw(r.date)}</td><td>${r.period}</td><td>${X.classShort(r.grade, r.group)}</td><td class="nm">${r.subject}</td><td>${r.room}</td>
             <td>${r.linked ? html`${name(r.teacher)} <${Sub}>${N.linked}<//>` : r.blocked ? html`<span title=${r.outside ? N.outside : N.blockedWhy}>${r.outside ? N.outside : N.blocked}</span>`
               : html`${pick(who[r.id] || '', val => choose(r, val), [['', N.pickTeacher], ...staff.map(t => [t.id, t.name])], { 'aria-label': N.pickTeacher, class: 'tt-select tt-short' })}
                 ${busyAt(r, who[r.id]) ? html` <${Chip} tone="warn">${N.busy}<//>` : null}`}</td></tr>`)}</tbody></table>
-          ${rows.some(r => r.blocked && !r.outside) ? html`<p class="tt-sub">${N.blocked}: ${N.blockedWhy}</p>` : null}
-          <div class="tt-rowb">${open.filter(r => busyAt(r, who[r.id])).length ? html`<${Sub}>${N.busyLeft(open.filter(r => busyAt(r, who[r.id])).length)}<//>` : null}
-            ${open.filter(r => !who[r.id]).length ? html`<${Sub}>${N.left(open.filter(r => !who[r.id]).length)}<//>` : null}
-            <${Btn} primary disabled=${p.off || !links.length} onClick=${put}>${N.put(links.length)}<//></div>` : html`<p class="tt-sub">${N.none}</p>`}
-      <//>`}`;
+          ${rows.some(r => r.blocked && !r.outside) ? html`<p class="tt-sub">${N.blocked}: ${N.blockedWhy}</p>` : null}` : html`<p class="tt-sub">${N.none}</p>`}`}
+    <//>` : null;
+    return html`<${Card}>
+        <${WeekHead} v=${v} week=${week} move=${p.move} />
+        <p class="tt-sub">${N.lead}</p>
+        <div class="tt-rowb">${seen?.fetchedAt ? html`<${Sub}>${N.fetched(C.stamp(seen.fetchedAt))}<//>` : null}
+          <${Btn} primary disabled=${p.off || busy} onClick=${() => read(false)}>${busy ? N.reading : N.read}<//></div>
+        ${pop}
+      <//>`;
   }
 
   Object.assign(TT.Plan, { course: Course, neis: Neis });

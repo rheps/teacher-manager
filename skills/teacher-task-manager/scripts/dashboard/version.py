@@ -131,7 +131,8 @@
 # v5.16: assign teachers to the public NEIS schedule in a separate working copy.
 # v5.17: introduction popups as videos, the 도우미 board, 학부모 알림장, AI 연결 and the tablet pages; public Latest.
 # v5.18: the 나이스 row opens its introduction popup where NEIS auto input is off; public Latest.
-APP_VERSION = "5.18"
+# v5.19: NEIS table read in full, results in popups, roster 학적 kinds and 변동일; public Latest.
+APP_VERSION = "5.19"
 
 BRANDING = {
     "name": "Teacher Manager",

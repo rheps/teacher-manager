@@ -3904,7 +3904,7 @@ class Api:
 
     @guarded
     def neis_auto(self, action="state", args=None):
-        """NEIS-AUTO-01: state | open | read | enter | cancel | entered. A stop comes back as {"error": {code, detail}} with the state;
+        """NEIS-AUTO-01: state | open | read | enter | cancel | entered | keep | checks | check. A stop comes back as {"error": {code, detail}} with the state;
         the screen has the sentence for each code. 출결마감 is not an action of its own: enter closes a day only when that
         day carries close=True (the teacher chose 「마감까지 하기」) and is before today (neis_auto.enter).
         SHEET-NEIS-COL-01: enter writes each saved day into the folder of the account that pressed it (fixed at the
@@ -3919,6 +3919,17 @@ class Api:
                 return {"available": True, "entered": neis_auto.entered(folder)}
             except (OSError, ValueError):
                 return {"available": True, "entered": None}
+        # NEIS-LOG-01: the kept comparisons of the account asking. keep writes one, checks lists them (newest first),
+        # check gives one whole. A failure answers {"failed": True}: the screen says the comparison was not kept.
+        if action in ("keep", "checks", "check"):
+            try:
+                if action == "keep":
+                    return {"available": True, **neis_auto.keep_check(folder, args.get("log"))}
+                if action == "checks":
+                    return {"available": True, "checks": neis_auto.checks(folder)}
+                return {"available": True, "log": neis_auto.check(folder, args.get("id"))}
+            except (OSError, ValueError):
+                return {"available": True, "failed": True}
         try:
             if action == "open":
                 _NEIS.open(self._account_root, str(args.get("browser") or ""))

@@ -657,6 +657,12 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .mg-pick-t small { font-size:12.5px; color:var(--tm-sub); }
 .mg-say { margin:0 0 8px; font-size:13.5px; line-height:1.55; color:var(--tm-ink2); word-break:keep-all; }
 .mg-btns { display:flex; justify-content:flex-end; gap:8px; margin-top:18px; }
+/* MENU-SCREEN-POPUP-01: the result popup of a screen (app.js resultPopupOpen): the chip, then the outcome sentence in its
+   state colour. NOTICE-GROUND-01: inside the white popup a grey line keeps the grey fill. */
+.tm-result .tm-result-sub { color:var(--tm-sub); }
+.tm-result .tm-result-chip { margin:0 0 10px; }
+.tm-result .banner, .sch-overlay .banner.sch-result { margin:0; word-break:keep-all; overflow-wrap:anywhere; }
+.tm-result .banner.muted, .sch-overlay .banner.sch-result.muted { background:var(--tm-fill); box-shadow:none; }
 /* SIGNOUT-CARD-01 (owner 2026-12-07 「카드 글 가운데 정렬로 고쳐」): this card only; other dialogs stay left-aligned. */
 .signout-card .mg-dialog { text-align:center; }
 .signout-card .mg-btns { justify-content:center; }
@@ -1150,20 +1156,25 @@ body.win-open { overflow:hidden; }
 
 /* Roster entry uses the existing timetable window. */
 .roster-scroll { overflow:auto; max-height:440px; border:1px solid var(--tm-line); border-radius:10px; }
-.roster-table { width:100%; min-width:420px; table-layout:fixed; }
+.roster-table { width:100%; min-width:560px; table-layout:fixed; }
 .roster-table th { position:sticky; top:0; z-index:1; background:var(--tm-surface,#f7f8fa); text-align:left; padding:10px 12px; }
 .roster-table td { padding:0; border-top:1px solid var(--tm-line); }
 .roster-table th+th,.roster-table td+td { border-left:1px solid var(--tm-line); }
 .roster-table th:first-child,.roster-table td:first-child { width:65px; }
-/* 번호 / 이름 / 학적 / 학부모 (PHONE-GONE-01, owner 2026-12-01: no phone columns; GCHAT-REMOVE-01, owner 2026-12-17
-   「이메일 칸도 없애」: no email columns). The name takes the rest. Every column has the same 1px line (owner 2026-12-01,
-   「그냥, 가운데 굵은 줄 없애라」, replaces the line of 4eb67753). */
+/* 번호 / 이름 / 학적 / 변동일 / 학부모 (PHONE-GONE-01, owner 2026-12-01: no phone columns; GCHAT-REMOVE-01, owner 2026-12-17
+   「이메일 칸도 없애」: no email columns; ROSTER-LEFT-DATE-01, owner 2026-12-18: the date of a 전출 or 자퇴). The name takes
+   the rest. Every column has the same 1px line (owner 2026-12-01, 「그냥, 가운데 굵은 줄 없애라」, replaces the line of 4eb67753). */
 .roster-table th:nth-child(3) { width:130px; }
-.roster-table th:nth-child(4) { width:110px; }
+.roster-table th:nth-child(4) { width:150px; }
+.roster-table th:nth-child(5) { width:110px; }
 .roster-table td select { display:block; width:100%; min-width:0; box-sizing:border-box; border:0; border-radius:0; padding:8px 8px; background:transparent; }
 .roster-table td input { display:block; width:100%; min-width:0; box-sizing:border-box; border:0; border-radius:0; padding:9px 12px; text-align:left; background:transparent; }
 .roster-table td:first-child input,.roster-table th:first-child { text-align:center; }
 .roster-table td input:focus { outline:2px solid var(--tm-blue); outline-offset:-2px; }
+/* 변동일: a 재적 line's closed date cell is blank (no 연도. 월. 일. and no calendar mark). */
+.roster-table td input[type="date"] { padding:8px 6px 8px 10px; font:inherit; color:var(--tm-ink); }
+.roster-table td input[type="date"]:disabled { color:transparent; }
+.roster-table td input[type="date"]:disabled::-webkit-calendar-picker-indicator { display:none; }
 .roster-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:8px; margin:16px 0; }
 .timetable-tabs .connect-tab:disabled { opacity:.45; cursor:default; }
 .step:disabled { opacity:.45; cursor:default; }
@@ -1294,7 +1305,8 @@ body:has(.shell) { background:var(--tm-window); }
 .setup-win .roster-table th { top:-1px; }
 .setup-win .roster-table th:first-child, .setup-win .roster-table td:first-child { width:52px; }
 .setup-win .roster-table th:nth-child(3) { width:110px; }
-.setup-win .roster-table th:nth-child(4) { width:96px; }
+.setup-win .roster-table th:nth-child(4) { width:140px; }
+.setup-win .roster-table th:nth-child(5) { width:96px; }
 /* NOTE-AI-KEYS-01: 기본 설정 → 쪽지 AI 키 (admin only): two white key cards on the window's grey. */
 .aikeys .aikey-card + .aikey-card { margin-top:var(--tm-space-4); }
 .aikeys .row > .ai-key-line { flex:1; min-width:0; }

@@ -1556,13 +1556,16 @@
       return diff.length ? head + diff.join('') : recLine(row);
     }
     // What each state means for the sentence is in the docstring of attendance_ai.py. retry: nothing was written, so it may go back in the box.
+    // MENU-SCREEN-POPUP-01 (owner 2026-12-18 「그 메인 창에서 무언가를 눌렀을 때 결과는 무조건 팝업인 거야」): pop marks a sentence
+    // whose result is the popup 「AI로 입력」 (offerAiResults), not a line under the box. A sentence that still waits for the
+    // teacher's [바꾸기] (aiedit) and a result not known (결과 확인 못 함, held for ↻, C7) stay under the box.
     function finishAi(entry, out) {
-      const result = patch => patchQ(entry.id, Object.assign({ msg: '', fix: null, head: '', lines: [], retry: false, replay: null, hidden: false, outcome: out }, patch));
+      const result = patch => patchQ(entry.id, Object.assign({ msg: '', fix: null, head: '', lines: [], retry: false, replay: null, hidden: false, pop: false, popShown: false, outcome: out }, patch));
       if (out.state === 'applied') {
         const before = data() ? data().rowById : new Map();
         const ids = out.rows.map(x => x.recordId).filter(Boolean);
         const lines = out.updated ? out.rows.map(x => aiChangeLine(x, before.get(x.recordId))) : out.rows.map(aiRowDisplay).map(recLine);
-        result({ state: 'applied', head: out.message, lines });
+        result({ state: 'applied', head: out.message, lines, pop: true });
         // REPORT-CARD-01 (owner 2026-12-08): the sentence came from a student note row and the AI input wrote its row(s),
         // so the note is closed as an entered row closes it: resolve `entered`, asked once. An answer
         // other than 200 leaves the note in the list; nothing is asked again by itself (C7).
@@ -1570,8 +1573,7 @@
           if (!alive.current) return;
           if (r.status === 200) readSoon(); else toast('출결 기록에는 입력했어요. 이 쪽지는 목록에 남아 있어요. ✕를 눌러 빼 주세요.');
         });
-        // 입력함 shows for a few seconds and clears; nothing about it is kept.
-        setTimeout(() => dismissAi(entry.id), Math.max(0, (entry.doneAt || Date.now()) + AI_DONE_MS - Date.now()));
+        // 입력함 is in the result popup; the sentence leaves the queue when the popup closes. Nothing about it is kept.
         read().then(() => { if (alive.current) flash(ids); });
         return;
       }
@@ -1606,22 +1608,22 @@
       }
       if (out.state === 'blocked') {
         if (out.fix === 'gemini-key') set({ aiNoKey: true });
-        result({ state: 'blocked', msg: out.message || T.AI_FAILED, fix: aiFix(out.fix, out.calendarYear), retry: true });
+        result({ state: 'blocked', msg: out.message || T.AI_FAILED, fix: aiFix(out.fix, out.calendarYear), retry: true, pop: true });
       } else if (out.state === 'stale') {
-        result({ state: 'check', msg: T.STALE, retry: true });
+        result({ state: 'check', msg: T.STALE, retry: true, pop: true });
         read();
       } else if (out.state === 'expired') {
-        result({ state: 'not-entered', retry: true });
+        result({ state: 'not-entered', retry: true, pop: true });
       } else if (out.state === 'unavailable') {
-        result({ state: 'unavailable', msg: out.message || T.RO, retry: true });
+        result({ state: 'unavailable', msg: out.message || T.RO, retry: true, pop: true });
         check();
       } else if (out.state === 'signin_required') {
-        result({ state: 'check', msg: T.SESSION, fix: { label: '다시 로그인', run: relogin }, retry: true });
+        result({ state: 'check', msg: T.SESSION, fix: { label: '다시 로그인', run: relogin }, retry: true, pop: true });
         set({ net: 'session' });
       } else {
         // ATT-DUP-NOTE-01: a sentence that is already recorded shows the message alone, without 그 줄 보기 or 다시 입력.
-        if (out.code === 'ATTENDANCE_DUPLICATE') result({ state: 'check', msg: T.AI_DUPLICATE });
-        else result({ state: 'check', msg: out.message || T.AI_FAILED, retry: true });
+        if (out.code === 'ATTENDANCE_DUPLICATE') result({ state: 'check', msg: T.AI_DUPLICATE, pop: true });
+        else result({ state: 'check', msg: out.message || T.AI_FAILED, retry: true, pop: true });
       }
     }
     function settleAi(entry, out) {
@@ -1629,7 +1631,7 @@
         finishAi(entry, out);
       } catch (err) {
         console.error(err);
-        patchQ(entry.id, { state: 'check', msg: T.AI_FAILED, fix: null });
+        patchQ(entry.id, { state: 'check', msg: T.AI_FAILED, fix: null, pop: true, popShown: false });
       }
       uiEvent(opts, 'settled', { queueId: entry.id, stage: 'settled' });
     }
@@ -1644,8 +1646,9 @@
       const entry = { id: memo.seq, text, year: data().year, month: (st().rec && st().rec.ym) || (data().cal && data().cal.thisYm) || kst(new Date().toISOString()).slice(0, 7), run: opts.aiInput, owner: opts, state: 'waiting', msg: '', fix: null, head: '', lines: [], retry: false, replay: null };
       uiEvent(opts, 'submit', { queueId: entry.id, stage: 'submit' });
       set({ aiText: '', notice: null, aiNoKey: false });
-      // 확인 필요 lines stay until the next sentence goes in; a sentence still open (대기, 처리 중, 결과 확인 못 함) never leaves, and 입력함 leaves by its own timer.
-      updateQ(list => list.filter(e => ['blocked', 'check', 'not-entered', 'unavailable'].indexOf(e.state) < 0).concat(entry));
+      // 확인 필요 lines stay until the next sentence goes in; a sentence still open (대기, 처리 중, 결과 확인 못 함) never leaves, and a
+      // result for the popup (pop) leaves when its popup closes.
+      updateQ(list => list.filter(e => e.pop || ['blocked', 'check', 'not-entered', 'unavailable'].indexOf(e.state) < 0).concat(entry));
       uiEvent(opts, 'queued', { queueId: entry.id, stage: 'queued', state: 'queued' });
       pumpAcceptedAi();
       return true;
@@ -1658,8 +1661,24 @@
         const ids = new Set(completed.map(e => e.id));
         memo.aiq = memo.aiq.map(e => ids.has(e.id) ? Object.assign({}, e, { state: 'settling', doneAt: e.doneAt || Date.now() }) : e);
         completed.forEach(e => settleAi(e, e.outcome));
+        // After this render, so a dialog opened in the same turn (an introduction popup) is seen first.
+        setTimeout(offerAiResults, 0);
       }
       set({ aiq: memo.aiq });
+    }
+    // MENU-SCREEN-POPUP-01: the results of finished sentences open as one popup 「AI로 입력」. A result that comes while it
+    // is open joins it; while another dialog is open the results wait, and App offers them again when it closes. Only
+    // the mount that holds the queue shows them (a card window does not). Closing the popup takes them out of the queue.
+    function offerAiResults() {
+      if (!alive.current || generation !== memo.gen || memo.aiListener !== receiveQueue) return;
+      const fresh = memo.aiq.filter(e => e.pop && !e.popShown);
+      if (!fresh.length) return;
+      const open = st().dialog;
+      if (open && open.kind !== 'airesult') return;
+      const ids = new Set(fresh.map(e => e.id));
+      updateQ(list => list.map(e => (ids.has(e.id) ? Object.assign({}, e, { popShown: true }) : e)));
+      if (open) set(prev => (prev.dialog && prev.dialog.kind === 'airesult' ? { dialog: Object.assign({}, prev.dialog, { items: prev.dialog.items.concat(fresh) }) } : {}));
+      else openDialog({ kind: 'airesult', items: fresh });
     }
     function attachQueue() {
       // A retained applied/stale answer already needs fresh data; revision checks from
@@ -1822,7 +1841,7 @@
       runWrite, whyOf, patchSnap, patchRows, moveRows, manualRefresh, closeWindow, openDialog, closeDialog, closeDialogNow, setTab, goCell, setView, setPeriod,
       toggleRow, selectRange, pickRow, moveRowDate, clearSel, chooseMonth, setRecSort, markDirty, openCellList, closeLB, pickLB,
       editCell, commitDate, commitStudent, moveCell, escapeCell, revertRow, enterRow, rowFocus, openStudentPop, openReasonPop, closePop, movePop, pickPop, followPop,
-      setAiText, aiCause, aiBlock, queueAi, putBackAi, dismissAi, focusCell,
+      setAiText, aiCause, aiBlock, queueAi, putBackAi, dismissAi, offerAiResults, focusCell,
       openHolidayAdd, saveSetting, bindLive, primaryFromKeyboard, escapeInDialog, isBusy, adoptInitial,
       attachQueue, detachQueue, calendarStart, calendarEnd, calendarRelease, calendarBlur
     };
@@ -2000,6 +2019,13 @@
       introShown.current.had.push(tab);
       A.current.openDialog({ kind: 'intro', tab, screen, never: introNever(tab) });
     }, [S.tab, notePop, !!S.dialog, D, introTick]);
+    // MENU-SCREEN-POPUP-01: results of AI sentences that waited for another dialog open when no dialog is left (after this
+    // render, so the introduction popup above comes first).
+    useEffect(() => {
+      if (S.dialog) return undefined;
+      const t = setTimeout(() => A.current.offerAiResults(), 0);
+      return () => clearTimeout(t);
+    }, [!!S.dialog]);
 
     // The count goes through the polite live region (SCREENS "Keyboard").
     const announcedSel = useRef(0);
@@ -2036,7 +2062,10 @@
     // content keeps its width (lying down, the open menu pushed the sheet and its ⋮ column squeezed 사유). A tablet starts
     // with the menu folded in both orientations (후속 요구로 대체: TABLET-PC-PAGES-01's 「lying down it is open」); the
     // teacher's own last press (memo.menuOpen) is kept as before. The Windows app has no window.TMWeb and is as it was.
-    const overContent = () => !!WEB || window.innerWidth < narrowBelow;
+    // MENU-OVER-02 (owner 2026-12-18 「pc 앱도 무조건 덮개로 바꿔. 덮어야해. 메인 화면이 밀리면 안돼. 규칙으로 정해놔.」): the Windows
+    // app too, at every width: the open menu lies over the content as a drawer with the dark part beside it, and the content
+    // never moves or narrows. The 56px rail keeps its place. 후속 요구로 대체: MENU-LEFT-01's 「wide, the menu pushes the content」.
+    const overContent = () => true;
     const [menu, setMenu] = useState(() => { const narrow = overContent(); const kept = memo.menuOpen[winOf(opts)]; return { narrow, open: typeof kept === 'boolean' ? kept : !WEB }; });
     const setMenuOpen = open => { memo.menuOpen[winOf(opts)] = open; setMenu(m => (m.open === open ? m : Object.assign({}, m, { open }))); };
     useLayoutEffect(() => {
@@ -2091,7 +2120,7 @@
     // is the title, and there is no tab row, no class line and no ✕ (the window has its own close button).
     if (framed(opts)) return html`
       <div class=${'att att-overlay att-win' + (S.short ? ' att-short' : '')}>
-        <div class=${'att-modal att-win-shell' + (menu.narrow ? ' att-win-narrow' : '')} inert=${S.dialog ? true : null}>
+        <div class=${'att-modal att-win-shell' + (menu.narrow && !noteWin ? ' att-win-narrow' : '')} inert=${S.dialog ? true : null}>
           ${noteWin ? null : html`<${LeftMenu} ctx=${ctx} menu=${menu} setMenuOpen=${setMenuOpen} />`}
           ${!noteWin && menu.narrow && menu.open ? html`<div class="att-win-scrim" onClick=${() => setMenuOpen(false)}></div>` : null}
           <div class="att-win-main">
@@ -2341,10 +2370,11 @@
       ${cause ? html`<div class="att-ecause"><div class="att-notice att-warn att-grow">${cause.text}</div><${FixBtn} fix=${cause.fix} /></div>` : null}`;
   }
 
-  // A space of two lines that is always there, so nothing below it moves: 처리 중… and the count waiting, 입력함 for a few seconds, then empty.
-  // Amber lines (확인 필요, 결과 확인 못 함) stay until the next sentence or ↻ and may make the space taller.
+  // A space of two lines that is always there, so nothing below it moves: 처리 중… and the count waiting, then empty.
+  // MENU-SCREEN-POPUP-01: a finished sentence's result is the popup 「AI로 입력」 (AiResultDialog), not a line here. What stays
+  // here is what is not finished: 대기, 처리 중, 결과 확인 못 함 (held for ↻, C7) and a correction that waits for [바꾸기].
   function AiQueue(p) {
-    const ctx = p.ctx, q = ctx.S.aiq.filter(e => !e.hidden);
+    const ctx = p.ctx, q = ctx.S.aiq.filter(e => !e.hidden && !e.pop);
     const boxRef = useRef(null);
     useLayoutEffect(() => { if (boxRef.current) boxRef.current.scrollTop = boxRef.current.scrollHeight; }, [q.length]);
     const waiting = q.filter(e => e.state === 'waiting');
@@ -2409,7 +2439,7 @@
   const REASON_MIN = 90, REASON_MIN_TOUCH = 50;
   const SHEET_ROW_H = 34;
   const SHORT_HEIGHT = 480;
-  const READ_SOON_MS = 1200, REASON_SUGGESTIONS = 6, AI_DONE_MS = 5000;
+  const READ_SOON_MS = 1200, REASON_SUGGESTIONS = 6;
   const CELL_ORDER = ['ck', 'date', 'student', 'cat', 'kind', 'reason', 'period', 'g', 'h'];
   const DOC_OPTIONS = [['', '(비움)'], ['제출', '제출'], ['미제출', '미제출'], ['해당없음', '해당없음']];
   const sheetOptions = field => (field === 'cat' ? CATS.map(c => [c, c]) : field === 'kind' ? KINDS.map(c => [c, c])
@@ -2668,8 +2698,17 @@
       } else if (out.body && out.body.error === 'REPORT_FILES_MISSING') set({ state: 'failed', text: reportFailure(out.body.error) });
       else set(failOf(out));
     } catch (e) { set({ state: 'unknown', text: '신고서를 만들었는지 확인하지 못했어요. 다시 만들지 말고 Google Drive의 ‘출결 증빙’ 폴더를 먼저 확인해 주세요.' }); }
-    finally { if (generation === memo.gen) ctx.read(); }
+    finally {
+      // MENU-SCREEN-POPUP-01: once the sheet is read again the ending is marked, and MakeReportTab shows it in a popup
+      // (or, when the 신고서 window opened, that window is the result).
+      if (generation === memo.gen) Promise.resolve(ctx.read()).catch(() => {}).then(() => {
+        const v = reportMaking.get(folderSig);
+        if (v && v.state !== 'running' && !v.ended) set(Object.assign({}, v, { ended: true }));
+      });
+    }
   }
+  // The endings already shown (a popup, or the 신고서 window that opened): each is shown once.
+  const reportShown = new WeakSet();
   // REPORT-DOC-WINDOW-01 (owner 2026-12-09 「응 그렇게 해줘」): the 신고서 opens in its own window, not a frame here
   // (a frame made Google ask a cookie question in a box WebView2 draws). The page opens the shown 신고서 once;
   // the teacher closing that window is kept until another 신고서 is chosen.
@@ -2706,6 +2745,17 @@
     const ro = D ? ctx.roWhy() : null;
     const making = g && !g.docId ? reportState(g, D) : null;
     useEffect(() => { if (D && g && !g.docId && !ro && !making) makeReportNow(ctx, g, false, bump); });
+    // MENU-SCREEN-POPUP-01 (owner 2026-12-18 「그 메인 창에서 무언가를 눌렀을 때 결과는 무조건 팝업인 거야」): how the chosen line's
+    // making ended is a popup (MakeResultDialog), once, after the sheet is read again. When the 신고서 window opened
+    // (REPORT-DOC-WINDOW-01), that window is the result and no popup comes. A press on a line whose 신고서 could not be
+    // made, or whose result is not known, shows that result again (press below).
+    const ran = D && g ? reportState(g, D) : null;
+    const showResult = (x, st) => { reportShown.add(st); ctx.openDialog({ kind: 'mkresult', gid: x.first.id, ym, st, bump }); };
+    useEffect(() => {
+      if (!ran || !ran.ended || reportShown.has(ran) || S.dialog) return;
+      if (g.docId && !WEB) { reportShown.add(ran); return; }
+      showResult(g, ran);
+    }, [ran, !!S.dialog]);
     if (!D) return null;
     const docUrl = g && g.docId ? 'https://docs.google.com/document/d/' + encodeURIComponent(g.docId) + '/edit' + (tools ? '' : '?rm=minimal') : '';
     reportDocRedraw = bump;
@@ -2729,9 +2779,11 @@
     const stateOf = x => (x.docId ? ['ok', '만듦'] : (st => st?.state === 'done' ? ['muted', REPORT_RESULT.already] : st?.state === 'failed' ? ['warn', '만들지 못함']
       : st?.state === 'unknown' ? ['muted', '확인 필요'] : st?.state === 'running' ? ['muted', '만드는 중'] : ['muted', '아직 없음'])(reportState(x, D)));
     const press = x => {
+      setPick(x.first.id);
       // On a tablet the pressed line's 신고서 opens in a new tab at once (the press is what lets the browser open it).
-      if (WEB) { if (x.docId) showReportDoc(ctx, 'https://docs.google.com/document/d/' + encodeURIComponent(x.docId) + '/edit' + (tools ? '' : '?rm=minimal')); setPick(x.first.id); return; }
-      if (g && x.key === g.key && docUrl) showReportDoc(ctx, docUrl); setPick(x.first.id);
+      if (x.docId) { if (WEB) showReportDoc(ctx, 'https://docs.google.com/document/d/' + encodeURIComponent(x.docId) + '/edit' + (tools ? '' : '?rm=minimal')); else if (g && x.key === g.key && docUrl) showReportDoc(ctx, docUrl); return; }
+      const st = reportState(x, D);
+      if (st && st.state !== 'running') showResult(x, st);
     };
     const at = g ? groups.indexOf(g) : 0, pages = Math.ceil(groups.length / PAGE_ROWS);
     const page = Math.min(Math.max(0, turned && turned.key === ym + '|' + (g ? g.key : '') ? turned.page : Math.floor(at / PAGE_ROWS)), Math.max(0, pages - 1));
@@ -2744,9 +2796,10 @@
       : docUrl ? html`<p class="att-mk-dhead">${reportDocOpen ? '「출결 신고서 - Google 문서」 창에 열려 있어요.' : '신고서 창이 닫혀 있어요.'}</p>
         <p class="att-faint">목록에서 다른 신고서를 누르면 같은 창에 바뀌어 보여요. 인쇄는 그 창의 Google 문서 메뉴에서 해요.</p>`
       : ro ? html`<p class="att-muted">${ro.text}</p>`
-      : making && making.state === 'done' ? making.links.map(x => html`<p key=${x.recordId} class="att-mk-link">${md((D.rowById.get(x.recordId) || g.first).date) + ' · ' + REPORT_RESULT[x.status]} <button type="button" class="att-btn-tonal" onClick=${() => showReportDoc(ctx, 'https://docs.google.com/document/d/' + encodeURIComponent(x.docId) + '/edit')}>${WEB ? DOC_TAB : '신고서 창 열기'}</button></p>`)
       : !making || making.state === 'running' ? html`<p class="att-muted">Google 문서로 신고서를 만드는 중…</p>`
-      : html`<p class=${making.state === 'unknown' ? 'att-muted' : 'att-mk-warn'}>${making.text}</p>`;
+      // MENU-SCREEN-POPUP-01: the strip keeps the line's state (the word of its 신고서 column); the outcome itself, with
+      // the links or the reason, is the popup. A press on the line shows it again.
+      : html`<p class=${making.state === 'failed' ? 'att-mk-warn' : 'att-muted'}>${stateOf(g)[1]}</p>`;
     return html`<div class="att-mk">
       <div class="att-recbar att-mk-months"><${MonthStrip} ctx=${ctx} /></div>
       <section class="att-card att-mk-board" data-ctx-more="report" aria-label=${monOf(ym + '-01') + '월 신고서 목록'}>
@@ -2776,7 +2829,9 @@
       // the roster, and what a school day is. The month wheel is the sheet's own WheelRow. A row without a 종류 goes too:
       // the comparison lists its day (NO_KIND), so such a day is never taken for a day without a record and closed.
       const rows = D.rows.filter(r => !r.deletedAt && dateInYear(r.date, D) && r.date <= D.today).map(neisRow);
+      // ROSTER-LEFT-DATE-01: roster is every student with 학적 and 변동일, so a student who left on a day still counts before it.
       return html`<${window.TMNeisAuto} call=${ctx.opts.neisAuto} rows=${rows} students=${D.students.filter(s => s.status === '재적').map(s => ({ n: String(s.n), name: s.name }))}
+        roster=${D.students.map(s => ({ n: String(s.n), name: s.name, status: s.status, statusDate: s.statusDate || '' }))}
         today=${D.today} start=${D.cal.start} months=${MONTHS.map(m => ({ ym: monthYm(D.cal, m), m })).filter(x => x.ym <= D.today.slice(0, 7))} school=${d => isSchoolDay(d, off)}
         grade=${String(D.doc.grade || '')} cls=${String(D.doc.classNumber || '')} label=${d => md(d) + '(' + WD[dow(d)] + ')'} Wheel=${WheelRow} />`;
     }
@@ -3913,7 +3968,7 @@
     const onBackdrop = ev => { if (ev.target === ev.currentTarget) ctx.closeDialog(); };
     const Comp = { docs: DocsDialog, plus: PlusDialog, move: MoveDialog, aiedit: AiEditDialog, del: DeleteDialog, period: PeriodDialog, hol: HolidayDialog, hdel: HolidayDeleteDialog, tasklist: TaskListDialog, tasks: TasksDialog, reports: ReportsDialog, closeq: CloseQueueDialog,
       'effect-decide': EffectDecisionDialog, 'link-show': LinkShowDialog, 'link-renew': LinkRenewDialog, 'report-edit': ReportEditDialog,
-      rollover: RolloverDialog, rostercopy: RosterCopyDialog, neis: NeisDialog, intro: IntroDialog, ...(FAMILY ? FAMILY.dialogs : {}) }[d.kind];
+      rollover: RolloverDialog, rostercopy: RosterCopyDialog, neis: NeisDialog, intro: IntroDialog, airesult: AiResultDialog, mkresult: MakeResultDialog, ...(FAMILY ? FAMILY.dialogs : {}) }[d.kind];
     return html`<div class="att-dlg-ov" onClick=${onBackdrop}>
       <div class=${'att-dlg' + (d.kind === 'neis' ? ' att-dlg-wide' : FAMILY && FAMILY.wide.has(d.kind) ? ' att-dlg-nc' : d.kind === 'move' ? ' att-dlg-sm' : d.kind === 'plus' ? ' att-dlg-plus' : '')} role="dialog" aria-modal="true" aria-labelledby="att-dlg-title" ref=${ctx.dialogBox} onInput=${ctx.markDirty} onChange=${ctx.markDirty}>
         <${Boundary}><${Comp} key=${d.seq} ctx=${ctx} d=${d} /></${Boundary}>
@@ -4224,6 +4279,52 @@
         <b>${spaceLabel(i.x.studentLabel || (i.r && i.r.label) || '')}</b>${' · ' + (i.x.date ? mdw(i.x.date) : '') + (i.x.kind ? ' · ' + i.x.kind : '')}
         ${(i.x.changes || []).map(c => html`<div class="att-rec">${(CHANGE_LABEL[c.field] || c.field) + ' ' + value(c.field, c.from) + ' → '}<b>${value(c.field, c.to)}</b></div>`)}</div>`)}</div>
       <${Foot}><${CancelBtn} ctx=${ctx} busy=${running} /><${Btn} ctx=${ctx} cls="att-btn" why=${why} onClick=${save}>${running ? '바꾸는 중…' : '바꾸기'}</${Btn}></${Foot}>`;
+  }
+
+  /* MENU-SCREEN-POPUP-01 (owner 2026-12-18 「좌측 메뉴를 눌렀을 때 무조건 팝업이 아니고, 그냥 메인 창에 뜨는 거고, 그 메인 창에서
+     무언가를 눌렀을 때 결과는 무조건 팝업인 거야.」): what a sentence of [AI로 입력] did. One block a sentence: the sentence in grey,
+     then what the line under the box said (입력함 and the rows entered, or why nothing was entered, with its button and
+     [다시 입력]). [닫기] is the one dark-blue button. Closing takes these sentences out of the queue (dismissAi); a result
+     that comes while it is open joins it (offerAiResults). The words are the ones the line under the box had. */
+  function AiResultDialog(p) {
+    const ctx = p.ctx, items = p.d.items || [];
+    const shown = useRef([]);
+    shown.current = items.map(e => e.id);
+    useEffect(() => () => shown.current.forEach(id => ctx.dismissAi(id)), []);
+    // The box is behind the popup: the popup closes first, then the sentence goes back into the box.
+    const again = e => { ctx.closeDialogNow(); setTimeout(() => ctx.putBackAi(e), 0); };
+    const fixed = f => () => { ctx.closeDialogNow(); f.run(); };
+    const acts = e => (e.fix || e.retry ? html`<div class="att-air-acts">${e.fix ? html`<button type="button" class="att-btn-quiet att-btn-sm" onClick=${fixed(e.fix)}>${e.fix.label}</button>` : null}${e.retry ? html`<button type="button" class="att-btn-quiet att-btn-sm" onClick=${() => again(e)}>다시 입력</button>` : null}</div>` : null);
+    const what = e => (e.state === 'applied' ? html`<div class="att-resl"><${Chip} tone="ok">입력함</${Chip}><span class="att-resl-tx">${e.head}${e.lines.map(line => html`<div class="att-rec">${line}</div>`)}</span></div>`
+      : e.state === 'blocked' ? html`<div class="att-notice att-warn att-air-note">${e.msg}</div>`
+      : e.state === 'not-entered' ? html`<div class="att-resl"><${Chip} tone="muted">${T.NOT_ENTERED}</${Chip}></div>`
+      : e.state === 'unavailable' ? html`<div class="att-resl"><${Chip} tone="muted">${e.msg}</${Chip}></div>`
+      : html`<div class="att-resl"><${Chip} tone="warn">확인 필요</${Chip}><span class="att-resl-tx">${e.msg}</span></div>`);
+    return html`<h4 id="att-dlg-title">AI로 입력</h4><${DlgNotice} ctx=${ctx} />
+      <div class="att-ov-list att-air-list" role="list">${items.map(e => html`<div key=${e.id} role="listitem">
+        <div class="att-q-said" title=${e.text}>${'“' + e.text + '”'}</div>${what(e)}${acts(e)}</div>`)}</div>
+      <${Foot}><button type="button" class="att-btn" data-cancel="1" data-autofocus="1" onClick=${ctx.closeDialog}>닫기</button></${Foot}>`;
+  }
+
+  /* MENU-SCREEN-POPUP-01: how making the chosen line's 신고서 ended (makeReportNow), with the words the strip over the
+     board had: the documents made, with their window's button; the reason it could not be made, with the one button
+     that fixes it (the sheet cell, or 다시 만들기); or that the result is not known (C7: nothing is made again by itself).
+     The line is read from the sheet as it is now. One dark-blue button: the fixing one, else [닫기]. */
+  function MakeResultDialog(p) {
+    const ctx = p.ctx, D = ctx.D, d = p.d, r = d.st || {};
+    const g = D ? reportGroups(D, d.ym).find(x => x.rows.some(row => row.id === d.gid)) : null;
+    const ro = D ? ctx.roWhy() : null;
+    const then = f => () => { ctx.closeDialogNow(); f(); };
+    const docAt = id => 'https://docs.google.com/document/d/' + encodeURIComponent(id) + '/edit';
+    const act = r.state !== 'failed' || !g || g.docId ? null
+      : r.fix ? html`<${Btn} ctx=${ctx} cls="att-btn" why=${ro} onClick=${then(() => ctx.goCell(r.fix.id, r.fix.cell))}>${r.fix.label}</${Btn}>`
+      : html`<${Btn} ctx=${ctx} cls="att-btn" why=${ro} onClick=${then(() => makeReportNow(ctx, g, true, d.bump))}>다시 만들기</${Btn}>`;
+    const body = r.state === 'done' ? html`<div class="att-ov-list">${(r.links || []).map(x => html`<div key=${x.recordId} class="att-mk-link">${md(((D && D.rowById.get(x.recordId)) || (g && g.first) || {}).date || '') + ' · ' + REPORT_RESULT[x.status]} <button type="button" class="att-btn-tonal" onClick=${() => showReportDoc(ctx, docAt(x.docId))}>${WEB ? DOC_TAB : '신고서 창 열기'}</button></div>`)}</div>`
+      : html`<div class=${'att-notice ' + (r.state === 'failed' ? 'att-warn' : 'att-muted') + ' att-mt'} role="status">${r.text}</div>`;
+    return html`<h4 id="att-dlg-title">출결 신고서 만들기</h4><${DlgNotice} ctx=${ctx} />
+      ${g ? html`<p class="att-subtle">${g.when + ' · ' + g.first.label + ' · ' + g.what}</p>` : null}
+      ${body}
+      <${Foot}>${act ? html`<${CancelBtn} ctx=${ctx} label="닫기" />${act}` : html`<button type="button" class="att-btn" data-cancel="1" data-autofocus="1" onClick=${ctx.closeDialog}>닫기</button>`}</${Foot}>`;
   }
 
   // SIGN-IN 'Tasks steps': one Google task per 미제출 document, on demand. The server skips a task that is already there.

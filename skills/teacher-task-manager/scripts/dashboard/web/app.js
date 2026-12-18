@@ -212,6 +212,7 @@ function callForAccount(epoch, name, ...args) {
 
 function clearAccountScreen() {
   window.TMAttendance?.forget();
+  resultPopupsForget();  // MENU-SCREEN-POPUP-01: a result belongs to the account that asked for it
   identityPendingWrite = null;
   S.rosterEditor = null; S.timetableTab = "timetable"; rosterEditorRequest += 1;
   clearTimeout(editAutoSaveTimer);
@@ -1943,8 +1944,9 @@ let rosterEditorRequest = 0;
 let rosterEditorPending = null;
 function isHomeroomTeacher() { return (S.draft.profile["담임여부"] || S.profileCache?.["담임여부"]) === "예"; }
 function rosterEditorContext() { return JSON.stringify([accountUiEpoch, accountWireToken?.[0] || S.google?.user || ""]); }
-// A row is [number, name, (unused), status, studentId, version, (unused), relation, (unused), guardianHasPhone]:
-// studentId and version are never shown. PHONE-GONE-01 (owner 2026-12-01): the two phone columns are gone from
+// A row is [number, name, (unused), status, studentId, version, (unused), relation, (unused), guardianHasPhone, statusDate]:
+// studentId and version are never shown. statusDate (ROSTER-LEFT-DATE-01) is the yyyy-mm-dd of a 전출 or 자퇴(퇴학), or "".
+// PHONE-GONE-01 (owner 2026-12-01): the two phone columns are gone from
 // the screen. No phone is read (/v1/data/students/contacts is not called) and none is sent, so a phone the
 // server already holds stays as it is; guardianHasPhone only tells a save to keep it (keepPhone).
 // GCHAT-REMOVE-01 (owner 2026-12-17 「이메일 칸도 없애」): the student's email and the parent's Google email are gone
@@ -1957,18 +1959,30 @@ function rosterEditableRows(rows = [], minimum = 30) {
 }
 function rosterRowHasStudent(row) { return Boolean(String(row[1] || "").trim()); }
 // 학적: 재적만 우리 반 학생이다. 재적은 세 칸 행으로 저장해 학적 열이 없던 명단과 같은 모양을 쓴다.
-const ROSTER_STATUSES = ["재적", "전출", "자퇴(퇴학)"];
+// ROSTER-KINDS-01 (owner 2026-12-18): the official 학적변동 kinds. Every kind but 재적 has left the class and has a 변동일.
+// "자퇴(퇴학)" is the value before that decision: a row that holds it keeps it (shown as an extra choice), and it is still valid.
+const ROSTER_STATUSES = ["재적", "전출", "자퇴", "퇴학", "제적", "유예", "면제"];
+const ROSTER_LEGACY_STATUSES = ["자퇴(퇴학)"];
 const GUARDIAN_RELATIONS = ["부", "모", "보호자"];
 // The stored value stays 보호자; the screen calls it 학부모 (owner 2026-12-01).
 const guardianRelationLabel = value => value === "보호자" ? "학부모" : value;
+// ROSTER-LEFT-DATE-01: a real calendar date as yyyy-mm-dd, as the server checks it.
+function rosterDateValid(text) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!match) return false;
+  const [year, month, day] = match.slice(1).map(Number), at = new Date(Date.UTC(year, month - 1, day));
+  return year >= 2000 && at.getUTCFullYear() === year && at.getUTCMonth() === month - 1 && at.getUTCDate() === day;
+}
 function rosterCells(row) {
   const [number, name] = row.slice(0, 2).map(value => String(value ?? "").trim());
-  return [number, name, String(row[3] ?? "").trim() || "재적", String(row[7] ?? "").trim()];
+  const status = String(row[3] ?? "").trim() || "재적";
+  // ROSTER-LEFT-DATE-01: only a 전출 or 자퇴(퇴학) student has a 변동일.
+  return [number, name, status, String(row[7] ?? "").trim(), status === "재적" ? "" : String(row[10] ?? "").trim()];
 }
 function rosterRowsFromServer(students) {
   return [...students].sort((a, b) => (Number(a.number) || 0) - (Number(b.number) || 0))
     .map(s => [String(s.number ?? ""), String(s.name ?? ""), "", String(s.status || "재적"), String(s.id), s.version,
-      "", String(s.guardian?.relation || ""), "", s.guardian?.hasPhone === true]);
+      "", String(s.guardian?.relation || ""), "", s.guardian?.hasPhone === true, String(s.statusDate || "")]);
 }
 function rosterEditorFromRead(answer, context) {
   const rows = rosterRowsFromServer(answer.students || []);
@@ -2013,12 +2027,13 @@ function rosterInputProblem() {
   const numbers = new Set();
   for (let i = 0; i < rows.length; i++) {
     if (!rosterRowHasStudent(rows[i])) continue;
-    const [number, name, status, relation] = rosterCells(rows[i]);
+    const [number, name, status, relation, statusDate] = rosterCells(rows[i]);
     if (!/^[0-9]{1,4}$/.test(number) || Number(number) < 1) return `${i + 1}번째 학생 번호를 확인해 주세요.`;
     if (!name) return `${i + 1}번째 학생 이름을 입력해 주세요.`;
     if (numbers.has(Number(number))) return `${i + 1}번째 학생 번호가 중복돼요.`;
-    if (!ROSTER_STATUSES.includes(status)) return `${i + 1}번째 학생 학적은 재적·전출·자퇴(퇴학) 중에서 골라 주세요.`;
+    if (!ROSTER_STATUSES.includes(status) && !ROSTER_LEGACY_STATUSES.includes(status)) return `${i + 1}번째 학생 학적은 재적·전출·자퇴·퇴학·제적·유예·면제 중에서 골라 주세요.`;
     if (relation && !GUARDIAN_RELATIONS.includes(relation)) return `${i + 1}번째 학생의 학부모 관계(부·모·학부모)를 골라 주세요.`;
+    if (statusDate && !rosterDateValid(statusDate)) return `${i + 1}번째 학생 변동일을 확인해 주세요.`;
     numbers.add(Number(number));
   }
   return "";
@@ -2027,8 +2042,10 @@ function rosterInputProblem() {
 function rosterChanges(editor) {
   const changes = [], rows = [];
   for (const row of editor.rows) {
-    const [number, name, status, relation] = rosterCells(row);
+    const [number, name, status, relation, statusDate] = rosterCells(row);
     const studentId = row[4], version = row[5];
+    // ROSTER-LEFT-DATE-01: a 전출 or 자퇴(퇴학) student always carries its 변동일 ("" = not known); 재적 sends none.
+    const left = status === "재적" ? {} : { statusDate };
     // The guardian goes only when it changed. No phone key is ever sent, so the server keeps the phones it
     // holds; a guardian the server holds a phone for is never sent as null (that would drop the phone).
     const before = String(editor.baseline?.[studentId] ?? "").split("\u0000")[3] || "";
@@ -2037,11 +2054,11 @@ function rosterChanges(editor) {
     const contact = !changedContact ? {} : { guardian: relation || keepPhone
       ? { relation: relation || "보호자", ...(keepPhone ? { keepPhone: true } : {}) } : null };
     if (!studentId) {
-      if (rosterRowHasStudent(row)) { changes.push({ number, name, status, ...contact }); rows.push(row); }
+      if (rosterRowHasStudent(row)) { changes.push({ number, name, status, ...left, ...contact }); rows.push(row); }
     } else if (!rosterRowHasStudent(row)) {
       changes.push({ studentId, version, delete: true }); rows.push(row);
     } else if (editor.baseline?.[studentId] !== rosterCells(row).join("\u0000")) {
-      changes.push({ studentId, version, number, name, status, ...contact }); rows.push(row);
+      changes.push({ studentId, version, number, name, status, ...left, ...contact }); rows.push(row);
     }
   }
   return { changes, rows };
@@ -2054,6 +2071,7 @@ function applyRosterAnswer(editor, rows, answer) {
     if (!result) return;
     if (result.deleted) { gone.add(row); return; }
     row[3] = rosterCells(row)[2];
+    row[10] = rosterCells(row)[4];
     row[4] = String(result.studentId);
     row[5] = result.version;
   });
@@ -2208,12 +2226,16 @@ function stepRoster() {
     const status = String(row[3] || (named ? "재적" : "")).trim();
     const options = (!status ? ["", ...ROSTER_STATUSES] : ROSTER_STATUSES.includes(status) ? ROSTER_STATUSES : [...ROSTER_STATUSES, status])
       .map(value => `<option value="${esc(value)}"${value === status ? " selected" : ""}>${esc(value)}</option>`).join("");
+    // ROSTER-LEFT-DATE-01: 변동일 is open only for 전출 and 자퇴(퇴학).
+    const left = Boolean(status) && status !== "재적";
+    const statusDate = left ? String(row[10] || "").trim() : "";
     const relation = String(row[7] || "").trim();
     const shownRelation = relation || (named ? "보호자" : "");
     const relations = ["", ...GUARDIAN_RELATIONS, ...(relation && !GUARDIAN_RELATIONS.includes(relation) ? [relation] : [])]
       .map(value => `<option value="${esc(value)}"${value === shownRelation ? " selected" : ""}>${value ? esc(guardianRelationLabel(value)) : "—"}</option>`).join("");
     return `<tr>${row.slice(0, 2).map((value, column) => `<td><input data-roster-cell="${index}:${column}" aria-label="${index + 1}번째 학생 ${["번호", "이름"][column]}" ${column === 0 ? 'inputmode="numeric"' : ''} value="${esc(value)}"${disabled}></td>`).join("")}`
       + `<td><select data-roster-cell="${index}:3" aria-label="${index + 1}번째 학생 학적"${disabled}>${options}</select></td>`
+      + `<td><input type="date" data-roster-cell="${index}:10" aria-label="${index + 1}번째 학생 변동일" min="2000-01-01" max="9999-12-31" value="${esc(statusDate)}"${disabled || !left ? " disabled" : ""}></td>`
       + `<td><select data-roster-cell="${index}:7" aria-label="${index + 1}번째 학생 학부모 관계"${disabled}>${relations}</select></td></tr>`;
   }).join("");
   const unavailable = editor.state === "unavailable";
@@ -2222,7 +2244,7 @@ function stepRoster() {
   const status = editor.readOnly ? "지난 학년도 명단은 조회만 할 수 있어요. 새 학년도를 시작한 뒤 명단을 다시 불러와 주세요." : editor.busy ? "명단 저장 결과를 확인하고 있어요." : editor.dirty ? "수정한 명단을 저장해 주세요." : editor.detail || "";
   return `<h1>담임학급 학생·학부모 명단</h1>
     <p class="sub">엑셀·구글시트에서 번호와 이름을 복사해 붙여 넣을 수 있어요.</p>
-    <div class="roster-scroll"><table class="grid-table roster-table"><thead><tr><th scope="col">번호</th><th scope="col">이름</th><th scope="col">학적</th><th scope="col">학부모</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="roster-scroll"><table class="grid-table roster-table"><thead><tr><th scope="col">번호</th><th scope="col">이름</th><th scope="col">학적</th><th scope="col">변동일</th><th scope="col">학부모</th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="roster-actions"><button class="btn-tonal" data-action="roster-add"${disabled || unavailable || editor.rows.length >= 199 ? " disabled" : ""}>행 추가</button>
       ${reloadShown ? `<button class="btn-quiet" data-action="roster-reload"${editor.busy ? " disabled" : ""}>다시 불러오기</button>` : ""}
       <button class="${S.mode === "wizard" ? "btn-tonal" : "btn"}" data-action="roster-save"${disabled || unavailable || !editor.dirty ? " disabled" : ""}>${editor.busy ? "저장 중…" : "명단 저장"}</button>
@@ -2240,6 +2262,12 @@ document.addEventListener("input", event => {
   if (!key || !S.rosterEditor || S.rosterEditor.busy || S.rosterEditor.pendingWrite || S.rosterEditor.readOnly) return;
   const [row, column] = key.split(":").map(Number);
   S.rosterEditor.rows[row][column] = event.target.value;
+  // ROSTER-LEFT-DATE-01: 학적 opens or closes the line's 변동일 in place; back to 재적 forgets the date.
+  if (column === 3) {
+    const date = document.querySelector(`[data-roster-cell="${row}:10"]`), left = Boolean(event.target.value) && event.target.value !== "재적";
+    if (!left) { S.rosterEditor.rows[row][10] = ""; if (date) date.value = ""; }
+    if (date) date.disabled = !left;
+  }
   S.rosterEditor.dirty = true;
   // 명단 저장 is enabled only by an unsaved change (owner 2026-11-17); typing does not repaint.
   const save = document.querySelector('[data-action="roster-save"]');
@@ -2739,6 +2767,9 @@ const AI_CLI_RUNNING = ["download", "verify", "install", "waiting", "cancelling"
 const aiCliTimers = {};
 // A start, cancel or state question that has not answered yet: nothing else is scheduled meanwhile.
 const aiCliAsking = {};
+// MENU-SCREEN-POPUP-01: the name of the button whose run this screen started, by program, until the run ends; and
+// the programs whose ending was shown in a popup (its line then leaves the card).
+const aiCliPressed = {}, aiCliShown = {};
 function aiCliJob(provider) {
   const job = S.aiCliJob?.[provider];
   return job && typeof job === "object" ? job : null;
@@ -2746,6 +2777,25 @@ function aiCliJob(provider) {
 function aiCliRunning(provider) { return AI_CLI_RUNNING.includes(aiCliJob(provider)?.phase); }
 function aiCliStopPolls() {
   for (const provider of Object.keys(aiCliTimers)) { clearTimeout(aiCliTimers[provider]); delete aiCliTimers[provider]; }
+  for (const map of [aiCliPressed, aiCliShown]) for (const provider of Object.keys(map)) delete map[provider];
+}
+// MENU-SCREEN-POPUP-01 (owner 2026-12-18): a sign-in this screen started ([로그인하러 가기], [다른 계정으로 로그인]) ends in a
+// popup with what the row then says: why it stopped (the job's own sentence), or the state the check after it found. A
+// cancel the teacher pressed and a run the app started by itself (an install) show no popup.
+function aiCliEnded(provider) {
+  const title = aiCliPressed[provider], job = aiCliJob(provider);
+  if (!title || !job || AI_CLI_RUNNING.includes(job.phase)) return;
+  delete aiCliPressed[provider];
+  if (job.phase === "cancelled" || job.phase === "idle") return;
+  const info = S.aiInfo?.cli?.[provider] || {};
+  const state = S.aiCliChecked?.[provider] ? info.status?.state : "";
+  const [tone, text] = job.message ? ["y", job.message]
+    : state === "ready" ? ["g", "✓ 로그인되어 있어요"]
+    : state === "login" ? ["y", "로그인이 필요해요"]
+    : typeof info.status_text === "string" && info.status_text ? [["g", "y"].includes(info.status_kind) ? info.status_kind : "n", info.status_text] : ["", ""];
+  if (!text) return;
+  aiCliShown[provider] = true;
+  resultPopupOpen({ title, sub: info.name || aiCompany(provider).short, text, tone });
 }
 function aiCliSchedule(provider, kind) {
   clearTimeout(aiCliTimers[provider]);
@@ -2786,7 +2836,7 @@ async function aiCliPoll(provider, kind) {
   } finally { aiCliAsking[provider] = false; }
   const phase = aiCliAdopt(provider, kind, r);
   if (AI_CLI_RUNNING.includes(phase)) paintAiSection(true);
-  else { syncGeminiDraft(); render(); }
+  else { syncGeminiDraft(); render(); aiCliEnded(provider); }
 }
 // A job that was running when this window was opened (or reopened) is followed again.
 function aiCliResume(provider) {
@@ -3037,7 +3087,7 @@ function aiSubCardHtml(d, now) {
   // being installed by the app (owner 2026-12-03: no [설치하기]), or why a button is off.
   const waitText = running && job.kind === "login" && job.phase === "waiting" && typeof info.login_wait === "string" ? info.login_wait : "";
   const line = waitText ? aiCardLine(waitText)
-    : !running && job?.message ? aiCardLine(job.message, true)
+    : !running && job?.message && !aiCliShown[provider] ? aiCardLine(job.message, true)
     : !busy && ["missing", "unverified"].includes(state)
       ? aiCardLine(`${info.name || company.short}가 아직 설치되지 않았어요. Teacher Manager가 자동으로 설치해요.${S.mode === "wizard" ? " 7단계 [이 컴퓨터 설정]에서 진행 상황을 볼 수 있어요." : ""}`, true)
     // AI-CLI-ACCT-01 (owner 2026-12-03): Antigravity has no sign-out command, so its button stays off.
@@ -3117,6 +3167,7 @@ const AI_KEY_AUTO_STOPS = {
 };
 // The run ended without a key because of what the key list holds: the chip says "not taken", not "could not".
 const AI_KEY_AUTO_NOT_TAKEN = ["billing-linked", "billing-unknown"];
+const AI_KEY_SAVED_TEXT = "Google이 API 키를 확인했고 이 컴퓨터에 저장했어요.";
 // Why the key box did not save: the app's own answer.
 const AI_KEY_PASTE_STOPS = {
   "empty": "먼저 API 키를 칸에 붙여 넣어 주세요.",
@@ -3187,11 +3238,23 @@ function aiKeyAutoPaint(phase) {
   if (!document.querySelector("#ai-section")) return;
   syncGeminiDraft(); render();
   aiFreeStateShow();
-  // The ending was drawn: the app is told, so that a later visit is not shown it again as its own result.
-  if (phase !== "idle" && S.aiKeyAuto && !S.aiKeyAuto.told) {
-    S.aiKeyAuto.told = true;
-    Promise.resolve().then(() => call("ai_key_auto_status", true)).catch(reportBackgroundFailure);
+  aiKeyAutoEnded();
+}
+// MENU-SCREEN-POPUP-01 (owner 2026-12-18): how a run ended (the key saved, or why no key was taken) is a popup with the
+// words the row's state line had, once, where this row is shown. Then the app is told, so that a later visit is not shown
+// it again as its own result. A cancel the teacher pressed keeps its one grey line in the row.
+function aiKeyAutoEnded() {
+  const job = S.aiKeyAuto;
+  if (!job || job.told || job.phase === "idle" || AI_KEY_AUTO_RUNNING.includes(job.phase) || !document.querySelector("#ai-section")) return;
+  job.told = true;
+  if (job.phase === "saved") {
+    resultPopupOpen({ title: AI_KEY_AUTO_BUTTON, chip: ["g", "저장했어요"], text: AI_KEY_SAVED_TEXT + (job.closed ? " 브라우저 창은 닫았어요." : ""), tone: "g" });
+  } else if (job.phase === "failed") {
+    resultPopupOpen({ title: AI_KEY_AUTO_BUTTON, chip: ["y", AI_KEY_AUTO_NOT_TAKEN.includes(job.code) ? "가져오지 않았어요" : "받지 못했어요"],
+      text: AI_KEY_AUTO_STOPS[job.code] || `API 키를 받는 중에 멈췄어요. 원인은 확인하지 못했어요. ${AI_KEY_AUTO_AGAIN}`, tone: "y" });
   }
+  // The ending was shown: the app is told, so that a later visit is not shown it again as its own result.
+  Promise.resolve().then(() => call("ai_key_auto_status", true)).catch(reportBackgroundFailure);
 }
 async function aiKeyAutoPoll() {
   let r;
@@ -3210,6 +3273,8 @@ async function aiKeyAutoPoll() {
 // ended without a key while this row was not shown is drawn once (its notice window said to look here); an ending
 // this screen already drew is not drawn again as this visit's result (C6, C8).
 function aiKeyAutoResume() {
+  // An ending this screen has not shown yet (it came while this row was not drawn): its popup, once the row is drawn.
+  if (S.aiKeyAuto && !S.aiKeyAuto.told && !aiKeyAutoRunning()) setTimeout(aiKeyAutoEnded, 0);
   if (aiKeyAutoTimer || aiKeyAutoAsking) return;
   if (aiKeyAutoRunning()) { aiKeyAutoSchedule(); return; }
   if (aiKeyAutoAsked || S.aiKeyAuto) return;
@@ -3238,14 +3303,12 @@ function aiFreeCardHtml(d, now) {
   // One state row under the two rows, only while there is something to say: a chip, one line and, while the app
   // works, [취소]. Grey while the app works, orange when a try ended without a key, green only when Google accepted
   // the key and it was saved (in this visit).
-  const saved = "Google이 API 키를 확인했고 이 컴퓨터에 저장했어요.";
+  // MENU-SCREEN-POPUP-01: how a run of [API 키 자동으로 받기] ended (saved, or failed) is a popup (aiKeyAutoEnded), not
+  // this line. The key box's own [저장] keeps its answer here (a save's confirmation or its error).
   const [chip, line, warn] = running ? [badge(...(AI_KEY_AUTO_CHIPS[job.phase] || ["n", "하는 중"])), AI_KEY_AUTO_STEPS[job.phase] || "", false]
     : pasting ? [badge("n", "확인하는 중"), "붙여 넣은 API 키를 Google에 확인하고 있어요.", false]
-    : paste.saved ? [badge("g", "저장했어요"), saved, false]
+    : paste.saved ? [badge("g", "저장했어요"), AI_KEY_SAVED_TEXT, false]
     : paste.code ? ["", AI_KEY_PASTE_STOPS[paste.code] || "API 키를 저장하지 못했어요. 원인은 확인하지 못했어요.", true]
-    : job.phase === "saved" ? [badge("g", "저장했어요"), saved + (job.closed ? " 브라우저 창은 닫았어요." : ""), false]
-    : job.phase === "failed" ? [badge("y", AI_KEY_AUTO_NOT_TAKEN.includes(job.code) ? "가져오지 않았어요" : "받지 못했어요"),
-      AI_KEY_AUTO_STOPS[job.code] || `API 키를 받는 중에 멈췄어요. 원인은 확인하지 못했어요. ${AI_KEY_AUTO_AGAIN}`, true]
     : job.phase === "cancelled" ? ["", "API 키 받기를 취소했어요.", false] : ["", "", false];
   const state = !line ? "" : `${chip}${aiCardLine(line, warn)}${running
     ? `<button class="btn-tonal" data-action="ai-key-auto-cancel"${job.phase !== "cancelling" ? "" : " disabled"}>취소</button>` : ""}`;
@@ -4480,11 +4543,13 @@ async function inspectGoogleTargetCandidate(issue, actionKey, request) {
   );
   if (!ownsIssueRequest(request) || S.pendingGoogleTarget !== pending) return true;
   const displayedAccount = String(S.google?.user || "").trim().toLowerCase();
+  // MENU-SCREEN-POPUP-01 (owner 2026-12-18): what the check found is a popup named after the pressed button, not a band.
+  const title = String(declaredAction.label || "");
   if (!reply?.verified || displayedAccount !== pending.account) {
-    setBanner("warn", `확인코드 ${displayCode} 후보를 현재 Google 계정에서 확인하지 못했어요. 계정과 목록을 다시 확인해 주세요.`);
+    resultPopupOpen({ title, text: `확인코드 ${displayCode} 후보를 현재 Google 계정에서 확인하지 못했어요. 계정과 목록을 다시 확인해 주세요.`, tone: "y" });
     return true;
   }
-  setBanner("ok", `확인코드 ${displayCode} 후보가 현재 Google 계정에 그대로 있어요. 연결하려면 같은 확인코드의 선택 단추를 눌러 주세요.`);
+  resultPopupOpen({ title, text: `확인코드 ${displayCode} 후보가 현재 Google 계정에 그대로 있어요. 연결하려면 같은 확인코드의 선택 단추를 눌러 주세요.`, tone: "g" });
   return true;
 }
 
@@ -5092,11 +5157,16 @@ function aiKeyCheckFailure(reply) {
   return { kind: "n", text: reply?.body?.message ? String(reply.body.message) : "키를 확인하지 못했어요. 잠시 뒤 다시 눌러 주세요." };
 }
 // [키 확인] (owner 2026-12-11): one server call; the server opens the stored key and asks Google (no generation).
+// MENU-SCREEN-POPUP-01 (owner 2026-12-18): the answer is a popup (the card's chip keeps the key's state), with the words the
+// card's line had: Google took the key (the chip's 「Google이 받음 · 시:분 확인」), refused it (and what to do), was not asked,
+// or could not answer.
 async function aiKeyCheckPress(purpose) {
   if (aiKeyBusy[purpose]) return;
   aiKeyBusy[purpose] = "check";
   delete aiKeyNote[purpose];
   paintAiKeys();
+  const sub = AI_KEY_JOBS.find(job => job.purpose === purpose)?.name || "";
+  const told = (r) => resultPopupOpen(Object.assign({ title: "키 확인", sub }, r));
   let reply = null, thrown = null;
   try { reply = await call("ai_keys_check", purpose); } catch (error) {
     if (error instanceof StaleAccountResponse) { delete aiKeyBusy[purpose]; paintAiKeys(); return; }
@@ -5104,8 +5174,8 @@ async function aiKeyCheckPress(purpose) {
     thrown = error;
   } finally { delete aiKeyBusy[purpose]; }
   if (thrown) {
-    aiKeyNote[purpose] = { kind: "y", text: AI_KEY_CHECK_FAILED_TEXT };
     paintAiKeys();
+    told({ text: AI_KEY_CHECK_FAILED_TEXT, tone: "y" });
     return;
   }
   const body = reply?.status === 200 ? reply.body : null;
@@ -5115,12 +5185,15 @@ async function aiKeyCheckPress(purpose) {
   const job = S.aiKeys?.view?.[purpose];
   if (result === "ok" || result === "rejected") aiKeyCheck[purpose] = { result, at: new Date(), savedAt: job?.savedAt };
   else delete aiKeyCheck[purpose];
-  // "Google에서 확인하지 못했어요" only when the server asked Google and got no usable answer (C11). Any other reply
-  // means Google was not asked: its own true reason.
-  if (result === "unchecked") aiKeyNote[purpose] = { kind: "n", text: AI_KEY_UNCHECKED_TEXT };
-  else if (!result) aiKeyNote[purpose] = aiKeyCheckFailure(reply);
   paintAiKeys();
   if (typeof updateIssueDom === "function") updateIssueDom();
+  // "Google에서 확인하지 못했어요" only when the server asked Google and got no usable answer (C11). Any other reply
+  // means Google was not asked: its own true reason.
+  if (result === "ok") told({ chip: ["g", `Google이 받음 · ${hhmm(aiKeyCheck[purpose].at)} 확인`] });
+  else if (result === "rejected") told({ chip: ["y", "Google이 받지 않음"], text: AI_KEY_REFUSED_FIX, tone: "y" });
+  else if (result === "missing") told({ chip: ["y", "키 없음"] });
+  else if (result === "unchecked") told({ text: AI_KEY_UNCHECKED_TEXT, tone: "n" });
+  else { const why = aiKeyCheckFailure(reply); told({ text: why.text, tone: why.kind }); }
 }
 bindActions({
   "cli-auto-reread": () => {
@@ -5512,6 +5585,8 @@ bindActions({
     S.aiKeyTouched = { ...(S.aiKeyTouched || {}), [provider]: !sameKey };
     if (r.ai && typeof r.ai === "object") S.aiInfo = r.ai;
     render();
+    // MENU-SCREEN-POPUP-01: the answer about the key that was checked is a popup; the row's chip keeps the key's state.
+    if (result) resultPopupOpen({ title: el?.dataset?.action === "ai-models-refresh" ? "모델 목록 새로 받기" : "키 확인", sub: aiCompany(provider).keyLabel, text: result.text, tone: result.kind });
   },
   "ai-models-refresh": (el) => actions["check-key"](el),
   // AI-CLI-02 [설치하기] / [로그인하러 가기]: one press starts one run; nothing is repeated here.
@@ -5529,7 +5604,7 @@ bindActions({
     // The answer is the job's real state; the poll already running draws how it ended.
     const r = await call(kind === "login" ? "ai_cli_login_cancel" : "ai_cli_install_cancel", provider);
     if (AI_CLI_RUNNING.includes(aiCliAdopt(provider, kind, r))) paintAiSection(true);
-    else { syncGeminiDraft(); render(); }
+    else { syncGeminiDraft(); render(); aiCliEnded(provider); }
   },
 });
 /* AI-CLI-ACCT-01: the confirm box sits on document.body, outside #app, so a repaint of the screen under it
@@ -5556,6 +5631,8 @@ async function aiCliStart(el, kind) {
   if (!provider || aiCliRunning(provider) || S.aiCliChecking?.[provider]) return;
   // AI-CLI-ACCT-01: the account switch is the sign-in's job (its state, poll and [취소]); it starts with the sign-out.
   const method = kind === "switch" ? "ai_cli_switch_account" : kind === "login" ? "ai_cli_login" : "ai_cli_install";
+  aiCliPressed[provider] = kind === "switch" ? "다른 계정으로 로그인" : kind === "login" ? "로그인하러 가기" : "설치하기";
+  aiCliShown[provider] = false;
   if (kind === "switch") kind = "login";
   syncGeminiDraft();
   S.aiCliJob = { ...(S.aiCliJob || {}), [provider]: { kind, phase: method === "ai_cli_switch_account" ? "logout" : kind === "login" ? "waiting" : "download", received: 0, total: 0, message: "" } };
@@ -5566,6 +5643,7 @@ async function aiCliStart(el, kind) {
     paintAiSection(false);
     r = await call(method, provider);
   } catch (error) {
+    delete aiCliPressed[provider];
     S.aiCliJob = { ...S.aiCliJob, [provider]: null };
     try { paintAiSection(false); } catch (paintError) { console.error(paintError); }
     throw error;
@@ -5573,11 +5651,11 @@ async function aiCliStart(el, kind) {
   if (r && r.started === false) {
     // Another install or sign-in is running: say so, and keep following that one if it is this program's.
     S.aiCliJob = { ...S.aiCliJob, [provider]: { kind, phase: "failed", received: 0, total: 0, message: typeof r.message === "string" ? r.message : "" } };
-    syncGeminiDraft(); render();
+    syncGeminiDraft(); render(); aiCliEnded(provider);
     return;
   }
   if (AI_CLI_RUNNING.includes(aiCliAdopt(provider, kind, r))) paintAiSection(true);
-  else { syncGeminiDraft(); render(); }
+  else { syncGeminiDraft(); render(); aiCliEnded(provider); }
 }
 // The daily update box is one saved value of its own: saved when it is changed, read back.
 document.addEventListener("change", (event) => {
@@ -6403,6 +6481,61 @@ function setupIntroOpen(row) {
   const video = overlay.querySelector("video");
   try { video?.play()?.catch(() => {}); } catch (error) { /* the box keeps its colour */ }
   requestAnimationFrame(() => overlay.querySelector('[data-tmi="close"]')?.focus());
+}
+/* MENU-SCREEN-POPUP-01 (owner 2026-12-18 「좌측 메뉴를 눌렀을 때 무조건 팝업이 아니고, 그냥 메인 창에 뜨는 거고, 그 메인 창에서
+   무언가를 눌렀을 때 결과는 무조건 팝업인 거야.」): the outcome of work the teacher asked for on a screen of this window (an API
+   key fetched, a key checked, an AI program signed in, a Google list checked) is a popup over the screen, not a line in it:
+   the name of what was pressed, a grey line naming what it was about (`sub`), a chip (`chip`: [kind, words]) and the outcome
+   sentence the screen had, in the state colours (g green = done, y orange = the teacher acts, grey otherwise), and [닫기],
+   the one dark-blue button. While the work runs, the screen's own state line stays. A one-line confirmation (저장했어요), the
+   error of a failed save and an introduction popup are not this. It sits on document.body as setupIntroOpen does, so a
+   repaint under it never removes it; one at a time (a result waits while another popup is open); Esc, the backdrop and
+   [닫기] close it; the focus stays on [닫기] and goes back where it was. Another account's results are dropped
+   (resultPopupsForget, C6, C8). */
+const resultPopups = { queue: [], timer: 0 };
+function resultPopupOpen(result) {
+  resultPopups.queue.push(result);
+  resultPopupNext();
+}
+function resultPopupsForget() {
+  clearTimeout(resultPopups.timer);
+  resultPopups.queue = [];
+  document.querySelectorAll(".tm-result-ov").forEach(overlay => overlay.tmClose?.(true));
+}
+function resultPopupNext() {
+  clearTimeout(resultPopups.timer);
+  if (!resultPopups.queue.length) return;
+  if (document.querySelector(".mg-overlay, .att-dlg-ov")) { resultPopups.timer = setTimeout(resultPopupNext, 400); return; }
+  const r = resultPopups.queue.shift();
+  const tone = { g: "ok", y: "warn" }[r.tone] || "muted";
+  const holder = document.createElement("div");
+  holder.innerHTML = `<div class="mg-overlay tm-result-ov"><section class="mg-dialog tm-result" role="dialog" aria-modal="true" aria-labelledby="tm-result-title">`
+    + `<h2 id="tm-result-title">${esc(r.title)}</h2>${r.sub ? `<p class="mg-say tm-result-sub">${esc(r.sub)}</p>` : ""}`
+    + (r.chip ? `<p class="tm-result-chip">${badge(r.chip[0], r.chip[1])}</p>` : "")
+    + (r.text ? `<div class="banner ${tone}" role="status"><span>${esc(r.text)}</span></div>` : "")
+    + `<div class="mg-btns"><button type="button" class="btn" data-result-close>닫기</button></div></section></div>`;
+  const overlay = holder.firstElementChild, back = document.activeElement;
+  const close = (quiet) => {
+    overlay.remove();
+    document.removeEventListener("keydown", onKey, true);
+    if (quiet) return;
+    if (back && back !== document.body && document.contains(back)) back.focus?.({ preventScroll: true });
+    resultPopupNext();
+  };
+  const onKey = (event) => {
+    if (event.key === "Escape" && !event.isComposing) { event.preventDefault(); event.stopPropagation(); close(); return; }
+    // Tab stays on [닫기], the popup's one button.
+    if (event.key === "Tab") { event.preventDefault(); overlay.querySelector("[data-result-close]")?.focus(); }
+  };
+  overlay.tmClose = close;
+  overlay.addEventListener("click", (event) => {
+    if (event.target !== overlay && !event.target?.closest?.("[data-result-close]")) return;
+    event.stopPropagation();
+    close();
+  });
+  document.addEventListener("keydown", onKey, true);
+  document.body.appendChild(overlay);
+  requestAnimationFrame(() => overlay.querySelector("[data-result-close]")?.focus());
 }
 function cardStatus(card) {
   if (checksRetry.dirtyCards.has(card.key)) return checksRetry.failedAt

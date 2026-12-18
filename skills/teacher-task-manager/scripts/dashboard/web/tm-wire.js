@@ -175,5 +175,34 @@
     },
   };
 
+  /* FLOAT-POPUP-01 (owner 2026-12-18 「tm 에서 팝업으로 뜨는 창은 (내부팝업) 상단에 메뉴바 부분을 드래그할 수 있어야하고, 단독으로
+     켜져있을 수 있어야할거 같아 … 모든 tm앱내 팝업 창은 단독 창으로서 존재할 수 있게 해줘」). A popup whose layer has the class
+     tm-float (each page puts it on its popup layers, on a PC) leaves the screen behind it usable, is not closed by a press
+     beside it, and is moved by pressing and dragging its title line: the popup's own h2 or h4, or what has data-drag. A
+     press on a button, a box or a link in the title does what it did. The popup stays where it was put until it closes; the
+     next popup opens in the middle again. It cannot be pulled out of the window: 48 px of its title stays inside. */
+  const FLOAT_BOX = '.att-dlg, .mg-dialog';
+  function floatDown(ev) {
+    if (ev.button !== 0 || !ev.target || !ev.target.closest) return;
+    const t = ev.target, box = t.closest(FLOAT_BOX), layer = box && box.parentElement;
+    if (!layer || !layer.classList.contains('tm-float') || t.closest('button,input,select,textarea,a,label,[role=button],[role=link]')) return;
+    const grip = t.closest('[data-drag], h2, h4');
+    if (!grip || !box.contains(grip) || !(grip.hasAttribute('data-drag') || grip.parentElement === box)) return;
+    const r = box.getBoundingClientRect(), host = layer.getBoundingClientRect(), dx = ev.clientX - r.left, dy = ev.clientY - r.top;
+    const at = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    const place = (x, y) => {
+      box.style.left = at(x - host.left, 48 - r.width, host.width - 48) + 'px';
+      box.style.top = at(y - host.top, 0, host.height - 48) + 'px';
+    };
+    box.classList.add('tm-moved');
+    place(r.left, r.top);
+    document.documentElement.classList.add('tm-dragging');
+    const move = e => place(e.clientX - dx, e.clientY - dy);
+    const up = () => { removeEventListener('pointermove', move, true); removeEventListener('pointerup', up, true); removeEventListener('pointercancel', up, true); document.documentElement.classList.remove('tm-dragging'); };
+    addEventListener('pointermove', move, true); addEventListener('pointerup', up, true); addEventListener('pointercancel', up, true);
+    ev.preventDefault();
+  }
+  if (typeof document !== 'undefined') document.addEventListener('pointerdown', floatDown, true);
+
   window.TMWire = { AppIssueError, request, sameToken, diagnostic, watchPageErrors, channel, attendanceBridge, esc, badge, sort };
 })();

@@ -5,8 +5,8 @@
 (function () {
   'use strict';
   const TT = window.TMTT = window.TMTT || {};
-  const { h } = window.preact;
-  const { useState, useEffect, useRef } = window.preactHooks;
+  const { h, render } = window.preact;
+  const { useState, useEffect, useLayoutEffect, useRef } = window.preactHooks;
   const html = window.htm.bind(h);
   const X = TT.Text, C = TT.Core;
   /* TABLET-PC-PAGES-02 (owner 2026-12-17 「태블릿 도우미랑 시간표도 PC 화면으로 만들어」): these pages are also shown on a tablet's
@@ -162,23 +162,88 @@
       </div>` : null}`;
   }
 
+  /* ---------- a popup window ----------
+     Owner 2026-12-18: 「좌측 메뉴를 눌렀을 때 … 그냥 메인 창에 뜨는 거고, 그 메인 창에서 무언가를 눌렀을 때 결과는 무조건 팝업」.
+     What a press on a page asks for (a preview, a reading, a run of saves) opens here with the next step that belongs to
+     it in the foot. It is drawn over the whole window, outside the page (into the frame's .tt-app, the classes of the
+     attendance dialogs), and the window behind it is inert while it is open.
+       title   the action's own name
+       foot    the buttons of the next step; the confirming one is the only dark blue one (BTN-SURFACE-01)
+       busy    a command started here is running: Esc and the dark part do not close it
+       size    'mid' | 'wide' (default: the width of the other dialogs)
+     The keyboard focus goes in ([data-autofocus] first) and comes back to what was pressed. Long contents scroll inside;
+     the box never grows past the window. */
+  let popupSeq = 0, lastFocus = null;
+  // The button that asked may have been turned off while its command ran, which takes the focus away from it: the last
+  // element that had the focus is where the focus goes back.
+  document.addEventListener('focusin', e => { lastFocus = e.target; }, true);
+  const idle = () => !document.activeElement || document.activeElement === document.body;
+  // A button that is still off (its window is reading) gets the focus when it is on again; nobody else's focus is taken.
+  const focusBack = (el, tries) => {
+    if (!el || !el.isConnected || typeof el.focus !== 'function' || !idle()) return;
+    el.focus();
+    if (document.activeElement !== el && tries > 0) setTimeout(() => focusBack(el, tries - 1), 150);
+  };
+  function PopupBox({ title, onClose, busy, size, children, foot }) {
+    const box = useRef(null), live = useRef(null), down = useRef(null);
+    const id = useRef('tt-dlg-' + (++popupSeq)).current;
+    live.current = { onClose, busy };
+    useEffect(() => {
+      const el = box.current;
+      const first = el && (el.querySelector('[data-autofocus]:not([disabled])') || el.querySelector('input:not([disabled]),select:not([disabled]),textarea:not([disabled])'));
+      if (first) first.focus(); else if (el) el.focus();
+      const key = e => { if (e.key === 'Escape' && !live.current.busy) { e.preventDefault(); live.current.onClose(); } };
+      document.addEventListener('keydown', key);
+      return () => document.removeEventListener('keydown', key);
+    }, []);
+    // A run that ends here hands the focus to the button that now can be pressed.
+    useEffect(() => {
+      const el = box.current, ready = el && !busy && document.activeElement === el && el.querySelector('[data-autofocus]:not([disabled])');
+      if (ready) ready.focus();
+    }, [busy]);
+    // Only a press that starts and ends on the dark part closes it (a selection dragged out of the box does not).
+    return html`<div class="att-dlg-ov tt-dlg-ov" onMouseDown=${e => { down.current = e.target; }}
+      onClick=${e => { if (e.target === e.currentTarget && down.current === e.currentTarget && !busy) onClose(); }}>
+      <div class=${'att-dlg tt-dlg' + (size === 'wide' ? ' att-dlg-wide' : size === 'mid' ? ' tt-dlg-mid' : '')} role="dialog" aria-modal="true" aria-labelledby=${id}
+        aria-busy=${busy ? 'true' : 'false'} tabindex="-1" ref=${box}>
+        <h4 id=${id}>${title}</h4>
+        <div class="tt-dlg-body">${children}</div>
+        ${foot ? html`<div class="att-ov-foot">${foot}</div>` : null}
+      </div></div>`;
+  }
+  function Popup(props) {
+    const anchor = useRef(null), host = useRef(null);
+    useLayoutEffect(() => {
+      const app = anchor.current && anchor.current.closest('.tt-app') || document.body;
+      const shell = app.querySelector(':scope > .att-modal');
+      const back = idle() ? lastFocus : document.activeElement;
+      const el = document.createElement('div');
+      app.appendChild(el);
+      host.current = el;
+      if (shell) shell.inert = true;
+      return () => {
+        render(null, el);
+        el.remove();
+        host.current = null;
+        if (shell) shell.inert = false;
+        focusBack(back, 12);
+      };
+    }, []);
+    useLayoutEffect(() => { if (host.current) render(h(PopupBox, props), host.current); });
+    return html`<i hidden ref=${anchor}></i>`;
+  }
+
   /* ---------- the window frame ---------- */
   function Frame({ v, groups, section, show, sayOff, title, busy, locked, readAt, reload, bands, toast, home, children }) {
-    const [narrow, setNarrow] = useState(window.innerWidth < 1100);
+    // MENU-OVER-02 (owner 2026-12-18 「pc 앱도 무조건 덮개로 바꿔. 덮어야해. 메인 화면이 밀리면 안돼.」): the open menu lies over
+    // the content at every width; the content never moves.
+    const narrow = true;
     // MENU-OPEN-FIRST-01 (owner 2026-12-15): the first scene has the menu open at any width.
     // MENU-STAY-OPEN-01 (owner 2026-12-17): only the ☰ button and, when the menu lies over the content, a press on the dark
     // part beside it fold the menu. A chosen row, Esc and a change of width do not.
     // TABLET-PC-PAGES-02: a tablet held upright starts with the menu folded, as the other windows do there (attendance.js).
     const [open, setOpen] = useState(!(WEB && window.innerHeight > window.innerWidth));
     const ham = useRef(null);
-    useEffect(() => {
-      const resize = () => {
-        const small = window.innerWidth < 1100;
-        if (small !== narrow) setNarrow(small);   // MENU-STAY-OPEN-01: the width never folds or opens the menu
-      };
-      window.addEventListener('resize', resize);
-      return () => window.removeEventListener('resize', resize);
-    }, [narrow]);
     const drawer = narrow && open, rail = !open;
     const row = r => {
       const on = r.id === section;
@@ -217,5 +282,5 @@
     </div>`;
   }
 
-  TT.Parts = { WEB, PcTag, html, Icon, Btn, Chip, Card, Empty, Sub, Why, KV, BA, WeekHead, Grid, Row, More, Pages, Frame, classLabel, classLong, whenOf, slotOf };
+  TT.Parts = { WEB, PcTag, html, Icon, Btn, Chip, Card, Empty, Sub, Why, KV, BA, WeekHead, Grid, Row, More, Pages, Popup, Frame, classLabel, classLong, whenOf, slotOf };
 })();

@@ -16,6 +16,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -26,6 +27,9 @@ from dashboard.neis_browser import NeisError
 SWITCH = "neis-auto.on"     # until the owner opens the feature to everyone: a file in the program's data folder
 ENTERED = "neis-entered.json"   # SHEET-NEIS-COL-01: in the signed-in account's own folder on this PC
 _FILE = threading.Lock()
+CHECKS = "neis-checks"      # NEIS-LOG-01: one file per comparison, in the signed-in account's own folder on this PC
+KEEP_CHECKS = 60
+_CHECK_ID = re.compile(r"^\d{8}-\d{6}-\d{3}$")
 
 
 def available(root) -> bool:
@@ -57,6 +61,53 @@ def record(folder, date: str, items: list[dict]) -> None:
         part = path.with_name(path.name + ".part")
         part.write_text(json.dumps({"v": 1, "rows": rows}, ensure_ascii=False), encoding="utf-8")
         os.replace(part, path)
+
+
+def _check_path(folder, cid) -> Path:
+    if not isinstance(cid, str) or not _CHECK_ID.match(cid):
+        raise ValueError("neis-check-id")
+    return Path(folder) / CHECKS / f"{cid}.json"
+
+
+def keep_check(folder, log: dict) -> dict:
+    """NEIS-LOG-01 (owner 2026-12-18: a comparison must stay, kept by the date and time it ran, so the screen can be left
+    and the work picked up again): the screen's record of one comparison, written whole each time it changes (the days
+    read, then what was entered). Its id is the time the comparison started (20261218-143205-123). The oldest go past
+    KEEP_CHECKS."""
+    if not isinstance(log, dict):
+        raise ValueError("neis-check")
+    path = _check_path(folder, log.get("id"))
+    text = json.dumps(log, ensure_ascii=False)
+    if len(text) > 8_000_000:
+        raise ValueError("neis-check-size")
+    with _FILE:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        part = path.with_name(path.name + ".part")
+        part.write_text(text, encoding="utf-8")
+        os.replace(part, path)
+        for old in sorted(path.parent.glob("*.json"))[:-KEEP_CHECKS]:
+            old.unlink(missing_ok=True)
+    return {"id": log["id"]}
+
+
+def checks(folder) -> list[dict]:
+    """NEIS-LOG-01: the kept comparisons, newest first, each without its rows (head only). A file that cannot be read is
+    listed as such, never left out."""
+    out = []
+    for path in sorted((Path(folder) / CHECKS).glob("*.json"), reverse=True):
+        cid = path.stem
+        if not _CHECK_ID.match(cid):
+            continue
+        try:
+            log = json.loads(path.read_text(encoding="utf-8"))
+            out.append({"id": cid, **(log.get("head") if isinstance(log.get("head"), dict) else {})})
+        except (OSError, ValueError):
+            out.append({"id": cid, "broken": True})
+    return out
+
+
+def check(folder, cid) -> dict:
+    return json.loads(_check_path(folder, cid).read_text(encoding="utf-8"))
 
 
 def signature(state: dict) -> str:
@@ -102,7 +153,17 @@ class NeisAuto:
             self._browser.call("Target.activateTarget", {"targetId": page["targetId"]})
 
     def _neis_pages(self) -> list[dict]:
-        return [p for p in self._browser.pages() if p.get("url", "").startswith(self._neis) and "main.jsp" in p["url"]]
+        return [p for p in self._browser.pages() if self._is_neis(p.get("url", ""))]
+
+    def _is_neis(self, url: str) -> bool:
+        """NEIS-URL-01 (owner 2026-12-18: teachers usually reach NEIS as goe.neis.go.kr, without /jsp/main.jsp): the NEIS
+        first screen is either .../jsp/main.jsp or the host's own address. The host alone counts only where the portal is
+        another host (the practice NEIS serves its portal at its root). Whether the page is ready is still decided by
+        open_attendance (NEIS-SLOW-01)."""
+        if not url.startswith(self._neis):
+            return False
+        rest = url[len(self._neis):].split("#", 1)[0].split("?", 1)[0]
+        return "main.jsp" in url or (rest in ("", "index.jsp") and self._neis != self._portal)
 
     def state(self) -> dict:
         browser = self._browser
@@ -235,7 +296,7 @@ class NeisAuto:
                     for item in items:
                         page.enter(item)
                     # Before [저장]: nobody else's row differs from the comparison, and no sign that was there changed.
-                    ready = page.state()
+                    ready = page.whole(day["date"])
                     if self._others(ready, items) != self._others(state, items):
                         raise NeisError("NOT_AS_ENTERED", day["date"])
                     self._signs(page, state, ready, items, day["date"], "NOT_AS_ENTERED")

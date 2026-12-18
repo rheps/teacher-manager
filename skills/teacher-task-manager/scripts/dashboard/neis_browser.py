@@ -185,7 +185,10 @@ PAGE_JS = r"""
         else if (c.col === '사유') { const i = c.el.querySelector('input'); r.reason = (i && i.value) || c.value || text(c.el); }
         else r.marks[c.col] = c.value; }
       const g = grid(), cols = g ? [...g.querySelectorAll('[role=columnheader]')].map(label).filter(x => /^(조회|\d교시|종례)$/.test(x)) : [];
-      return { attendance: !!date && !!g, date: date ? date.value : '', head: heading(), loading: loading(), grade: combo('계열학년학과'), cls: combo('반'),
+      // NEIS-ROWS-01: 「Total 21」 above the table (seen on the owner's screen 2026-12-18): how many rows the table has.
+      let total = 0; { const w = document.createTreeWalker(document.body || document, NodeFilter.SHOW_TEXT); let n;
+        while ((n = w.nextNode())) { const m = n.data.trim().match(/^Total\s*(\d+)$/); if (m && shown(n.parentElement)) { total = +m[1]; break; } } }
+      return { attendance: !!date && !!g, date: date ? date.value : '', head: heading(), loading: loading(), total, grade: combo('계열학년학과'), cls: combo('반'),
         year: combo('학년도'), cols, rows: Object.values(rows), canSave: !!save && !off(save), canClose: !!shut && !off(shut),
         dialog: d ? { text: text(d).slice(0, 300), says: says(d), buttons: all('[role=button],button', d).map(text).filter(Boolean) } : null };
     },
@@ -215,6 +218,15 @@ PAGE_JS = r"""
       const hit = () => { const h = document.elementFromPoint(x, y); return !!h && (h === e || e.contains(h)); };
       if (!hit()) { e.scrollIntoView({ block: 'center' }); r = e.getBoundingClientRect(); x = r.x + r.width / 2; y = r.y + r.height / 2; }
       return { found: true, x, y, hit: hit(), value: e.value || '' };
+    },
+    // NEIS-ROWS-01: where the mouse wheel turns the table: over a 성명 cell in view (never a cell that is edited), at the
+    // height of the middle of the table's part on screen.
+    spot() {
+      const g = grid(); if (!g) return null;
+      const r = g.getBoundingClientRect(), top = Math.max(r.top, 0), bottom = Math.min(r.bottom, innerHeight);
+      const name = cells().filter(c => c.col === '성명' && shown(c.el)).map(c => c.el.getBoundingClientRect()).find(b => b.width > 0);
+      if (bottom - top < 24 || !name) return null;
+      return { x: name.x + name.width / 2, y: (top + bottom) / 2 };
     },
     // NEIS-SLOW-01: the first screen is drawn, nothing is loading, no window is open, and 학급담임 (or, on the
     // attendance page, the date field) is what a press at its place would reach.
@@ -366,8 +378,80 @@ class NeisPage:
             time.sleep(0.25)
             again = self.until(lambda: self.settled(day), "LOADING", SLOW_DAY)
             if again["rows"] == state["rows"]:
-                return again
+                return self.whole(iso, again)
             state = again
+
+    # ---- every row of the table (NEIS-ROWS-01)
+
+    def _wheel(self, dy: int, iso: str):
+        spot = self._eval(f"{PAGE_JS}.spot()")
+        if not spot:
+            raise NeisError("TABLE_PART", iso)
+        self._b.call("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": spot["x"], "y": spot["y"], "deltaX": 0, "deltaY": dy}, self._s)
+        time.sleep(0.3)
+
+    @staticmethod
+    def _same(a: dict, b: dict) -> bool:
+        return all(a.get(k) == b.get(k) for k in ("n", "name", "close", "reason", "marks"))
+
+    def whole(self, iso: str, state: dict | None = None) -> dict:
+        """NEIS-ROWS-01 (owner 2026-12-18: on 11/5 a subject teacher's mark of a student did not come up in the
+        comparison): every row of the day's table, not only the rows drawn now. A table may draw only the rows in view, and
+        it may stand scrolled down, so the table is turned with the mouse wheel over a 성명 cell, down until no new row comes
+        twice and then up until no new row comes twice, and read at each turn. A row read twice must say the same both
+        times, and the rows must follow on without a gap. Otherwise TABLE_PART: the day is not compared from a part of
+        its table. The wheel only scrolls; nothing in the table is pressed."""
+        state = state or self.state()
+        if not state["rows"]:
+            return state
+        seen: dict = {}
+
+        def take(now: dict):
+            if now["dialog"]:
+                raise NeisError("DIALOG", now["dialog"].get("says") or now["dialog"]["text"])
+            if now["date"] != state["date"] or now["cols"] != state["cols"]:
+                raise NeisError("TABLE_PART", iso)
+            for r in now["rows"]:
+                if not self._same(seen.setdefault(r["row"], r), r):
+                    raise NeisError("TABLE_PART", iso)
+
+        def sweep(dy: int):
+            still = 0
+            for _ in range(60):
+                ends = (min(seen), max(seen))
+                self._wheel(dy, iso)
+                take(self.until(lambda: (s := self.state()) and not s["loading"] and s, "LOADING", SLOW_DAY))
+                still = still + 1 if (min(seen), max(seen)) == ends else 0
+                if still >= 2:
+                    return
+            raise NeisError("TABLE_PART", iso)
+
+        take(state)
+        sweep(360)
+        sweep(-360)
+        rows = sorted(seen)
+        if rows != list(range(rows[0], rows[-1] + 1)) or (state.get("total") and len(rows) != state["total"]):
+            raise NeisError("TABLE_PART", iso)
+        return {**state, "rows": [seen[k] for k in rows]}
+
+    def reveal(self, n: str, name: str):
+        """NEIS-ROWS-01: the student's row drawn, turning the table up and then down when it is not."""
+        has = lambda s: any(r.get("n") == n and r.get("name") == name for r in s["rows"])
+        if has(self.state()):
+            return
+        for dy in (-360, 360):
+            last, still = None, 0
+            for _ in range(60):
+                self._wheel(dy, "")
+                now = self.state()
+                if has(now):
+                    return
+                drawn = sorted(r["row"] for r in now["rows"])
+                still = still + 1 if drawn == last else 0
+                last = drawn
+                if still >= 2:
+                    break
+        raise NeisError("STUDENT", f"{n} {name}")
 
     @staticmethod
     def row(state: dict, n: str, name: str) -> dict:
@@ -385,6 +469,7 @@ class NeisPage:
         NEIS 2026-12-15). So no press ever clears a cell: a mark a subject teacher made is not taken away and made again."""
         n, name, want = item["n"], item["name"], set(item["marks"])
         close = item["cat"] + item["kind"]
+        self.reveal(n, name)
         if item.get("both"):
             if item["kind"] not in ("지각", "조퇴"):
                 raise NeisError("PLAN", f"{n} {name}")

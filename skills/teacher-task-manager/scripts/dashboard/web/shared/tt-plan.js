@@ -14,7 +14,7 @@
   const TT = window.TMTT = window.TMTT || {};
   const { useState, useEffect } = window.preactHooks;
   const X = TT.Text, C = TT.Core, P = TT.Parts, M = TT.Mine;
-  const { html, Btn, Chip, Card, Empty, Sub, Why, KV, BA, Grid, More, classLabel } = P;
+  const { html, Btn, Chip, Card, Empty, Sub, Why, KV, BA, Grid, More, Popup, classLabel } = P;
   const L = X.plan;
 
   const field = (label, control) => html`<label class="tt-field"><span>${label}</span>${control}</label>`;
@@ -66,6 +66,7 @@
     const [grade, setGrade] = useState(firstGrade(v));
     const [rows, setRows] = useState(null);       // [{ start, end }] as typed; null = as saved
     const [fill, setFill] = useState({ first: '08:50', lesson: 45, rest: 10, lunchAfter: 4, lunch: 60, count: 7 });
+    // The run of saves opens a popup (owner 2026-12-18): { done, all } while it runs, then { said } with the end.
     const [progress, setProgress] = useState(null);
     const bells = bellsOf(v, grade);
     const real = [...bells.saved].filter(([, t]) => t[1] - t[0] > FILLER).sort((a, b) => a[0] - b[0]);
@@ -102,14 +103,16 @@
         setProgress({ done, all: order.length });
         const sent = await p.write('bell', { grade, period, start: hhmm(target[period][0]), end: hhmm(target[period][1]) });
         if (!sent.ok) {
-          setProgress(null);
-          if (sent.error !== 'lost') p.say(L.bellStopped(period, sent.error === 'conflict' ? L.bellPublished : p.words(sent.error)));
+          // A save without an answer: the popup gives way to the window's band and its [결과 확인]; nothing is sent again.
+          if (sent.error === 'lost') setProgress(null);
+          else setProgress({ said: L.bellStopped(period, sent.error === 'conflict' ? L.bellPublished : p.words(sent.error)) });
           return;
         }
         done++;
       }
-      setProgress(null); setRows(null); p.say(L.bellSaved);
+      setProgress({ said: L.bellSaved }); setRows(null);
     };
+    const running = !!progress && !progress.said;
     const num = (key, max) => html`<input type="number" class="tt-input tt-mini" min="1" max=${max} value=${fill[key]} onInput=${e => set(key, e.currentTarget.value)} />`;
     return html`<${Card} title=${L.bells} right=${gradePick(v, grade, setGrade)}>
       <div class="tt-week"><${Sub}>${L.fill}<//>
@@ -123,8 +126,11 @@
         <tbody><tr><td>${L.from}</td>${shown.map((r, i) => html`<td><input type="time" class="tt-input tt-time" aria-label=${X.period(i + 1) + ' ' + L.from} value=${r.start} onInput=${e => edit(i, 'start', e.currentTarget.value)} /></td>`)}</tr>
           <tr><td>${L.to}</td>${shown.map((r, i) => html`<td><input type="time" class="tt-input tt-time" aria-label=${X.period(i + 1) + ' ' + L.to} value=${r.end} onInput=${e => edit(i, 'end', e.currentTarget.value)} /></td>`)}</tr></tbody></table>`
         : html`<p class="tt-sub">${L.bellsNone}</p>`}
-      <div class="tt-rowb"><${Sub}>${progress ? L.bellProgress(progress.done, progress.all) : L.bellNote}<//>
+      <div class="tt-rowb"><${Sub}>${L.bellNote}<//>
         <${Btn} primary disabled=${p.off || !!progress || !rows} onClick=${save}>${L.bellSave}<//></div>
+      ${progress ? html`<${Popup} title=${L.bells} busy=${running} onClose=${() => setProgress(null)}
+        foot=${html`<${Btn} data-autofocus disabled=${running} onClick=${() => setProgress(null)}>${X.close}<//>`}>
+        <p class="tt-say" role="status">${running ? L.bellProgress(progress.done, progress.all) : progress.said}</p><//>` : null}
     <//>`;
   }
   function Term({ p }) {
@@ -285,22 +291,27 @@
       let put = 0;
       for (const body of parts(seen.rows)) {
         const done = await p.write('demandImport', body);
-        if (!done.ok) { setBusy(false); if (done.error !== 'lost') p.say((put ? L.pasteStopped(put) + ' ' : '') + p.words(done.error)); return; }
+        if (!done.ok) {
+          setBusy(false);
+          // A command without an answer: the popup gives way to the window's band and its [결과 확인]; nothing is sent again.
+          if (done.error === 'lost') close(); else p.say((put ? L.pasteStopped(put) + ' ' : '') + p.words(done.error));
+          return;
+        }
         put += body.rows.length;
       }
       setBusy(false); p.say(L.pasted(seen.added)); close();
     };
     // An issue names the line it is about: the teacher, the class and the subject.
     const about = i => { const r = seen.rows[i.row - 1]; return r ? [r.teacherName, X.classShort(r.grade, r.group), r.subject].filter(Boolean).join(' · ') : L.rowNo(i.row); };
-    return html`<div class="tt-open">
+    // The pasted sheet, its preview and [가져오기] are one popup (owner 2026-12-18); every issue line is there, the middle scrolls.
+    return html`<${Popup} title=${L.paste} size="mid" busy=${busy} onClose=${close}
+      foot=${html`<${Btn} disabled=${busy} onClick=${close}>${X.cancel}<//><${Btn} primary disabled=${p.off || busy || !seen?.canApply} onClick=${go}>${L.pasteGo(seen?.added || 0)}<//>`}>
       <p class="tt-sub">${L.pasteHint}</p>
-      <textarea class="tt-area" rows="6" value=${raw} onInput=${e => { setRaw(e.currentTarget.value); setSeen(null); }}></textarea>
+      <textarea class="tt-area" rows="6" data-autofocus value=${raw} onInput=${e => { setRaw(e.currentTarget.value); setSeen(null); }}></textarea>
+      <div class="tt-rowb"><${Btn} disabled=${p.off || busy} onClick=${preview}>${L.pastePreview}<//></div>
       ${seen ? html`<p class="tt-sub">${[L.pasteRead(seen.read), L.pasteAdd(seen.added), L.pasteSkip(seen.skipped)].join(' · ')}</p>
-        ${seen.issues.slice(0, 12).map(i => html`<${Why} tone="warn">${about(i)}: ${L.pasteIssue[i.reason] || i.reason}<//>`)}
-        ${seen.issues.length > 12 ? html`<p class="tt-sub">${L.pasteMore(seen.issues.length - 12)}</p>` : null}` : null}
-      <div class="tt-rowb"><${Btn} onClick=${close}>${X.cancel}<//><${Btn} disabled=${p.off || busy} onClick=${preview}>${L.pastePreview}<//>
-        <${Btn} primary disabled=${p.off || busy || !seen?.canApply} onClick=${go}>${L.pasteGo(seen?.added || 0)}<//></div>
-    </div>`;
+        ${seen.issues.map(i => html`<${Why} tone="warn">${about(i)}: ${L.pasteIssue[i.reason] || i.reason}<//>`)}` : null}
+    <//>`;
   }
   function Demand({ p }) {
     const { v } = p;
@@ -346,7 +357,8 @@
     const [which, setWhich] = useState('');
     const [unit, setUnit] = useState('');             // an unplaced lesson that is being placed
     const [sel, setSel] = useState(null);             // { id } a placed lesson, { w, period } an empty cell
-    const [auto, setAuto] = useState(null);           // null | { mode, priority, periods, seen }
+    const [auto, setAuto] = useState(null);           // null | { mode, priority, periods, seen }: the popup 「자동으로 채우기」
+    const [autoBusy, setAutoBusy] = useState(false);  // a command of that popup is running
     if (!v.term) return html`<${M.Nothing} p=${p} />`;
     const plan = v.planner || {};
     const demands = new Map((plan.demands || []).map(d => [d.id, d]));
@@ -416,25 +428,39 @@
     }
 
     const body = () => ({ mode: auto.mode, priority: auto.priority, periods: Number(auto.periods), grade });
-    const preview = async () => { const done = await p.query('autoPreview', body()); if (done.ok) setAuto({ ...auto, seen: done.result }); else p.say(p.words(done.error)); };
-    const applyAuto = async () => { const done = await p.run('autoPlan', { ...body(), candidate: auto.seen.candidate }, L.autoApplied); if (done.ok) setAuto(null); };
-    const autoCard = auto ? html`<${Card} title=${L.auto}>
+    const preview = async () => {
+      setAutoBusy(true);
+      const done = await p.query('autoPreview', body());
+      setAutoBusy(false);
+      if (done.ok) setAuto({ ...auto, seen: done.result }); else p.say(p.words(done.error));
+    };
+    const applyAuto = async () => {
+      setAutoBusy(true);
+      const done = await p.run('autoPlan', { ...body(), candidate: auto.seen.candidate }, L.autoApplied);
+      setAutoBusy(false);
+      // Applied, or no answer: the popup closes (the window's band then holds [결과 확인]; nothing is sent again).
+      if (done.ok || done.error === 'lost') setAuto(null);
+    };
+    const closeAuto = () => setAuto(null);
+    // The choices, [미리 보기], what it would do and [적용] are one popup (owner 2026-12-18); the whole list of lessons it
+    // cannot place is there, the middle scrolls.
+    const autoCard = auto ? html`<${Popup} title=${L.auto} size="mid" busy=${autoBusy} onClose=${closeAuto}
+      foot=${html`<${Btn} disabled=${autoBusy} onClick=${closeAuto}>${X.cancel}<//><${Btn} primary disabled=${p.off || autoBusy || !auto.seen?.canApply} onClick=${applyAuto}>${L.autoApply}<//>`}>
       <div class="tt-week">
-        <${Sub}>${L.autoScope}<//>${pick(auto.mode, val => setAuto({ ...auto, mode: val, seen: null }), [['fill', L.autoFill], ['rebuild', L.autoRebuild]])}
-        <${Sub}>${L.autoPriority}<//>${pick(auto.priority, val => setAuto({ ...auto, priority: val, seen: null }), [['spread', L.autoSpread], ['load', L.autoLoad]])}
-        <${Sub}>${L.autoPeriods}<//><input type="number" class="tt-input tt-mini" min="1" max="12" value=${auto.periods} onInput=${e => setAuto({ ...auto, periods: e.currentTarget.value, seen: null })} />
-        <span class="tt-sp"></span><${Btn} onClick=${() => setAuto(null)}>${X.cancel}<//><${Btn} disabled=${p.off} onClick=${preview}>${L.autoPreview}<//>
-        <${Btn} primary disabled=${p.off || !auto.seen?.canApply} onClick=${applyAuto}>${L.autoApply}<//></div>
+        <span class="tt-pair"><${Sub}>${L.autoScope}<//>${pick(auto.mode, val => setAuto({ ...auto, mode: val, seen: null }), [['fill', L.autoFill], ['rebuild', L.autoRebuild]])}</span>
+        <span class="tt-pair"><${Sub}>${L.autoPriority}<//>${pick(auto.priority, val => setAuto({ ...auto, priority: val, seen: null }), [['spread', L.autoSpread], ['load', L.autoLoad]])}</span>
+        <span class="tt-pair"><${Sub}>${L.autoPeriods}<//><input type="number" class="tt-input tt-mini" min="1" max="12" value=${auto.periods} onInput=${e => setAuto({ ...auto, periods: e.currentTarget.value, seen: null })} /></span>
+        <span class="tt-sp"></span><${Btn} disabled=${p.off || autoBusy} onClick=${preview}>${L.autoPreview}<//></div>
       ${auto.seen ? html`<p class="tt-sub">${[L.autoPlaced(auto.seen.placements.length), L.autoLeft(auto.seen.unassigned.length)].join(' · ')}${!auto.seen.canApply ? ' · ' + L.autoNothing : ''}</p>
         ${auto.seen.limited ? html`<${Why} tone="warn">${L.autoLimited}<//>` : null}
-        ${auto.seen.unassigned.slice(0, 12).map(x => html`<div class="tt-lrow"><span>${unitMap.get(x.id) ? label(unitMap.get(x.id)) : ''}</span><span class="tt-sp"></span>
+        ${auto.seen.unassigned.map(x => html`<div class="tt-lrow"><span>${unitMap.get(x.id) ? label(unitMap.get(x.id)) : ''}</span><span class="tt-sp"></span>
           <${Sub}>${x.reasons.map(r => L.autoWhy[r] || r).join(' · ')}<//></div>`)}` : null}
     <//>` : null;
 
     return html`<${Steps} p=${p} />
       <div class="tt-stage"><${Chip}>${L.baseStage(applied)}<//><${Sub}>${L.baseStageNote}<//><span class="tt-sp"></span>
         ${gradePick(v, grade, g => { setGrade(g); setUnit(''); setSel(null); })}
-        <${Btn} ground disabled=${p.off || !units.length} onClick=${() => setAuto(auto ? null : { mode: 'fill', priority: 'spread', periods: 7, seen: null })}>${L.auto}<//></div>
+        <${Btn} ground disabled=${p.off || !units.length} onClick=${() => setAuto({ mode: 'fill', priority: 'spread', periods: 7, seen: null })}>${L.auto}<//></div>
       ${autoCard}
       <${Card} title=${L.unplaced} small=${waiting.length || ''}>
         ${waiting.length ? html`<div class="tt-pool">${waiting.map(u => html`<button type="button" class=${'tt-poolitem' + (unit === u.id ? ' on' : '')} aria-pressed=${unit === u.id ? 'true' : 'false'}
@@ -465,7 +491,8 @@
     const { v } = p;
     const term = v.term;
     const [f, setF] = useState(() => ({ from: term ? (v.today > term.start && v.today <= term.end ? v.today : term.start) : '', to: term ? term.end : '', grade: 0 }));
-    const [seen, setSeen] = useState(null);
+    const [seen, setSeen] = useState(null);          // the preview: shown in the popup 「날짜에 적용」
+    const [busy, setBusy] = useState(false);         // [작업본에 적용] is running
     if (!term) return html`<${M.Nothing} p=${p} />`;
     const set = (k, val) => { setF(old => ({ ...old, [k]: val })); setSeen(null); };
     const body = () => ({ from: f.from, to: f.to, ...(f.grade ? { grade: f.grade } : {}) });
@@ -473,7 +500,25 @@
       const done = await p.query('calendarPreview', body());
       if (done.ok) setSeen(done.result); else p.say(done.error === 'conflict' ? L.applyUnplaced : p.words(done.error));
     };
-    const apply = async () => { const done = await p.run('calendarApply', body(), L.applied, { conflict: L.applyConflict, stale: L.applyNothing }); if (done.ok) setSeen({ ...seen, applied: true, canApply: false }); };
+    const apply = async () => {
+      setBusy(true);
+      const done = await p.run('calendarApply', body(), L.applied, { conflict: L.applyConflict, stale: L.applyNothing });
+      setBusy(false);
+      if (done.ok) setSeen({ ...seen, applied: true, canApply: false });
+      // No answer: the popup gives way to the window's band and its [결과 확인]; nothing is sent again.
+      else if (done.error === 'lost') setSeen(null);
+    };
+    const close = () => setSeen(null);
+    // [미리 보기] opens what the dates would get, with [작업본에 적용], in a popup (owner 2026-12-18).
+    const pop = seen ? html`<${Popup} title=${X.menu.apply} size="mid" busy=${busy} onClose=${close}
+      foot=${html`<${Btn} data-autofocus disabled=${busy} onClick=${close}>${seen.applied ? X.close : X.cancel}<//>
+        <${Btn} primary disabled=${p.off || busy || !seen.canApply} onClick=${apply}>${L.applyDo}<//>`}>
+      <div class="tt-tiles">${[[L.applyAdded, seen.added], [L.applyUpdated, seen.updated], [L.applyRemoved, seen.removed], [L.applyKept, seen.preserved]].map(([name, n]) =>
+        html`<div class="tt-tile"><b>${n}</b><span>${name}</span></div>`)}</div>
+      ${seen.days.length ? html`<p class="tt-sub">${L.applyDays}: ${seen.days.map(C.mdw).join(' · ')}</p>` : null}
+      ${seen.conflicts.length ? html`<${Why} tone="warn">${L.applyConflict}<//>` : !seen.canApply && !seen.applied ? html`<p class="tt-sub">${L.applyNothing}</p>` : null}
+      ${seen.applied ? html`<div class="tt-rowline"><${Sub}>${L.applyNext}<//><button type="button" class="tt-link" onClick=${() => { close(); p.go('publish'); }}>${X.ops.toPublish}</button></div>` : null}
+    <//>` : null;
     return html`<${Steps} p=${p} />
       <${Card}>
         <p class="tt-sub first">${L.applyIntro}</p>
@@ -481,13 +526,8 @@
           <input type="date" class="tt-input tt-date" aria-label=${L.start} min=${term.start} max=${term.end} value=${f.from} onInput=${e => set('from', e.currentTarget.value)} /><${Sub}>–<//>
           <input type="date" class="tt-input tt-date" aria-label=${L.end} min=${term.start} max=${term.end} value=${f.to} onInput=${e => set('to', e.currentTarget.value)} />
           ${gradesOf(v).length > 1 ? pick(f.grade, val => set('grade', Number(val)), [[0, L.allGrades], ...gradesOf(v).map(g => [g, L.gradeOf(g)])], { class: 'tt-select tt-short', 'aria-label': X.hours.grade }) : null}
-          <span class="tt-sp"></span><${Btn} disabled=${p.off} onClick=${preview}>${L.applyPreview}<//>
-          <${Btn} primary disabled=${p.off || !seen?.canApply} onClick=${apply}>${L.applyDo}<//></div>
-        ${seen ? html`<div class="tt-tiles">${[[L.applyAdded, seen.added], [L.applyUpdated, seen.updated], [L.applyRemoved, seen.removed], [L.applyKept, seen.preserved]].map(([name, n]) =>
-            html`<div class="tt-tile"><b>${n}</b><span>${name}</span></div>`)}</div>
-          ${seen.days.length ? html`<p class="tt-sub">${L.applyDays}: ${seen.days.slice(0, 14).map(C.mdw).join(' · ')}${seen.days.length > 14 ? ' …' : ''}</p>` : null}
-          ${seen.conflicts.length ? html`<${Why} tone="warn">${L.applyConflict}<//>` : !seen.canApply && !seen.applied ? html`<p class="tt-sub">${L.applyNothing}</p>` : null}
-          ${seen.applied ? html`<div class="tt-rowline"><${Sub}>${L.applyNext}<//><button type="button" class="tt-link" onClick=${() => p.go('publish')}>${X.ops.toPublish}</button></div>` : null}` : null}
+          <span class="tt-sp"></span><${Btn} disabled=${p.off} onClick=${preview}>${L.applyPreview}<//></div>
+        ${pop}
       <//>`;
   }
 

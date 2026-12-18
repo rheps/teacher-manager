@@ -50,8 +50,9 @@
     if (!row) return recs.length ? list('NO_STUDENT', '나이스에서 이 학생을 찾지 못함') : { state: 'none' };
     const marked = cols.filter(c => row.marks[c]), one = recs.length === 1 ? recs[0] : null, held = row.close || '';
     if (!recs.length) {
+      // NEIS-ROWS-01 (owner 2026-12-18 「교과출결은 돼 잇는데 내 tm 앱에서는 입력한게 없다. 이걸 알려줘야해」).
       if (held) return list('NOT_IN_TM', '나이스에만 ' + held + ro(held) + ' 들어 있음');
-      return marked.length ? list('NOT_IN_TM', '나이스에는 ' + periods(marked) + '에 출결 표시가 있음') : { state: 'none' };
+      return marked.length ? list('NOT_IN_TM', '나이스 ' + periods(marked) + '에 ' + (marked.every(c => /교시$/.test(c)) ? '교과 출결이' : '출결 표시가') + ' 있음') : { state: 'none' };
     }
     if (recs.some(r => !['결석', '지각', '조퇴', '결과'].includes(r.kind) || !['질병', '미인정', '기타', '출석인정'].includes(r.cat))) return list('NO_KIND', 'TM에 구분이나 종류가 없음');
     if (recs.some(r => r.kind !== '결석' && r.blank)) return list('NO_PERIOD', 'TM에 교시가 없어 대조하지 못함');
@@ -92,35 +93,51 @@
   //   to enter that can be closed: { date, sig, items: [], close: true, why: 'done' | 'empty' }), done, closed, listedDays,
   //   loose (days before today that are not closed only because a reason in NEIS is written differently)
   //   open says why a day to enter is saved only when closing was asked: 'today' | 'left' | 'reason' ('' = it is closed).
+  // NEIS-ROWS-01 (owner 2026-12-18): opt.students, the class's 재적 roster [{ n, name }]. On a day with a class, a student of the
+  // roster who is not in the NEIS table is listed (NO_STUDENT) whether TM has a record or not, and a NEIS row whose 번호 or
+  // 성명 was not read but that holds something is listed (NO_NAME): nobody is passed over without a line. On a day with a
+  // line, every other student with a record is listed too, so the teacher sees the whole day: a record NEIS already holds
+  // as TM says is not listed (owner 2026-12-18 「이건 다 빼버려. 이건 큰 의미가 없어」); a record TM has and NEIS does not have yet
+  // is (held, 「나이스에 아직 입력되지 않음」; on 11/5 such a 지각 had read 「나이스와 맞음」). Such a day is still not entered.
+  // ROSTER-LEFT-DATE-01 (owner 2026-12-18): opt.roster, every student [{ n, name, status, statusDate }], replaces opt.students
+  // when given. A student who left (전출, 자퇴(퇴학)) on statusDate was in the class on the days before it; one without a date
+  // is not in the roster on any day (as before).
+  const onRoll = (roster, date) => roster.filter(s => !s.status || s.status === '재적' || (!!s.statusDate && s.statusDate > date));
   function month(rows, days, opt) {
     opt = opt || {};
     const out = opt.out || new Set(), lines = [], enter = [], shut = [], loose = []; let done = 0, closed = 0;
     for (const d of days) {
-      const mine = rows.filter(r => r.date === d.date), keys = new Map();
+      const mine = rows.filter(r => r.date === d.date), keys = new Map(), table = d.cols.length > 0 && d.rows.length > 0;
       const add = (n, name) => { const k = n + '|' + name; if (!keys.has(k)) keys.set(k, { n: String(n), name }); };
-      mine.forEach(r => add(r.n, r.name)); d.rows.forEach(r => add(r.n, r.name));
+      mine.forEach(r => add(r.n, r.name)); d.rows.forEach(r => { if (r.n && r.name) add(r.n, r.name); });
+      if (table) (opt.roster ? onRoll(opt.roster, d.date) : opt.students || []).forEach(s => add(s.n, s.name));
       if (d.closed) { closed += 1; continue; }
-      const items = [], listed = []; let left = false, differs = false, had = 0;
+      const items = [], listed = [], fit = []; let left = false, differs = false, had = 0;
       for (const [k, s] of keys) {
         const own = mine.filter(r => String(r.n) === s.n && r.name === s.name), recs = records(own);
-        const res = check(recs, d.rows.find(r => r.n === s.n && r.name === s.name) || null, d.cols, opt);
+        const row = d.rows.find(r => r.n === s.n && r.name === s.name) || null;
+        const res = row || !table ? check(recs, row, d.cols, opt) : { state: 'list', code: 'NO_STUDENT', text: '나이스 출결 표에서 이 학생을 찾지 못함' };
         // A student left out: nothing of theirs is entered, listed or counted. A day where they have a record in TM or
         // anything in NEIS was not looked at as a whole, so it is never closed.
         if (out.has(k)) { if (recs.length || res.state !== 'none') left = true; continue; }
-        if (res.state === 'list') listed.push({ date: d.date, n: s.n, name: s.name, tm: recs.map(say).join(' + ') || '기록 없음', code: res.code, text: res.text });
-        else if (res.state === 'enter') items.push(Object.assign({ n: s.n, name: s.name, src: src(own) }, res.plan));
+        const tm = recs.map(say).join(' + ') || '입력한 기록 없음';
+        if (res.state === 'list') listed.push({ date: d.date, n: s.n, name: s.name, tm, code: res.code, text: res.text });
+        else if (res.state === 'enter') { items.push(Object.assign({ n: s.n, name: s.name, src: src(own) }, res.plan)); fit.push({ date: d.date, n: s.n, name: s.name, tm, code: 'HELD', text: '나이스에 아직 입력되지 않음', held: true }); }
+        // A record NEIS already holds as TM says is not listed (owner 2026-12-18 「나이스와 맞음 … 이건 다 빼버려」).
         else if (res.state === 'done') { done += 1; had += 1; if (res.loose) differs = true; }
       }
+      d.rows.filter(r => !(r.n && r.name) && (r.close || r.reason || Object.values(r.marks || {}).some(Boolean)))
+        .forEach(r => listed.push({ date: d.date, n: '', name: '', who: r.row + '행', tm: '', code: 'NO_NAME', text: '나이스 출결 표 ' + r.row + '행의 번호나 이름을 읽지 못함' }));
       listed.sort((a, b) => a.n - b.n); items.sort((a, b) => a.n - b.n);
       // 마감: a day before today, with a class that day, nothing listed, nobody left out, and NEIS saying what TM says.
       const past = !!opt.close && !!opt.today && d.date < opt.today && d.cols.length > 0, can = past && !left && !differs;
       const open = !opt.close || can ? '' : !(opt.today && d.date < opt.today) ? 'today' : left ? 'left' : differs ? 'reason' : '';
-      if (listed.length) lines.push(...listed);
+      if (listed.length) lines.push(...listed.concat(fit).sort((a, b) => a.n - b.n));
       else if (items.length) enter.push({ date: d.date, sig: d.sig, items, left, close: can, open });
       else if (can && (had || opt.empty)) shut.push({ date: d.date, sig: d.sig, items: [], left: false, close: true, open: '', why: had ? 'done' : 'empty' });
       if (!listed.length && past && !left && differs) loose.push(d.date);
     }
-    return { lines, enter, shut, done, closed, loose, listedDays: new Set(lines.map(x => x.date)).size };
+    return { lines, enter, shut, done, closed, loose, listedDays: new Set(lines.map(x => x.date)).size, wrong: lines.filter(x => !x.fit && !x.held).length };
   }
   const api = { records, check, month, say, src };
   if (typeof window !== 'undefined') window.TMNeisCheck = api; else globalThis.TMNeisCheck = api;

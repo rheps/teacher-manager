@@ -1066,6 +1066,13 @@ input.att-cell[readonly]{cursor:default}
 .att-mk-dtext p.att-faint{margin-top:2px;font-size:12.5px;line-height:1.5}
 .att-mk-dhead{font-size:13.5px;font-weight:600;color:var(--tm-ink2)}
 .att-mk-link + .att-mk-link{margin-top:6px}
+/* MENU-SCREEN-POPUP-01: the result popups of the main screens. 「AI로 입력」: one block a sentence (its words, what it did,
+   its buttons). 「출결 신고서 만들기」: one line a document made, its window's button at the right end. */
+.att-air-list{max-height:360px}
+.att-air-list .att-resl{margin-top:6px}
+.att-air-note{margin-top:6px}
+.att-air-acts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.att-ov-list > .att-mk-link{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:0}
 .att-mk-rows{display:flex;flex-direction:column}
 .att-mk-row{width:100%;display:grid;grid-template-columns:96px minmax(96px,150px) minmax(112px,160px) minmax(0,1fr) auto;align-items:center;column-gap:12px;min-height:40px;padding:0 16px;border:0;border-bottom:1px solid var(--tm-line);box-shadow:inset 3px 0 0 transparent;background:none;font:inherit;font-size:13.5px;text-align:left;color:var(--tm-ink);cursor:pointer}
 .att-mk-row > *{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

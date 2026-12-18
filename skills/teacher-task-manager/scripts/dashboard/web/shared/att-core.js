@@ -68,6 +68,7 @@
     const students = (res.students || []).map(s => ({
       id: s.id, version: s.version, n: Number(s.number) || 9999, name: String(s.name || ''),
       raw: String(s.label || ((s.number || '') + (s.name || ''))), label: s.number && s.name ? s.number + '번 ' + s.name : spaceLabel(s.label), status: String(s.status || '재적'),
+      statusDate: String(s.statusDate || ''),   // ROSTER-LEFT-DATE-01: the yyyy-mm-dd of a 전출 or 자퇴(퇴학), or ''
       guardian: s.guardian && typeof s.guardian === 'object' ? { relation: String(s.guardian.relation || '') } : null
     })).sort((a, b) => a.n - b.n || (a.label > b.label ? 1 : -1));
     const byId = new Map(students.map(s => [s.id, s]));

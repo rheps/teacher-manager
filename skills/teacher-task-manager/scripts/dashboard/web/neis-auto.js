@@ -39,12 +39,15 @@
     SAVE_UNKNOWN: '저장됐는지 확인하지 못했어요. 나이스 창에서 확인해 주세요.',
     CLOSE: '나이스의 [출결마감]을 누를 수 없어 멈췄어요.',
     CLOSE_UNKNOWN: '마감됐는지 확인하지 못했어요. 다시 누르지 않았어요. 나이스 창에서 확인해 주세요.',
+    TABLE_PART: '나이스 출결 표를 빠짐없이 읽지 못해 멈췄어요. 나이스에는 아무것도 입력하지 않았어요.',
   };
   // An unknown window: what it says is quoted in the sentence that names it. The program pressed nothing in that window;
   // what it pressed before (저장, 출결마감) is told by outcome(). neis_browser gives a DIALOG stop a detail only when it
   // is the words of such a window; without one the sentence does not say what was or was not pressed.
   const why = e => (e && e.code === 'DIALOG' && e.detail ? '나이스에 「' + e.detail.slice(0, 80) + '」 안내 창이 떠서 멈췄어요. 그 창에서는 아무것도 누르지 않았어요. 나이스 창에서 내용을 확인해 주세요.' : WHY[e && e.code] || '끝내지 못하고 멈췄어요.');
   // 12/9(수)는 · 12/7(월)은: the particle follows the last syllable of the last date.
+  // NEIS-ROWS-01: a NEIS row whose 번호 or 성명 was not read is named by its row in the table.
+  const who = x => x.who || x.n + '번 ' + x.name;
   const eun = w => { const c = lastHangul(w); return c >= 0 && c % 28 === 0 ? '는' : '은'; };
 
   // Kept on this PC: the browser picked last, and the four settings. Never the students left out.
@@ -63,6 +66,8 @@
   const least = (a, b) => (a < b ? a : b);
   const long = d => monOf(d) + '월 ' + Number(d.slice(8, 10)) + '일';
   const longW = d => long(d) + '(' + WD[dow(d)] + ')';
+  // NEIS-LOG-01: a kept comparison is named by the local time it started, 20261218-143205-123.
+  const checkId = t => { const z = (n, w) => String(n).padStart(w || 2, '0'); return t.getFullYear() + z(t.getMonth() + 1) + z(t.getDate()) + '-' + z(t.getHours()) + z(t.getMinutes()) + z(t.getSeconds()) + '-' + z(t.getMilliseconds(), 3); };
   const ymEnd = ym => ym + '-' + pad(lastDayOf(Number(ym.slice(0, 4)), Number(ym.slice(5, 7))));
   const ICON = {
     cal: html`<svg class="ns-i" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>`,
@@ -132,6 +137,7 @@
     const [day, setDay] = useState(lastSchool), [wk, setWk] = useState(() => mondayOf(today)), [ym, setYm] = useState(() => today.slice(0, 7));
     const [out, setOut] = useState([]), [pop, setPop] = useState(null), [calYm, setCalYm] = useState(''), [kids, setKids] = useState(null);
     const [st, setSt] = useState({ phase: 'closed', job: {}, browsers: null }), [run, setRun0] = useState(null), [note, setNote] = useState(null);
+    const [past, setPast] = useState(null);   // NEIS-LOG-01: the list of kept results, while its window is open
     const [busy, setBusy] = useState(false), [halting, setHalting] = useState(false);
     const alive = useRef(true), lock = useRef(false), owned = useRef(''), starting = useRef(false), whenBox = useRef(null), now = useRef(null);
     // The run is also kept where an effect of an older draw can read it: such an effect must see the stage of now, or it
@@ -194,6 +200,28 @@
     // From the press on [입력하기] until the program answered, the run cannot be dropped: the job may already be entering.
     const sending = () => !!(now.current && now.current.sending);
     const quit = () => { if (!sending()) back(''); };
+    // NEIS-LOG-01 (owner 2026-12-18 「이거 한 번 하고 나면 저장되게」): every comparison is kept in the account's folder on this PC,
+    // named by the time it started, and written again with the result after entering. A failure to keep never stops the run.
+    const keepLog = (snap, made, result) => {
+      if (!snap || !snap.id || !made) return;
+      const log = { id: snap.id, head: { at: new Date().toISOString(), span: snap.span, close: !!snap.close, lines: made.lines.length, done: made.done || 0, state: result ? (result.stopped ? 'stopped' : 'entered') : 'compared' },
+        span: snap.span, close: !!snap.close, made: { lines: made.lines, done: made.done || 0, closed: made.closed || 0, listedDays: made.listedDays || 0 }, result: result || null };
+      p.call('keep', { log }).catch(() => {});
+    };
+    const openPast = async () => {
+      setPast({ list: null });
+      const o = await p.call('checks', {}).catch(() => null);
+      if (!alive.current) return;
+      setPast({ list: o && Array.isArray(o.checks) ? o.checks : null, failed: !o || !Array.isArray(o.checks) });
+    };
+    const showPast = async id => {
+      const o = await p.call('check', { id }).catch(() => null);
+      if (!alive.current) return;
+      const log = o && o.log;
+      if (!log || !log.made) { setPast(v => Object.assign({}, v, { failed: true })); return; }
+      setPast(null);
+      setRun({ stage: 'done', past: true, snap: { span: log.span || '', close: !!log.close }, made: log.made, none: !log.result, result: log.result || null });
+    };
     const beginRead = async () => {
       if (starting.current || !now.current || now.current.stage !== 'login') return;
       starting.current = true;
@@ -205,7 +233,7 @@
     };
     const go = async () => {
       if (!can || now.current || lock.current) return;
-      const snap = { dates: plan.dates, rows: plan.rows, rowsKey, opt: { both: set.both, out: new Set(out), close: set.close, empty: set.empty, today },
+      const snap = { id: checkId(new Date()), dates: plan.dates, rows: plan.rows, rowsKey, opt: { both: set.both, out: new Set(out), close: set.close, empty: set.empty, today, students: p.students, roster: p.roster },
         head: spanText + ' · ' + whoText + ' · ' + (set.close ? '마감까지' : '저장까지'), span: spanText + ' · ' + whoText, close: set.close, browser: pick };
       setRun({ stage: 'login', snap, opened: false });
       const first = await act('state');
@@ -230,9 +258,12 @@
         if (job.status !== 'done') { back((job.error && job.error.code === 'CANCELLED' ? WHY.CANCELLED : why(job.error)) + ' 나이스에는 아무것도 입력하지 않았어요.'); return; }
         const made = window.TMNeisCheck.month(run.snap.rows, job.result, run.snap.opt), days = made.enter.concat(made.shut).sort((a, b) => (a.date < b.date ? -1 : 1));
         setRun(Object.assign({}, run, days.length ? { stage: 'ask', picks: Object.fromEntries(days.map(d => [d.date, true])) } : { stage: 'done', none: true }, { made, days, read: job.total }));
+        keepLog(run.snap, made, null);
       } else if (stage === 'enter') {
         owned.current = ''; setHalting(false);
-        setRun(Object.assign({}, run, { stage: 'done', result: outcome(job, run.sent, run.snap.close, p.label, today) }));
+        const result = outcome(job, run.sent, run.snap.close, p.label, today);
+        setRun(Object.assign({}, run, { stage: 'done', result }));
+        keepLog(run.snap, run.made, result);
       }
     }, [job.status, job.kind, stage]);
     // The sheet changed after [자동 입력] (↻, a new report): what was compared is no longer what the sheet says.
@@ -313,6 +344,7 @@
           <span class="ns-cks"><label class="ns-ck"><input type="checkbox" checked=${set.empty} onChange=${() => change({ empty: !set.empty })} /><span>출결 기록이 없는 날도 마감하기</span></label></span>` : null)}
       ${row(5, '나이스를 열 브라우저', have.length ? html`<${Chips} label="나이스를 열 브라우저" items=${have.map(b => [b, b])} value=${pick} w=${142} pick=${b => { setWant(b); keep(KEPT, b); setNote(null); }} />`
         : html`<span class="ns-plain ns-amb">${WHY.NO_BROWSER}</span>`)}
+      ${row(6, '지난 결과', html`<button type="button" class="att-btn-quiet" onClick=${openPast}>지난 결과 보기</button>`)}
       ${note ? html`<div class=${'na-note na-' + note.tone} role="alert">${note.text}</div>` : null}
       <div class="ns-foot"><p class="ns-sum" role="status" title=${sumTitle}>${sum}</p><button type="button" class="att-btn" disabled=${!can || busy} onClick=${go}>자동 입력</button></div>
     </section>`;
@@ -332,16 +364,19 @@
         <div class="ns-foot"><p class="ns-sum ns-dim" role="status">${at === 1 ? '로그인하면 저절로 다음으로 넘어가요.' : at === 4 ? (halting ? '입력하던 날의 저장과 확인까지 마치고 멈춰요.' : '나이스 창은 뒤에 두어도 돼요. 창을 닫으면 멈춰요.') : at === 3 ? '아직 나이스에는 아무것도 입력하지 않았어요.' : '나이스 창은 뒤에 두어도 돼요. 창을 닫으면 멈춰요.'}</p>
           <button type="button" class="att-btn-quiet" title=${at === 4 ? '입력하던 날의 저장과 확인까지 마치고 멈춰요.' : null} disabled=${halting || at === 3 || (at !== 1 && !running)} onClick=${halt}>${halting ? '멈추는 중…' : '멈추기'}</button></div></section>`;
     };
-    // The result: the sentence and the list of days that do not fit, as the screen had them.
-    const doneCard = () => {
+    // The result: the sentence and the list of days that do not fit, as the screen had them. NEIS-RESULT-POPUP-01 (owner
+    // 2026-12-18 「자동 입력 버튼 누르고 나서 나오는 결과는 창으로, 팝업 창으로 떠야지」): always a window over the settings, as
+    // the list before entering is; [닫기] goes back to the settings.
+    const doneDlg = () => {
       const made = run.made, res = run.none ? { tone: made.lines.length ? 'warn' : 'ok', text: (made.done ? '출결 기록 ' + made.done + '건은 이미 나이스에 들어 있어요. ' : '') + (made.lines.length ? '입력할 수 있는 날이 없어요. 아래 날짜는 나이스에서 직접 입력해 주세요.' : '나이스에는 아무것도 저장하지 않았어요.') } : run.result;
-      return html`<section class="att-card na-card ns-card ns-run" aria-label="나이스 자동 입력 결과"><div class=${'ns-rh ' + (res.tone === 'ok' ? 'ns-ok' : 'ns-warn')}><b>${run.none ? '입력할 출결이 없어요' : res.stopped ? '중간에 멈췄어요' : '자동 입력을 마쳤어요'}</b><span title=${run.snap.span}>${run.snap.span}</span></div>
+      return html`<div class="att-dlg-ov" onClick=${ev => { if (ev.target === ev.currentTarget) back(''); }}><div class="att-dlg ns-wide" role="dialog" aria-modal="true" aria-labelledby="na-done"><h4 id="na-done">${run.none ? '입력할 출결이 없어요' : res.stopped ? '중간에 멈췄어요' : '자동 입력을 마쳤어요'}</h4>
+        <p class="ns-dsub" title=${run.snap.span}>${run.snap.span}</p>
         <div class=${'na-note na-' + res.tone} role="alert">${res.text}${made && made.closed ? ' 이미 마감한 날 ' + made.closed + '일은 그대로 두었어요.' : ''}</div>
-        ${made && made.lines.length ? html`<div class="na-rows" role="table" aria-label="나이스와 맞지 않는 출결"><div class="na-r na-hd" role="row"><span role="columnheader">날짜</span><span role="columnheader">번호+이름</span><span role="columnheader">TM</span><span role="columnheader">맞지 않는 점</span></div>
-            ${made.lines.map(x => html`<div class="na-r" role="row" key=${x.date + x.n + x.name}><span role="cell">${p.label(x.date)}</span><b role="cell" title=${x.n + '번 ' + x.name}>${x.n + '번 ' + x.name}</b><span role="cell" title=${x.tm}>${x.tm}</span><span role="cell" class="na-warn" title=${x.text}>${x.text}</span></div>`)}</div>
+        ${made && made.lines.length ? html`<div class="ns-lh ns-lh2"><b class="na-warn">${'입력하지 않은 날 ' + made.listedDays + '일'}</b></div>
+          <div class="ns-bad ns-bad-done" role="table" aria-label="나이스와 맞지 않는 출결">${made.lines.map(x => html`<div class="ns-b" role="row" key=${x.date + x.n + x.name + (x.who || '')}><span role="cell">${p.label(x.date)}</span><b role="cell" title=${who(x)}>${who(x)}</b><span role="cell" title=${x.tm || '—'}>${x.tm || '—'}</span><span role="cell" class=${x.held ? '' : 'na-warn'} title=${x.text}>${x.text}</span></div>`)}</div>
           <p class="na-foot">위 날짜는 입력하지 않고 남겨 뒀어요. 나이스에 이미 있는 내용은 바꾸지 않아요. 나이스에 직접 입력하거나 Teacher Manager의 기록을 고쳐서 두 곳의 내용이 같아지면, [자동 입력]을 다시 눌렀을 때 목록에서 사라져요.</p>`
           : made ? html`<p class="na-foot">나이스와 맞지 않는 출결이 없어요.</p>` : null}
-        <div class="ns-foot"><p class="ns-sum ns-dim"></p><button type="button" class="att-btn-quiet" disabled=${busy} onClick=${show}>나이스 창 보기</button><button type="button" class="att-btn-quiet" onClick=${() => back('')}>처음으로</button></div></section>`;
+        <div class="att-ov-foot"><button type="button" class="att-btn-quiet" disabled=${busy} onClick=${show}>나이스 창 보기</button><button type="button" class="att-btn" ref=${focusFirst} onClick=${() => back('')}>닫기</button></div></div></div>`;
     };
     // A job this screen did not start (the window was opened again while one ran): it is shown, and can be stopped.
     const otherCard = () => html`<section class="att-card na-card ns-card ns-run" aria-label="나이스 작업 중"><div class="ns-rh"><b>${job.kind === 'read' ? '나이스와 대조하는 중이에요' : '나이스에 입력하는 중이에요'}</b><span>앞에서 시작한 작업이에요.</span></div>
@@ -367,11 +402,17 @@
           <span class="na-its">${d.items.length ? d.items.map(x => html`<span class="na-i" key=${x.n + x.name} title=${x.both ? '지각과 조퇴가 함께 있어 ' + x.kind + josaRo(x.kind) + ' 입력해요.' : null}><b>${x.n + '번 ' + x.name}</b><span>${x.cat + x.kind}</span><span>${x.kind === '결석' ? '' : x.marks.map(c => c.replace('교시', '')).join('·')}</span><span>${x.reason || '사유 없음'}</span></span>`)
             : html`<span class="na-i ns-only"><span class="att-faint">${d.why === 'done' ? '출결이 이미 나이스에 들어 있어요. 마감만 해요.' : '출결 기록이 없는 날이에요. 마감만 해요.'}</span></span>`}</span></label>`)}</div>
         ${made.lines.length ? html`<div class="ns-lh ns-lh2"><b class="na-warn">${'입력하지 않을 날 ' + made.listedDays + '일'}</b><span class="att-faint">이 날들의 출결은 하나도 입력하지 않아요. 나이스에서 직접 입력해 주세요.</span></div>
-          <div class="ns-bad">${made.lines.map(x => html`<div class="ns-b" key=${x.date + x.n + x.name}><span>${p.label(x.date)}</span><b title=${x.n + '번 ' + x.name}>${x.n + '번 ' + x.name}</b><span title=${x.tm}>${x.tm}</span><span class="na-warn" title=${x.text}>${x.text}</span></div>`)}</div>` : null}
+          <div class="ns-bad">${made.lines.map(x => html`<div class="ns-b" key=${x.date + x.n + x.name + (x.who || '')}><span>${p.label(x.date)}</span><b title=${who(x)}>${who(x)}</b><span title=${x.tm || '—'}>${x.tm || '—'}</span><span class=${x.held ? '' : 'na-warn'} title=${x.text}>${x.text}</span></div>`)}</div>` : null}
         <div class="att-ov-foot"><button type="button" class="att-btn-quiet" ref=${focusFirst} disabled=${wait} onClick=${quit}>취소</button><button type="button" class="att-btn" disabled=${wait || !sel.length} onClick=${enter}>${label}</button></div></div></div>`;
     };
 
-    return html`${run ? (stage === 'done' ? doneCard() : runCard()) : running ? otherCard() : settings()}${kidsDlg}${stage === 'ask' ? askDlg() : null}`;
+    const STATE = { compared: '대조만 함', entered: '입력함', stopped: '중간에 멈춤' };
+    const pastDlg = !past ? null : html`<div class="att-dlg-ov" onClick=${ev => { if (ev.target === ev.currentTarget) setPast(null); }}><div class="att-dlg ns-wide" role="dialog" aria-modal="true" aria-labelledby="ns-past-h"><h4 id="ns-past-h">지난 결과</h4>
+      ${past.failed ? html`<div class="na-note na-warn" role="alert">지난 결과를 읽지 못했어요.</div>` : null}
+      ${!past.list && !past.failed ? html`<p class="ns-dsub">읽는 중…</p>` : past.list && !past.list.length ? html`<p class="ns-dsub">아직 저장된 결과가 없어요.</p>` : null}
+      ${past.list && past.list.length ? html`<div class="ns-bad ns-bad-done">${past.list.map(c => html`<button type="button" class="ns-b ns-past" key=${c.id} disabled=${!!c.broken} onClick=${() => showPast(c.id)}><span>${c.id.slice(4, 6) + '/' + c.id.slice(6, 8) + ' ' + c.id.slice(9, 11) + ':' + c.id.slice(11, 13)}</span><b>${c.broken ? '읽을 수 없음' : STATE[c.state] || ''}</b><span title=${c.span || ''}>${c.span || ''}</span><span class=${c.lines ? 'na-warn' : ''}>${c.broken ? '' : c.lines ? '맞지 않는 출결 ' + c.lines + '건' : '맞지 않는 출결 없음'}</span></button>`)}</div>` : null}
+      <div class="att-ov-foot"><button type="button" class="att-btn" ref=${focusFirst} onClick=${() => setPast(null)}>닫기</button></div></div></div>`;
+    return html`${run && stage !== 'done' ? runCard() : running ? otherCard() : settings()}${kidsDlg}${pastDlg}${stage === 'ask' ? askDlg() : stage === 'done' ? doneDlg() : null}`;
   }
   window.TMNeisAuto = Screen;
 })();

@@ -13,7 +13,7 @@
   const TS = window.TMWire.sort;
   const heads = (cols, sort, set, labels) => labels.map(([k, label, cls]) => window.preact.h(TS.Head, { key: k, sort, k, label, cols, set, cls }));
   const X = TT.Text, C = TT.Core, P = TT.Parts, M = TT.Mine;
-  const { html, Btn, Chip, Card, Empty, Sub, Why, KV, More } = P;
+  const { html, Btn, Chip, Card, Empty, Sub, Why, KV, More, Popup } = P;
   const E = X.exam, DT = X.data;
   const { gradesOf, firstGrade } = TT.PlanParts;
   const field = (label, control) => html`<label class="tt-field"><span>${label}</span>${control}</label>`;
@@ -158,7 +158,8 @@
     const [lock, setLock] = useState(false);
     const [check, setCheck] = useState(null);
     const [fairSort, setFairSort] = useState(null);  // TABLE-SORT-01: null is the list's own order (the most minutes first)
-    const [auto, setAuto] = useState(null);          // { mode, seen }
+    const [auto, setAuto] = useState(null);          // { mode, seen }: the popup 「자동 배정」
+    const [autoBusy, setAutoBusy] = useState(false); // a command of that popup is running
     const [ex, setEx] = useState({ teacher: '', day: '', period: 0 });
     const { exam, day } = c;
     // The checks and the minutes each teacher supervises are the server's: asked again after every change.
@@ -188,8 +189,20 @@
       const done = await p.run('examDuty', { exam: exam.id, id: picked.id, index: seat.index, teacher: t.id, post: t.post, locked: lock }, E.seatSaved, { conflict: E.seatRefused });
       if (done.ok) { setWho(''); setLock(false); }
     };
-    const preview = async () => { const done = await p.query('examPreview', { exam: exam.id, mode: auto.mode }); if (done.ok) setAuto({ ...auto, seen: done.result }); else p.say(p.words(done.error)); };
-    const applyAuto = async () => { const done = await p.run('examAuto', { exam: exam.id, mode: auto.mode, candidate: auto.seen.candidate }, E.autoApplied, { conflict: E.publishRefused }); if (done.ok) setAuto(null); };
+    const preview = async () => {
+      setAutoBusy(true);
+      const done = await p.query('examPreview', { exam: exam.id, mode: auto.mode });
+      setAutoBusy(false);
+      if (done.ok) setAuto({ ...auto, seen: done.result }); else p.say(p.words(done.error));
+    };
+    const applyAuto = async () => {
+      setAutoBusy(true);
+      const done = await p.run('examAuto', { exam: exam.id, mode: auto.mode, candidate: auto.seen.candidate }, E.autoApplied, { conflict: E.publishRefused });
+      setAutoBusy(false);
+      // Applied, or no answer: the popup closes (the window's band then holds [결과 확인]; nothing is sent again).
+      if (done.ok || done.error === 'lost') setAuto(null);
+    };
+    const closeAuto = () => setAuto(null);
     const range = exam.slots.length ? [exam.slots.map(s => s.day).sort()[0], exam.slots.map(s => s.day).sort().pop()] : null;
     // What the check already shows is said without asking the server; a refusal after a clean check is the public timetable.
     const open = () => unfilled.length || issues.some(i => i.blocking);
@@ -210,12 +223,14 @@
     const issueLine = i => { const s = exam.slots.find(x => x.id === i.id); return s ? [C.mdw(s.day), X.period(s.period), X.classShort(s.grade, s.group), i.index != null ? E.seat(i.index) : ''].filter(Boolean).join(' ') : ''; };
     return html`<div class="tt-stage">${examPick(c)}${dayPick(p, c, false)}<${Chip} tone=${exam.edition ? 'ok' : ''}>${E.edition(exam.edition)}<//>
         ${exam.approval ? html`<${Chip}>${E.waiting}<//>` : null}<span class="tt-sp"></span>
-        <${Btn} ground disabled=${p.off || !exam.slots.length} onClick=${() => setAuto(auto ? null : { mode: 'fill', seen: null })}>${E.auto}<//>
+        <${Btn} ground disabled=${p.off || !exam.slots.length} onClick=${() => setAuto({ mode: 'fill', seen: null })}>${E.auto}<//>
         <${Btn} ground disabled=${p.off || !exam.slots.length} onClick=${approve}>${E.approve}<//>
         <${Btn} primary disabled=${p.off || !exam.slots.length} onClick=${publish}>${E.publish}<//></div>
-      ${auto ? html`<${Card} title=${E.auto}><div class="tt-week">${pick(auto.mode, val => setAuto({ mode: val, seen: null }), [['fill', E.autoFill], ['rebuild', E.autoRebuild]])}
-          <span class="tt-sp"></span><${Btn} onClick=${() => setAuto(null)}>${X.cancel}<//><${Btn} disabled=${p.off} onClick=${preview}>${E.autoPreview}<//>
-          <${Btn} disabled=${p.off || !auto.seen?.canApply || auto.seen.issues.some(i => i.blocking)} onClick=${applyAuto}>${E.autoApply}<//></div>
+      ${auto ? html`<${Popup} title=${E.auto} busy=${autoBusy} onClose=${closeAuto}
+        foot=${html`<${Btn} disabled=${autoBusy} onClick=${closeAuto}>${X.cancel}<//>
+          <${Btn} primary disabled=${p.off || autoBusy || !auto.seen?.canApply || auto.seen.issues.some(i => i.blocking)} onClick=${applyAuto}>${E.autoApply}<//>`}>
+        <div class="tt-week">${pick(auto.mode, val => setAuto({ mode: val, seen: null }), [['fill', E.autoFill], ['rebuild', E.autoRebuild]])}
+          <span class="tt-sp"></span><${Btn} disabled=${p.off || autoBusy} onClick=${preview}>${E.autoPreview}<//></div>
         ${auto.seen ? html`<p class="tt-sub">${E.autoSeen(auto.seen.unfilled.length, auto.seen.issues.length)}${auto.seen.canApply ? '' : ' · ' + E.autoNothing}</p>` : null}<//>` : null}
       <div class="tt-cols"><${Card}>
         ${!day ? html`<p class="tt-sub">${E.noDay}</p>` : html`<table class="tt-grid tt-seats"><thead><tr><th></th>${c.groups.map(g => html`<th>${X.classShort(exam.grade, g)}</th>`)}</tr></thead>

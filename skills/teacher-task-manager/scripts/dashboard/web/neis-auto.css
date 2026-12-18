@@ -79,3 +79,9 @@
 .ns-now>i s{width:14px;height:14px;box-sizing:border-box;border:2px solid var(--tm-frame);border-top-color:var(--tm-sub);border-radius:50%;animation:ns-turn 1s linear infinite}@keyframes ns-turn{to{transform:rotate(1turn)}}
 .ns-bar{display:inline-block;vertical-align:middle;margin-right:12px;width:240px;height:8px;border-radius:var(--tm-radius-pill);background:var(--tm-line);overflow:hidden}.ns-bar span{display:block;height:100%;border-radius:var(--tm-radius-pill);background:var(--tm-sub)}
 .ns-run>.na-note{margin:0 18px 14px}
+
+/* NEIS-ROWS-01: on a day with a line, the students whose records fit NEIS, in grey */
+.na-r.ns-fit,.ns-b.ns-fit{color:var(--tm-faint)}.na-r.ns-fit b,.ns-b.ns-fit b{font-weight:500}
+/* NEIS-RESULT-POPUP-01: the result window's list may be longer than the list before entering */
+.ns-bad.ns-bad-done{max-height:min(46vh,420px)}
+.ns-b.ns-past{grid-template-columns:96px 84px minmax(0,1.4fr) minmax(0,1fr);width:100%;background:none;border-left:0;border-right:0;border-bottom:0;text-align:left;font:inherit;color:inherit;cursor:pointer}.ns-b.ns-past:hover{background:var(--tm-fill)}.ns-b.ns-past:first-child{border-top:0}
