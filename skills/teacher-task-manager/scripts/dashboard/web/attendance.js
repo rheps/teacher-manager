@@ -1139,7 +1139,12 @@
       if (WINDOWS[winOf(opts)].tabs.indexOf(k) < 0) { link({ kind: LINK_OF_WINDOW[windowOfTab(k)], tab: k }); return; }
       // NEIS-SOON-01: no screen behind this row yet; the press only says so, and the screen shown stays.
       // An undo that is still offered stays, as explain() keeps it: the press is then only announced.
-      if (!opensScreen(k)) { const say = WEB ? PC_ONLY : T.NEIS_SOON; if (S.toast && S.toast.act) announce(say); else toast(say); return; }
+      // NEIS-INTRO-OFF-01: on a PC the press first opens the row's introduction popup (App's soonIntro); the toast is the
+      // answer when that popup is turned off or cannot open, and on a tablet.
+      if (!opensScreen(k)) {
+        if (!WEB && ref.current.soonIntro && ref.current.soonIntro(k)) return;
+        const say = WEB ? PC_ONLY : T.NEIS_SOON; if (S.toast && S.toast.act) announce(say); else toast(say); return;
+      }
       if (S.tab !== k) {
         // INTRO-POPUP-01: an introduction popup belongs to the screen it opened over. A jump to another screen closes it
         // in the same update, so it is never drawn over the new screen (that screen's own popup opens after it).
@@ -1941,9 +1946,43 @@
     // other, when the window that holds the button is shown). A popup turned off is skipped; neither opens while a note's
     // popup is open (notePop: the row shown in it, '' while no note is open). introShown holds the screen of this visit and
     // the popups it already had.
-    const introShown = useRef({ screen: '', had: [] }), introOff = useRef(null), introAsked = useRef(false);
+    const introShown = useRef({ screen: '', had: [] }), introOff = useRef(null), introAsked = useRef(null);
     const [introTick, setIntroTick] = useState(0);   // the popup looks again once what was turned off has been read
     const [notePop, setNotePop] = useState('');
+    // What was turned off is read once per window; the screen's popup and the 나이스 row's press wait for the same read.
+    const readIntroOff = () => {
+      if (!introAsked.current) introAsked.current = (async () => {
+        let off = 'all';
+        try { const state = await opts.introState(); if (state && Array.isArray(state.off)) off = new Set(state.off.map(String)); } catch (err) { off = 'all'; }
+        introOff.current = off;
+        if (alive.current) setIntroTick(n => n + 1);
+      })();
+      return introAsked.current;
+    };
+    const introNever = tab => () => {
+      introOff.current.add(tab);
+      // The file is this PC's own; a write that fails only means the popup comes again the next time the window opens.
+      try { Promise.resolve(opts.introOff(tab)).catch(() => {}); } catch (err) { /* nothing more to do */ }
+    };
+    // NEIS-INTRO-OFF-01 (owner 2026-12-18 「응」 to 「9번 나이스 팝업을 자동 입력이 꺼진 PC에서도 메뉴를 누르면 뜨게 할까요?」):
+    // where 나이스 자동 입력 is off the 나이스 row still opens no screen (NEIS-SOON-01), but a press opens its popup
+    // (intro.js neis) over the screen shown, on every press until [다시 보지 않기] is pressed for it. Then, and when what was
+    // turned off cannot be read, the press shows the toast again. true: the popup opens (now, or once the read is back).
+    const soonIntro = tab => {
+      const I = window.TMIntro;
+      if (!I || !I.has(tab) || !framed(opts) || typeof opts.introState !== 'function') return false;
+      const off = () => introOff.current === 'all' || introOff.current.has(tab);
+      const open = () => A.current.openDialog({ kind: 'intro', tab, screen: ref.current.S.tab, never: introNever(tab) });
+      if (introOff.current !== null) { if (off()) return false; open(); return true; }
+      readIntroOff().then(() => {
+        if (!alive.current) return;
+        if (!off()) { open(); return; }
+        const S = ref.current.S;
+        if (S.toast && S.toast.act) A.current.announce(T.NEIS_SOON); else A.current.toast(T.NEIS_SOON);
+      });
+      return true;
+    };
+    ref.current.soonIntro = soonIntro;
     useEffect(() => {
       const I = window.TMIntro, note = winOf(opts) === 'note', screen = note ? 'board' : S.tab;
       if (!I || !framed(opts) || typeof opts.introState !== 'function') return;
@@ -1954,26 +1993,12 @@
       if (!queue.length) return;
       // In 출결관리 it waits for the complete read of the year.
       if (S.dialog || (note && notePop) || (winOf(opts) === 'att' && (!D || (W && W.partial)))) return;
-      if (introOff.current === null) {
-        if (introAsked.current) return;
-        introAsked.current = true;
-        (async () => {
-          let off = 'all';
-          try { const state = await opts.introState(); if (state && Array.isArray(state.off)) off = new Set(state.off.map(String)); } catch (err) { off = 'all'; }
-          introOff.current = off;
-          if (alive.current) setIntroTick(n => n + 1);
-        })();
-        return;
-      }
+      if (introOff.current === null) { readIntroOff(); return; }
       if (introOff.current === 'all') return;
       const tab = queue.find(id => introShown.current.had.indexOf(id) < 0 && !introOff.current.has(id));
       if (!tab) return;
       introShown.current.had.push(tab);
-      A.current.openDialog({ kind: 'intro', tab, screen, never: () => {
-        introOff.current.add(tab);
-        // The file is this PC's own; a write that fails only means the popup comes again the next time the window opens.
-        try { Promise.resolve(opts.introOff(tab)).catch(() => {}); } catch (err) { /* nothing more to do */ }
-      } });
+      A.current.openDialog({ kind: 'intro', tab, screen, never: introNever(tab) });
     }, [S.tab, notePop, !!S.dialog, D, introTick]);
 
     // The count goes through the polite live region (SCREENS "Keyboard").
