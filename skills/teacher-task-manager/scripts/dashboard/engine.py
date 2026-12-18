@@ -42,8 +42,11 @@ from brity_bridge.doctor import (
 )
 from brity_bridge.gemini_analyze import check_gemini_key
 from brity_bridge.hotkey import MODIFIER_ORDER, parse_hotkey
-from brity_bridge import ai_cli, ai_cli_setup, ai_provider
+from brity_bridge import ai_cli, ai_cli_setup, ai_provider, own_key_cap
 from brity_bridge.settings import (
+    OWN_KEY_ORIGINS,
+    own_gemini_key_first,
+    own_key_mark,
     AI_PROVIDERS,
     ALL_AI_PROVIDERS,
     CLI_PROVIDERS,
@@ -333,7 +336,8 @@ def set_hotkey_outputs(config_dir: Path, updates) -> dict:
 def ai_view(config_dir: Path) -> dict:
     """What the AI part of the connection screen needs besides the saved settings: each
     company's cached model list with the time it was fetched, the last key check of the saved
-    keys (memory only), and the rough cost table. No key is in it."""
+    keys (memory only), and the rough cost table. No key is in it; of the saved Gemini key only its last four
+    characters are (the 무료 AI 키 card shows them so that the teacher can tell which key is saved)."""
     settings_path = paths.settings_path(Path(config_dir))
     saved = load_settings(settings_path)
     cache = ai_provider.load_model_cache(ai_provider.models_cache_path(settings_path))
@@ -348,7 +352,20 @@ def ai_view(config_dir: Path) -> dict:
             "models": models,
             "fetched_at": entry.get("fetched_at") or "",
             "key_status": ai_provider.cached_key_check(provider, key)[0],
+            # AI-KEY-AUTO-01: whether a key of this company is saved on this PC (a yes or no, never the key).
+            "has_key": bool(str(key or "").strip()),
         }
+        if provider == "gemini":
+            # The cards of AI 연결 (owner 2026-12-16): the saved key's last four characters, so the teacher can tell
+            # which key it is (never more of it), whether [API 키 자동으로 받기] or the key box saved it, and today's
+            # count of requests sent with it (None when the count cannot be read).
+            own = str(key or "").strip()
+            companies[provider].update({
+                "key_tail": own[-4:] if len(own) >= 20 else "",
+                "key_first": own_gemini_key_first(saved),
+                "own_used": own_key_cap.used_today(config_dir) if own else 0,
+                "own_cap": own_key_cap.DAILY,
+            })
         labels = {row["id"]: str(row.get("label") or "") for row in models}
         for model_id in [*labels, getattr(saved, f"{provider}_model", "")]:
             info = ai_provider.price_info(model_id, labels.get(model_id, ""))
@@ -402,6 +419,8 @@ def ai_view(config_dir: Path) -> dict:
         # AI-CLI-01: the two programs the teacher may have installed (names, fixed model list,
         # words for the screen, this process's last [확인]). Nothing is run to build this.
         "cli": ai_cli.view(saved),
+        # AI 연결: the subscription program the card 유료 구독 중인 AI 모델 shows while another card is the chosen AI.
+        "cli_pick": saved.ai_cli_pick if saved.ai_cli_pick in CLI_PROVIDERS else "",
         # AI-CLI-02: a running or just-ended install / sign-in wait, and the daily update box.
         "cli_setup": ai_cli_setup.snapshot(),
         "cli_auto_update": saved.ai_cli_auto_update,
@@ -1365,7 +1384,7 @@ def save_and_verify_messenger(
 
 
 def save_gemini(config_dir: Path, updates: dict, *, push_key=None) -> dict:
-    checked = _checked_updates(updates, AI_FIELDS, "개인 구독 중인 AI 연결")
+    checked = _checked_updates(updates, AI_FIELDS, "AI 연결")
     settings_path = paths.settings_path(Path(config_dir))
     candidate = load_settings(settings_path)
     if "gemini_api_key" in checked and not isinstance(checked["gemini_api_key"], str):
@@ -1397,6 +1416,38 @@ def save_gemini(config_dir: Path, updates: dict, *, push_key=None) -> dict:
                 "detail": ATTENDANCE_SHEET_PUSH_FAILURE,
             }
     return {"saved": True, "sheet_push": sheet_push}
+
+
+def save_own_gemini_key(config_dir: Path, key: str, origin: str) -> dict:
+    """AI-KEY-AUTO-01: save a Gemini key Google just accepted, with where it came from ("auto": [API 키 자동으로
+    받기], "paste": the key box of AI 연결), in one write. The same scoped save as save_gemini; it replaces the key
+    that was saved. The origin and its mark say that this very key came by one of the two ways."""
+    key = str(key or "").strip()
+    if origin not in OWN_KEY_ORIGINS or not key or not ai_provider.key_sendable(key):
+        raise ValueError("Gemini API 키 모양이 올바르지 않아요")
+    settings_path = paths.settings_path(Path(config_dir))
+    candidate = load_settings(settings_path)
+    checked = {"gemini_api_key": key}
+    changed_keys = apply_ai_updates(candidate, checked)
+    candidate.gemini_key_origin = origin
+    candidate.gemini_key_mark = own_key_mark(key)
+    save_and_verify_messenger(
+        config_dir, candidate, {**ai_write_scope(checked), "gemini_key_origin": None, "gemini_key_mark": None},
+        operation="gemini_save",
+    )
+    forget_model_lists(config_dir, changed_keys)
+    return {"saved": True}
+
+
+def save_ai_cli_pick(config_dir: Path, provider: str) -> dict:
+    """The subscription program last chosen in the card 유료 구독 중인 AI 모델 of AI 연결; remembered on this PC only.
+    It is not the chosen AI (ai_provider is): it only says which program that card shows."""
+    if provider not in CLI_PROVIDERS:
+        raise ValueError("구독 중인 AI 선택이 올바르지 않아요")
+    candidate = load_settings(paths.settings_path(Path(config_dir)))
+    candidate.ai_cli_pick = provider
+    save_and_verify_messenger(config_dir, candidate, {"ai_cli_pick": None}, operation="gemini_save")
+    return {"saved": True}
 
 
 GOOGLE_PERMISSION_CHECK_MESSAGE = (

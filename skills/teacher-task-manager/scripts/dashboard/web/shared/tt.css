@@ -1,0 +1,291 @@
+/* 수업 시간표 관리 (TT-REBUILD-01). The window frame, the left menu, the read time and the page width are the .att-win
+   rules of attendance.css; this file styles what is inside. Colours are the --tm-* tokens of app.css only (DESIGN-01).
+   Buttons: BTN-SURFACE-01 (grey on a white card, white on the grey ground, one dark blue a screen) and BTN-SIZE-01. */
+.tt-app { color:var(--tm-ink); word-break:keep-all; overflow-wrap:anywhere; font-size:14px; line-height:1.5; }
+.tt-app * { box-sizing:border-box; }
+.tt-app :focus-visible { outline:2px solid var(--tm-blue); outline-offset:1px; }
+/* Short row names: the grid needs the room (agent choice, design 4). */
+.tt-app .att-menu:not(.att-menu-rail) { width:264px; }
+.tt-app .att-menu-row.tt-menu-off { color:var(--tm-ghost); }
+.tt-app .att-menu-row.tt-menu-off .att-menu-ic { stroke:var(--tm-ghost); }
+.tt-app .att-menu-row.tt-menu-off:hover { background:none; }
+/* A person with every role has five groups and nineteen rows: the rows get lower before the menu has to scroll. */
+@media (max-height:1010px) {
+  .tt-app .att-menu:not(.att-menu-rail) .att-menu-row { height:34px; }
+  .tt-app .att-menu:not(.att-menu-rail) .att-menu-grp { margin-top:4px; }
+}
+@media (max-height:880px) {
+  .tt-app .att-menu:not(.att-menu-rail) .att-menu-row { height:31px; }
+  .tt-app .att-menu:not(.att-menu-rail) .att-menu-grp { margin-top:2px; }
+}
+.tt-body > * + * { margin-top:12px; }
+.tt-loading { margin:0; padding:48px 10px; text-align:center; color:var(--tm-sub); }
+.tt-band .tt-btn + .tt-btn { margin-left:0; }
+
+/* cards */
+.tt-card { background:var(--tm-white); border:1px solid var(--tm-line); border-radius:var(--tm-radius-lg); padding:16px 18px; min-width:0; }
+.tt-h3 { margin:0 0 10px; font-size:15px; font-weight:700; line-height:1.4; display:flex; align-items:center; gap:8px; white-space:nowrap; }
+.tt-h3 small { font-weight:500; color:var(--tm-sub); font-size:13px; }
+.tt-empty { padding:30px 18px; }
+.tt-empty b { font-weight:600; }
+.tt-big { display:block; font-size:16px; font-weight:700; }
+.tt-sp { margin-left:auto; }
+.tt-sub { color:var(--tm-sub); font-size:13px; }
+p.tt-sub { margin:6px 0 0; }
+.tt-legend { margin-top:8px; }
+.tt-warnl { color:var(--tm-amber-text); font-size:13px; font-weight:600; }
+.tt-why { margin:-2px 0 0; color:var(--tm-sub); font-size:12.5px; line-height:1.45; }
+.tt-why.warn { margin:8px 0 0; color:var(--tm-amber-text); font-size:13px; font-weight:600; }
+.tt-line { height:1px; background:var(--tm-line); margin:12px 0; }
+.tt-rowline { display:flex; align-items:center; flex-wrap:wrap; gap:6px 10px; }
+.tt-link { padding:0; border:0; background:none; font:inherit; font-size:13px; font-weight:600; color:var(--tm-blue-deep); white-space:nowrap; cursor:pointer; text-align:left; }
+.tt-link:hover { text-decoration:underline; }
+
+/* buttons */
+.tt-btn { display:inline-flex; align-items:center; justify-content:center; flex:none; height:var(--tm-btn-h); padding:0 var(--tm-btn-px);
+  border:1px solid var(--tm-frame); border-radius:var(--tm-btn-r); background:var(--tm-fill); color:var(--tm-ink2);
+  font:inherit; font-size:var(--tm-btn-fs); font-weight:var(--tm-btn-fw); line-height:var(--tm-btn-lh); white-space:nowrap; cursor:pointer; }
+.tt-btn.ground { background:var(--tm-white); color:var(--tm-ink); }
+.tt-btn.primary { background:var(--tm-blue); border-color:transparent; color:var(--tm-white); font-weight:700; }
+.tt-btn:hover:enabled { filter:brightness(.97); }
+/* TABLET-PC-PAGES-02: a button that is the school PC's, on a tablet's page only. */
+.tt-btn[aria-disabled="true"] { color:var(--tm-faint); cursor:default; }
+.tt-btn.primary:hover:enabled { filter:brightness(.95); }
+.tt-btn:disabled { color:var(--tm-faint); cursor:default; }
+.tt-btn.primary:disabled { background:var(--tm-blue-line); color:var(--tm-white); }
+.tt-acts { display:flex; flex-direction:column; gap:8px; }
+.tt-acts.row { flex-direction:row; margin-top:12px; }
+.tt-rowb { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:8px; margin-top:10px; }
+.tt-rowb:empty { display:none; }
+
+/* chips: grey = not settled, amber = something to do, green = confirmed now */
+.tt-chip { display:inline-flex; align-items:center; flex:none; height:22px; padding:0 9px; border-radius:var(--tm-radius-pill);
+  background:var(--tm-fill); color:var(--tm-sub); font-size:12.5px; font-weight:600; white-space:nowrap; }
+.tt-chip.ok { background:var(--tm-green-soft); color:var(--tm-green-text); }
+.tt-chip.warn { background:var(--tm-amber-soft); color:var(--tm-amber-text); }
+
+/* the line that says which timetable is on screen, and the week header */
+.tt-stage { display:flex; align-items:center; flex-wrap:wrap; gap:8px; font-size:13.5px; color:var(--tm-ink2); }
+.tt-week { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px; }
+.tt-week > b { font-size:16px; white-space:nowrap; }
+.tt-week2 { margin-top:-2px; }
+.tt-week2 > b { font-size:14px; }
+.tt-select, .tt-input { height:30px; padding:0 10px; border:1px solid var(--tm-frame); border-radius:var(--tm-radius-md); background:var(--tm-white);
+  color:var(--tm-ink); font:inherit; font-size:13.5px; min-width:0; max-width:100%; }
+.tt-select { min-width:120px; cursor:pointer; }
+.tt-input { width:100%; }
+.tt-field { display:grid; gap:5px; margin-top:10px; font-size:13px; color:var(--tm-sub); }
+.tt-check { display:flex; align-items:center; flex-wrap:wrap; gap:4px 8px; padding:5px 0; font-size:13.5px; cursor:pointer; }
+.tt-check input { width:16px; height:16px; margin:0; flex:none; accent-color:var(--tm-blue); }
+.tt-check.off { color:var(--tm-faint); cursor:default; }
+.tt-check .tt-sub { flex-basis:100%; padding-left:24px; font-size:12.5px; }
+
+/* the week grid */
+.tt-grid { width:100%; border-collapse:separate; border-spacing:0; table-layout:fixed; font-size:13px; }
+.tt-grid th { height:30px; padding:0; font-weight:600; color:var(--tm-sub); font-size:12.5px; border-bottom:1px solid var(--tm-line); white-space:nowrap; text-align:center; }
+.tt-grid th.tdy { color:var(--tm-blue-deep); }
+.tt-grid th:first-child, .tt-grid td.ph { width:54px; }
+.tt-grid td { height:50px; padding:0; border-bottom:1px solid var(--tm-line); border-left:1px solid var(--tm-line); vertical-align:top; }
+.tt-grid td.ph { border-left:0; vertical-align:middle; text-align:center; color:var(--tm-sub); font-size:12.5px; line-height:1.3; }
+.tt-grid td.ph i { display:block; font-style:normal; font-size:11px; color:var(--tm-faint); }
+.tt-grid tbody tr:last-child td { border-bottom:0; }
+.tt-grid.sm td { height:42px; }
+.tt-cell { position:relative; display:block; width:100%; height:100%; min-height:50px; padding:5px 8px; border:0; background:none; color:inherit;
+  font:inherit; line-height:1.35; text-align:left; }
+.tt-grid.sm .tt-cell { min-height:42px; padding:3px 8px; }
+button.tt-cell { cursor:pointer; }
+button.tt-cell:hover { background:var(--tm-surface); }
+.tt-grid :focus-visible { outline-offset:-2px; }
+.tt-cell b { display:block; font-size:13.5px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.tt-cell span { display:block; color:var(--tm-sub); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.tt-grid td.today { background:var(--tm-surface); }
+.tt-grid td.pick { background:var(--tm-blue-soft); box-shadow:inset 0 0 0 2px var(--tm-blue); }
+.tt-grid td.pick button.tt-cell:hover { background:none; }
+/* changed = a blue bar at the left and the word 바뀜; an overlap is amber with its reason in words; never the same mark */
+.tt-grid td.chg { box-shadow:inset 3px 0 0 var(--tm-blue); }
+.tt-grid td.pick.chg { box-shadow:inset 0 0 0 2px var(--tm-blue); }
+.tt-grid td.need { background:var(--tm-amber-soft); }
+.tt-grid td.need span { color:var(--tm-amber-text); font-weight:600; }
+.tt-grid td.can { background:var(--tm-green-soft); }
+.tt-grid td.can button.tt-cell:hover { background:var(--tm-green-line); }
+.tt-grid td.past b, .tt-grid td.past span { color:var(--tm-faint); }
+.tt-grid td.cant b { color:var(--tm-faint); font-weight:600; }
+.tt-grid td.cant span { color:var(--tm-faint); }
+.tt-grid td.duty { background:repeating-linear-gradient(135deg, var(--tm-surface) 0 6px, var(--tm-white) 6px 12px); }
+.tt-grid td.hol { background:var(--tm-fill); color:var(--tm-faint); font-size:12px; vertical-align:middle; text-align:center; }
+.tt-grid td.booked b { color:var(--tm-sub); font-weight:600; }
+.tt-grid td.mineb { background:var(--tm-blue-soft); }
+.tt-grid td.free button.tt-cell:hover { background:var(--tm-blue-soft); }
+.tt-grid .lunch td { height:20px; padding:0; text-align:center; vertical-align:middle; color:var(--tm-faint); font-size:11.5px; background:var(--tm-surface); }
+.tt-tg { position:absolute; right:5px; bottom:5px; padding:0 5px; border-radius:var(--tm-radius-pill); background:var(--tm-fill); color:var(--tm-sub);
+  font-style:normal; font-size:10.5px; font-weight:700; line-height:16px; }
+.tt-tg.b { background:var(--tm-blue-soft); color:var(--tm-blue-deep); }
+.tt-tg.a { background:var(--tm-white); color:var(--tm-amber-text); border:1px solid var(--tm-amber-line); line-height:14px; }
+.tt-tg.g { background:var(--tm-green-soft); color:var(--tm-green-text); }
+.tt-cell:has(.tt-tg) span { padding-right:44px; }
+.tt-cell:has(.tt-tg):not(:has(span)) b { padding-right:44px; }
+
+/* centre + right panel: the grid stays, the chosen lesson opens at the right */
+.tt-cols { display:grid; grid-template-columns:minmax(0,1fr) 300px; gap:12px; align-items:start; }
+.tt-cols > .tt-card { margin-top:0; }
+.tt-side { position:sticky; top:0; }
+.tt-side .tt-h3 { margin-bottom:6px; }
+.tt-side * + .tt-acts { margin-top:12px; }
+.tt-kv { display:grid; grid-template-columns:max-content minmax(0,1fr); gap:4px 12px; margin:8px 0 12px; font-size:13.5px; }
+.tt-kv dt { color:var(--tm-sub); white-space:nowrap; }
+.tt-kv dd { margin:0; min-width:0; }
+.tt-ba { width:100%; border-collapse:collapse; font-size:13px; margin:6px 0 4px; }
+.tt-ba th { padding:5px 6px; text-align:left; font-weight:600; color:var(--tm-sub); font-size:12.5px; border-bottom:1px solid var(--tm-line); white-space:nowrap; }
+.tt-ba td { padding:6px; border-bottom:1px solid var(--tm-line); white-space:nowrap; }
+.tt-ba td:first-child { color:var(--tm-sub); white-space:normal; }
+.tt-ba td.new { font-weight:700; }
+@container (max-width:780px) {
+  .tt-cols { grid-template-columns:minmax(0,1fr); }
+  .tt-side { position:static; }
+}
+
+/* forms and tables of the planning pages */
+.tt-okl { margin:8px 0 0; color:var(--tm-green-text); font-size:13px; font-weight:600; }
+.tt-lrow { display:flex; align-items:center; flex-wrap:wrap; gap:4px 10px; padding:9px 0; border-top:1px solid var(--tm-line); }
+.tt-h3 + .tt-lrow, .tt-week + .tt-lrow, .tt-card > .tt-lrow:first-child { border-top:0; padding-top:2px; }
+.tt-lrow:last-child { padding-bottom:0; }
+.tt-lrow > b { white-space:nowrap; }
+.tt-inline { display:flex; gap:6px; }
+.tt-inline > * { min-width:0; }
+.tt-inline > .tt-select { flex:none; min-width:84px; }
+.tt-input.tt-date { width:auto; flex:none; }
+.tt-input.tt-num { width:90px; }
+.tt-input.tt-why-box { width:min(100%, 320px); }
+.tt-select.tt-short { min-width:84px; }
+.tt-two { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px 24px; align-items:start; margin-top:12px; }
+.tt-two.top { margin-top:0; }
+.tt-ba.num td:not(:first-child):not(.l), .tt-ba.num th:not(:first-child):not(.l) { text-align:right; }
+.tt-ba td.nm { color:var(--tm-ink); font-weight:700; }
+.tt-ba tr.dim td { color:var(--tm-faint); }
+.tt-ba.wide td:first-child { white-space:nowrap; }
+.tt-ba td.wrap { white-space:normal; }
+.tt-held { margin:14px 0 2px; }
+.tt-else { margin-top:10px; }
+@container (max-width:780px) { .tt-two { grid-template-columns:minmax(0,1fr); } }
+
+/* 시간표 편성 */
+.tt-steps { display:grid; grid-template-columns:repeat(5, minmax(0,1fr)); gap:8px; }
+.tt-step { padding:9px 12px; border:1px solid var(--tm-line); border-radius:10px; background:var(--tm-white); white-space:nowrap; overflow:hidden; }
+.tt-step.now { border-color:var(--tm-blue); box-shadow:0 0 0 1px var(--tm-blue); }
+.tt-step .n { display:block; font-size:12px; font-weight:600; color:var(--tm-sub); }
+.tt-step.done .n { color:var(--tm-green-text); }
+.tt-step b { display:block; margin-top:1px; }
+.tt-step .tt-sub { display:block; overflow:hidden; text-overflow:ellipsis; }
+.tt-form { display:grid; grid-template-columns:96px auto; gap:10px 14px; align-items:center; justify-content:start; margin-bottom:14px; }
+.tt-form > label { font-weight:600; color:var(--tm-ink2); white-space:nowrap; }
+.tt-radios { display:flex; gap:16px; }
+.tt-radio { display:inline-flex; align-items:center; gap:6px; white-space:nowrap; cursor:pointer; }
+.tt-radio input { width:16px; height:16px; margin:0; accent-color:var(--tm-blue); }
+.tt-rowb.left { justify-content:flex-start; }
+.tt-input.tt-mini { width:62px; flex:none; }
+.tt-input.tt-time { width:100%; min-width:92px; padding:0 6px; }
+.tt-input.tt-name { width:150px; flex:1 1 90px; min-width:0; }
+.tt-bells { table-layout:fixed; }
+.tt-bells th:first-child, .tt-bells td:first-child { width:48px; }
+.tt-bells td { padding:5px 3px; }
+.tt-two.cards > .tt-card { margin-top:0; }
+p.tt-sub.first { margin-top:0; margin-bottom:10px; }
+.tt-fields { display:grid; grid-template-columns:repeat(auto-fit, minmax(160px, 1fr)); gap:0 12px; }
+.tt-dform .tt-field { margin-top:8px; }
+.tt-area { width:100%; margin-top:8px; padding:8px 10px; border:1px solid var(--tm-frame); border-radius:var(--tm-radius-md); background:var(--tm-white); color:var(--tm-ink);
+  font:inherit; font-size:13.5px; resize:vertical; }
+.tt-demand td, .tt-demand th { text-align:right; }
+.tt-demand td.nm, .tt-demand th:first-child, .tt-demand .l { text-align:left; }
+.tt-demand tr.tt-foot td { font-weight:700; color:var(--tm-ink2); border-bottom:0; }
+.tt-demand tr.tt-inrow > td { padding:0 0 4px; border-bottom:0; white-space:normal; text-align:left; }
+.tt-hours { min-width:34px; height:26px; padding:0 8px; border:1px solid var(--tm-line); border-radius:7px; background:var(--tm-white); color:var(--tm-ink); font:inherit; font-weight:600; cursor:pointer; }
+.tt-hours:hover, .tt-hours.on { border-color:var(--tm-blue); background:var(--tm-blue-soft); color:var(--tm-blue-deep); }
+.tt-hours.over { border-color:var(--tm-amber-line); background:var(--tm-amber-soft); color:var(--tm-amber-text); }
+.tt-pool { display:flex; flex-wrap:wrap; gap:6px; }
+.tt-poolitem { display:inline-flex; align-items:center; gap:8px; height:30px; padding:0 11px; border:1px solid var(--tm-line); border-radius:var(--tm-radius-md); background:var(--tm-white);
+  color:var(--tm-ink); font:inherit; font-size:13px; white-space:nowrap; cursor:pointer; }
+.tt-poolitem:hover { border-color:var(--tm-blue-line); }
+.tt-poolitem.on { border-color:var(--tm-blue); background:var(--tm-blue-soft); font-weight:700; }
+.tt-poolitem i { font-style:normal; font-size:12.5px; font-weight:500; color:var(--tm-sub); }
+.tt-tiles { display:grid; grid-template-columns:repeat(4, minmax(0,1fr)); gap:10px; margin:10px 0; }
+.tt-tile { padding:10px 12px; border:1px solid var(--tm-line); border-radius:10px; }
+.tt-tile b { display:block; font-size:20px; }
+.tt-tile span { color:var(--tm-sub); font-size:12.5px; white-space:nowrap; }
+
+/* 다음 수업 */
+.tt-nextline { display:flex; align-items:center; flex-wrap:wrap; gap:6px 18px; }
+.tt-nextbig { font-size:19px; font-weight:700; white-space:nowrap; }
+
+/* a row that opens under itself */
+.tt-entry + .tt-entry { border-top:1px solid var(--tm-line); }
+.tt-row { display:flex; align-items:center; flex-wrap:wrap; gap:4px 10px; width:100%; padding:10px 0; border:0; background:none; color:inherit;
+  font:inherit; text-align:left; cursor:pointer; }
+.tt-h3 + .tt-entry > .tt-row, .tt-card > .tt-entry:first-child > .tt-row { padding-top:2px; }
+.tt-entry:last-child:not(.open) > .tt-row { padding-bottom:0; }
+.tt-row:hover .tt-row-t { color:var(--tm-blue-deep); }
+.tt-row b { white-space:nowrap; font-weight:700; }
+.tt-row.un b, .tt-row.un .tt-row-t { font-weight:800; }
+.tt-row .tt-sub { white-space:nowrap; }
+.tt-car { flex:none; width:7px; height:7px; margin:0 4px 0 2px; border:solid var(--tm-faint); border-width:0 1.500px 1.500px 0; transform:rotate(-45deg); }
+.tt-row[aria-expanded="true"] .tt-car { transform:rotate(45deg); margin-bottom:3px; }
+.tt-open { margin:0 0 10px; padding:12px 14px; border:1px solid var(--tm-line); border-radius:10px; background:var(--tm-surface); }
+.tt-open .tt-ba { margin-top:0; }
+.tt-open .tt-kv { margin-top:0; }
+
+/* pages of ten */
+.tt-pages { display:flex; align-items:center; justify-content:center; gap:4px; margin-top:12px; }
+.tt-pages button { min-width:30px; height:30px; padding:0 6px; border:0; border-radius:var(--tm-radius-md); background:none; color:var(--tm-ink2);
+  font:inherit; font-size:13px; font-weight:600; cursor:pointer; }
+.tt-pages button.word { color:var(--tm-sub); }
+.tt-pages button.arrow { font-size:18px; line-height:1; }
+.tt-pages button:disabled { color:var(--tm-ghost); cursor:default; }
+.tt-pages button[aria-current="page"] { background:var(--tm-blue-soft); color:var(--tm-blue-deep); }
+/* LIST-PAGE-02: on a touch screen the pager's buttons are a finger's size (40px, text 14px, as attendance.css); the arrows keep 18px. */
+@media (pointer: coarse) {
+  .tt-pages button { min-width:40px; height:40px; font-size:14px; }
+  .tt-pages button.arrow { font-size:18px; }
+}
+
+/* the ⋮ menu */
+.tt-more { position:relative; display:inline-flex; }
+.tt-pop { position:absolute; right:0; top:34px; z-index:20; min-width:180px; padding:5px; border-radius:10px; background:var(--tm-white); box-shadow:var(--tm-shadow-pop); }
+.tt-pop button { display:flex; align-items:center; width:100%; height:34px; padding:0 12px; border:0; border-radius:7px; background:none; color:var(--tm-ink);
+  font:inherit; font-size:13.5px; white-space:nowrap; text-align:left; cursor:pointer; }
+.tt-pop button:hover { background:var(--tm-fill); }
+.tt-pop button.off { color:var(--tm-faint); }
+.tt-pop-line { height:1px; margin:5px 6px; background:var(--tm-line); }
+
+/* the practice page of scripts/timetable-dev: the window under a thin bar */
+.tt-lab { margin:0; background:var(--tm-window); }
+.tt-lab-bar { position:fixed; left:0; right:0; top:0; z-index:100; height:40px; display:flex; align-items:center; gap:10px; padding:0 14px;
+  background:var(--tm-ink); color:var(--tm-white); font-size:13px; }
+.tt-lab-bar select { height:28px; font:inherit; }
+.tt-lab-bar button { height:28px; padding:0 12px; font:inherit; cursor:pointer; }
+.tt-lab.barred .att-win.att-overlay { top:40px; }
+
+/* 시험감독 · 학교 자료 */
+.tt-link.cur { color:var(--tm-ink); font-weight:700; }
+.tt-grid td.none { background:var(--tm-surface); }
+.tt-seats td { height:auto; vertical-align:top; }
+.tt-seats div.tt-cell { height:auto; min-height:50px; padding:6px 8px; }
+.tt-seat { display:block; width:100%; margin-top:4px; padding:3px 8px; border:1px solid var(--tm-frame); border-radius:8px; background:var(--tm-fill); color:var(--tm-ink2);
+  font:inherit; font-size:12.5px; font-weight:600; text-align:left; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; cursor:pointer; }
+.tt-seat:hover { border-color:var(--tm-blue-line); }
+.tt-seat.on { background:var(--tm-blue-soft); border-color:var(--tm-blue); color:var(--tm-blue-deep); }
+.tt-seat.need { background:var(--tm-amber-soft); border-color:var(--tm-amber-line); color:var(--tm-amber-text); }
+.tt-seat:focus-visible { outline:2px solid var(--tm-blue); outline-offset:1px; }
+textarea.tt-area { width:100%; height:auto; min-height:96px; padding:8px 10px; line-height:1.5; resize:vertical; }
+
+/* 선택 과목 반 · 나이스에서 가져오기 */
+.tt-rowx { display:flex; align-items:center; gap:6px; }
+.tt-rowx > .tt-row { flex:1 1 auto; width:auto; min-width:0; }
+.tt-picks { display:flex; flex-wrap:wrap; gap:4px 16px; margin:6px 0 10px; }
+.tt-picks > span { font-size:13px; white-space:nowrap; }
+.tt-picks > .tt-check { margin:0; }
+.tt-fields > p.wide { grid-column:1 / -1; margin:0; }
+.tt-neis td { vertical-align:middle; }
+.tt-neis tr.dim td { color:var(--tm-faint); }
+.tt-neis .tt-select { height:28px; }
+/* A label with its own field never parts from it when a row wraps (ONE-LINE-01); a grey line over a card. */
+.tt-pair { display:inline-flex; align-items:center; gap:8px; white-space:nowrap; }
+p.tt-sub.tt-above { margin:0 2px 10px; }

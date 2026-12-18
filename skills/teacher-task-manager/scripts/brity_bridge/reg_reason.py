@@ -60,6 +60,8 @@ _PAUSE_REASONS = frozenset({
     "cli-login", "cli-missing", "cli-updating", "cli-unchecked", "cli-unverified",
     # NOTE-AI-KEYS-01: through the server's key (note_ai_server): the day's counts, or this PC is signed out.
     "server-daily-limit", "key-daily-limit", "key-refused", "signed-out",
+    # OWN-KEY-CAP-01: the day's cap on requests with the teacher's own key.
+    "own-key-daily-limit", "own-key-count-unread",
 })
 
 _PROMPT = """당신은 학교 선생님이 쓰는 프로그램이 쪽지에서 뽑은 일정·할 일을 Google Calendar·Google Tasks에 등록하다가, 등록하지 못했거나 결과를 확인하지 못한 줄마다 선생님이 읽을 이유 설명을 씁니다. 아래 [사실]에 적힌 것만 근거로 씁니다.

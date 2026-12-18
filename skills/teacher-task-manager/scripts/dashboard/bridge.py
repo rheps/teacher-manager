@@ -48,9 +48,11 @@ from brity_bridge import (
 )
 from brity_bridge.settings import load_settings
 from dashboard import account_settings_sync
+from dashboard import ai_key_auto
 from dashboard import attendance_ai
 from dashboard import engine
 from dashboard import external_url
+from dashboard import neis_auto
 from dashboard import problem_guidance
 from dashboard import server_session
 from dashboard import tool_windows
@@ -86,12 +88,6 @@ _SCREEN_FAILURES = {
     "apply_all": "이 컴퓨터 설정을 저장하고 적용하지 못했어요.",
     "choose_attachment_folder": "첨부파일 폴더를 열지 못했어요.",
     "check_attachment_folder": "첨부파일 폴더 상태를 확인하지 못했어요.",
-    "attendance_chat_status": "학급 단체톡 상태를 확인하지 못했어요.",
-    "attendance_chat_spaces": "학급 단체톡 목록을 가져오지 못했어요.",
-    "attendance_chat_start": "학생들과 채팅을 시작하지 못했어요.",
-    "open_attendance_chat": "Google Chat을 열지 못했어요.",
-    "student_chat_connect_status": "학생 연결 상태를 읽지 못했어요.",
-    "student_chat_connect_resolve": "확인한 결과를 저장하지 못했어요.",
     "computer_status": "이 컴퓨터의 준비 상태를 확인하지 못했어요.",
     "google_status": "Google 연결 상태를 확인하지 못했어요.",
     "list_calendars": "캘린더 목록을 가져오지 못했어요.",
@@ -587,11 +583,18 @@ _SESSION_GLOBAL = _SESSION_TRANSITIONS | frozenset({
     "capture_card_images", "save_card_images",
     # NEIS-SAVE-01: the month the page drew, saved where the teacher chooses; no account data is read.
     "neis_save", "neis_open_folder",
+    # LINK-QR-ZIP-01: the QR pictures the page drew, saved as one ZIP where the teacher chooses; no account data is read.
+    "link_qr_save",
+    # NEIS-AUTO-01: the program's own NEIS window. The rows come from the page; no account data of this PC is read or written,
+    # but for SHEET-NEIS-COL-01: which student-days it entered, in neis-entered.json of the signed-in account's folder.
+    "neis_auto",
     # WIN-TOOL-01: opening, fronting and closing this program's own windows; no account data is read or written.
     "open_tool_window", "tool_window_start", "close_tool_window", "close_tool_windows", "focus_home_window",
 })
 # AI-SHOWN-01: progress token of a running [AI로 입력] press -> "Claude (opus)" (memory only).
 _AI_INPUT_LABELS: dict[str, str] = {}
+# NEIS-AUTO-01: the one NEIS window of this program; it closes on a confirmed sign-out, as the document pane's sign-in ends.
+_NEIS = neis_auto.NeisAuto()
 
 _SESSION_EMPTY_READS = frozenset({
     "read_profile", "read_grid", "get_messenger_settings",
@@ -612,13 +615,19 @@ _SESSION_READS = _SESSION_EMPTY_READS | frozenset({
     # W13: reads the note's record and what is registered for it on the server; this PC's copy may take a newer
     # record. Nothing is registered or removed.
     "capture_note_check",
-    "home_checks", "attendance_chat_status", "attendance_chat_spaces",
+    "home_checks",
     "list_calendars", "list_tasklists", "google_target_statuses", "verify_google_target_candidate",
     "verify_gemini_key", "ai_check_key", "ai_cli_check", "ai_state",
     # AI-CLI-02: installing a program and waiting for its own sign-in touch no Google account data.
     "ai_cli_install", "ai_cli_install_status", "ai_cli_install_cancel", "ai_cli_programs", "ai_cli_update",
-    "ai_cli_login", "ai_cli_switch_account", "ai_cli_login_status", "ai_cli_login_cancel", "capture_summary_start", "capture_summary_status", "probe_hotkey", "check_attachment_folder", "choose_attachment_folder",
-    "open_attendance_chat", "student_chat_connect_status", "student_chat_connect_progress",
+    "ai_cli_login", "ai_cli_switch_account", "ai_cli_login_status", "ai_cli_login_cancel",
+    # AI-KEY-AUTO-01: the start opens a browser window and returns; the one write (the key) is made by the
+    # background run under account_sessions.work with the token of the press.
+    "ai_key_auto_start", "ai_key_auto_status", "ai_key_auto_cancel",
+    # The key box of AI 연결 asks Google first (no lock is held while it does) and then saves under the same work lock;
+    # the program remembered for the card 유료 구독 중인 AI 모델 is one small local write under that lock.
+    "ai_key_paste_save", "ai_cli_pick_set",
+    "capture_summary_start", "capture_summary_status", "probe_hotkey", "check_attachment_folder", "choose_attachment_folder",
     # Their writes run on the server under this account's session, so they take no local write
     # lock. The account token is still compared before and after the call.
     "data_call", "attendance_ai_input",
@@ -637,9 +646,11 @@ _SESSION_READS = _SESSION_EMPTY_READS | frozenset({
     # ACCT-SYNC-01: the state of the account-settings pass (memory and one small file of its own), the
     # start of one real read, and the one-time notice put away. The pass itself is fenced by the account token.
     "account_settings_status", "account_settings_retry", "account_settings_notice_seen",
-    # LINK-PROMO-01: whether this PC already asked, in this account's folder, about the report app links (one small
-    # file of its own), and the 담임여부 answer of the profile; nothing on the server.
-    "link_promo_state", "link_promo_asked",
+    # INTRO-POPUP-01: which menus' first-visit popups were turned off on this PC in this account's folder (one small
+    # file of its own); nothing on the server.
+    "intro_state", "intro_off",
+    # FAMILY-NOTICE-01: the 알림장 draft of this account on this PC (one small file).
+    "family_draft_read", "family_draft_write",
 })
 
 
@@ -647,7 +658,7 @@ _SESSION_READS = _SESSION_EMPTY_READS | frozenset({
 # open-browser actions, or local-storage recovery belong in this set.
 _CONTINUABLE_READS = frozenset({
     "google_status", "gws_login_status", "list_calendars", "list_tasklists",
-    "google_target_statuses", "attendance_chat_status", "attendance_chat_spaces",
+    "google_target_statuses",
 })
 
 
@@ -676,9 +687,7 @@ def _can_continue_read(name, error, transport_pending=False):
 # and generation. Writes and calls without an id keep their own check.
 # The attendance-tab reads and the Home check join the same mechanism (2026-09-28).
 _AUTH_BATCH_ARG = {"list_calendars": 0, "list_tasklists": 0, "google_target_statuses": 1,
-                   "attendance_chat_status": 0,
-                   "attendance_chat_spaces": 0, "home_checks": 0,
-                   "student_chat_connect_status": 0}
+                   "home_checks": 0}
 
 
 def _auth_batch_id(name, args, kwargs):
@@ -696,13 +705,15 @@ def _auth_batch_id(name, args, kwargs):
 #   .CoreWebView2.CallDevToolsProtocolMethodAsync("Page.captureScreenshot", json)
 # The pictures exist only in memory: nothing is written to disk and no byte of a picture is logged.
 # A failure raises CardCaptureError; the page then draws the card itself (attendance.js ncDraw).
+_LINK_QR_MAX = 400                   # QR pictures in one ZIP (a class's students and parents, with room)
 _CARD_MAX_CLIPS = 9                  # pages of one notice (attendance.js NC_MAX_PAGES)
 _CARD_MAX_SIDE_CSS = 4200.0          # one page of the card, in CSS px
 _CARD_MAX_PICTURE_BYTES = 6 * 1024 * 1024
 _CARD_REPLY_SECONDS = 20.0
 _CARD_COVER_LINGER_SECONDS = 0.3     # the page needs a frame or two to draw its normal view again
 _CARD_PNG = b"\x89PNG\r\n\x1a\n"
-_NOTICE_SEND_ROUTES = ("/v1/data/chat/send-notice-image", "/v1/data/chat/send-guardian-image", "/v1/data/chat/send-student-image")
+# GCHAT-REMOVE-01 (owner 2026-12-17): the Google Chat picture sends are gone, so no route is a notice send now.
+_NOTICE_SEND_ROUTES = ()
 
 
 class CardCaptureError(RuntimeError):
@@ -1042,6 +1053,9 @@ class BridgeDeps:
     # ACCT-SYNC-01: fn -> None runs one account-settings pass; the default is a daemon thread.
     settings_sync_runner: object = None
     voice_typing_presser: object = None       # () -> {"sent": bool, ...} (VOICE-WINH-01)
+    # AI-KEY-AUTO-01: (url, verify, save, current, report) -> ai_key_auto.Deps; a check opens no browser and
+    # shows no notice window.
+    ai_key_auto_deps: object = None
 
 
 class Api:
@@ -1728,116 +1742,6 @@ class Api:
 
 
     @guarded
-    def open_attendance_chat(self):
-        """Open Chat with the account signed in to the server (P6: no local Google tool)."""
-        state = account_sessions.read_state(self._account_root)
-        if not self._server_session_usable(state):
-            raise ScreenSafeError("Google 계정으로 먼저 로그인해 주세요.")
-        account = state.get("account") or ""
-        # A bare authuser falls back to the browser's default account (LOGIN-23).
-        return self._open_external_url(
-            external_url.with_google_account("https://chat.google.com/", account)
-        )
-
-
-    def _chat_data(self, route, body):
-        _account, call = self._bound_server_call()
-        reply = call(route, body)
-        if reply.get("status") != 200 or not isinstance(reply.get("body"), dict):
-            if not reply.get("status") or reply.get("status", 0) >= 500:
-                # The client already exhausted the safe-read budget. Record a failed observation,
-                # never an approval/logout instruction and never another outer retry loop.
-                raise recovery.RetryableOperationError("CHAT_STATUS_UNAVAILABLE", "Google Chat 확인하지 못했어요")
-            raise ScreenSafeError("Google Chat 확인하지 못했어요")
-        return reply["body"]
-
-    @guarded
-    def attendance_chat_status(self, batch=""):
-        value = self._chat_data("/v1/data/chat/status", {})
-        space = value.get("classSpace") or value.get("savedClassSpace") or {}
-        return {**value, "class_space_id": space.get("name", ""), "class_space_name": space.get("displayName", ""),
-                "read_failed": value.get("connected") is None}
-
-
-    CHAT_SPACES_LOCK_WAIT_SECONDS = 60.0
-
-    @guarded
-    def attendance_chat_spaces(self, batch=""):
-        value = self._chat_data("/v1/data/chat/status", {})
-        if value.get("connected") is False:
-            raise ScreenSafeError("Google 권한을 다시 승인해 주세요.")
-        if value.get("groupState") in {"unverified", "denied"}:
-            raise ScreenSafeError("학급 단체톡 확인하지 못했어요")
-        space = value.get("classSpace")
-        return [space] if space else []
-
-
-    @guarded
-    def attendance_chat_start(self, expected_count=0, group_text="", personal_text="", keys=None, use_existing_room=False, preview_token=""):
-        if not preview_token:
-            raise ScreenSafeError("미리보기")
-        return self._chat_data("/v1/data/chat/send", {"previewToken": preview_token})
-
-    # ---- 학생과 Chat 처음 연결하기 (2026-10-29) ---------------------------------
-    @guarded
-    def student_chat_connect_status(self, batch=""):
-        from dashboard import central_chat
-        value = self._chat_data("/v1/data/read", {})
-        roster = [{"name": x.get("name", ""), "number": str(x.get("number", "")), "combined": str(x.get("number", "")) + x.get("name", ""), "email": x.get("email", "")}
-                  for x in value.get("students", []) if x.get("status") == "재적"]
-        records = {x["id"][2:]: x for x in value.get("greetings", []) if x["id"].startswith("p_")}
-        records = {key: dict(row) for key, row in records.items()}
-        effects = {x["id"]: x for x in value.get("effects", [])}
-        now_ms = datetime.fromisoformat(value["serverNow"].replace("Z", "+00:00")).timestamp() * 1000
-        for record in records.values():
-            effect = effects.get(record.get("effectId"), {})
-            if (effect.get("phase") == "CLAIMED" and effect.get("leaseUntil", 0) > now_ms) or (effect.get("phase") == "DISPATCHED_OR_UNKNOWN" and now_ms - datetime.fromisoformat(effect["admittedAt"].replace("Z", "+00:00")).timestamp() * 1000 < 600000):
-                record["state"] = "pending"
-        summary = central_chat.scc_summarize(roster, records)
-        summary["pending"] = sum(1 for row in summary["unknown"] if records.get(row["key"], {}).get("state") == "pending")
-        summary["unknown"] = [row for row in summary["unknown"] if records.get(row["key"], {}).get("state") != "pending"]
-        by_key = {central_chat.scc_email_key(x.get("email", "")): x["id"] for x in value.get("students", []) if x.get("email")}
-        for row in summary["fixed"] + summary["targets"]:
-            row["studentId"] = by_key.get(row["key"], "")
-        doc = value.get("yearDoc") or {}
-        group_text, personal_text = central_chat.class_greeting_defaults({"담임학년": doc.get("grade"), "담임반": doc.get("classNumber")})
-        space = doc.get("classSpace") or {}
-        class_key = "c_" + hashlib.sha256(json.dumps([space.get("name", "")], ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
-        greeting = next((x for x in value.get("greetings", []) if x["id"] == class_key), {})
-        greeting = dict(greeting)
-        effect = effects.get(greeting.get("effectId"), {})
-        if (effect.get("phase") == "CLAIMED" and effect.get("leaseUntil", 0) > now_ms) or (effect.get("phase") == "DISPATCHED_OR_UNKNOWN" and now_ms - datetime.fromisoformat(effect["admittedAt"].replace("Z", "+00:00")).timestamp() * 1000 < 600000):
-            greeting["state"] = "pending"
-        return {**summary, "greeting": personal_text, "group_text": group_text, "personal_text": personal_text,
-                "member_count": summary["total"], "min": 2, "max": 49,
-                "class_greeting": {"space": space.get("name", ""), "state": greeting.get("state", "")}}
-
-    @guarded
-    def student_chat_connect_progress(self):
-        done, total = getattr(self, "_student_connect_progress", (0, 0))
-        return {"done": done, "total": total}
-
-
-    @guarded
-    def student_chat_connect_resolve(self, key="", received=False):
-        value = self._chat_data("/v1/data/read", {})
-        records = value.get("greetings", [])
-        if key == "__class__":
-            space = (value.get("yearDoc") or {}).get("classSpace") or {}
-            wanted = "c_" + hashlib.sha256(json.dumps([space.get("name", "")], ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
-        else:
-            wanted = "p_" + str(key)
-        record = next((x for x in records if x["id"] == wanted), {})
-        effect = next((x for x in value.get("effects", []) if x["id"] == record.get("effectId")), None)
-        if not effect:
-            raise ScreenSafeError("전달됐는지 모르는 메시지")
-        versions = []
-        for ref in effect["targetRefs"]:
-            col, ident = ref.split("/")[-2:]
-            versions.append(next((x["version"] for x in value.get(col, []) if x["id"] == ident), None))
-        return self._chat_data("/v1/data/effects/" + effect["id"] + "/decide", {"year": value["year"], "choice": "sent" if received else "not-sent", "versions": versions})
-
-    @guarded
     def computer_status(self):
         return engine.computer_readiness()
 
@@ -2219,6 +2123,126 @@ class Api:
         """Cached model lists, fetch times, last key checks and rough costs. No network, no key."""
         return engine.ai_view(self._config_dir)
 
+    # AI-KEY-AUTO-01 (owner 2026-12-16): [API 키 자동으로 받기]. The start returns at once; the watch runs on a
+    # background thread (dashboard/ai_key_auto.py) and the screen asks for its state. The key never reaches the
+    # screen: it goes from the clipboard to Google's check and to the personal Gemini key save.
+    def _ai_key_auto_view(self, job: dict) -> dict:
+        made = {key: job.get(key) for key in ("phase", "code", "closed", "reported", "seen", "started") if key in job}
+        if made.get("phase") not in ai_key_auto.RUNNING:
+            made["ai"] = engine.ai_view(self._config_dir)   # whether a key is saved and its last check; no key
+        return made
+
+    @guarded
+    def ai_key_auto_start(self):
+        state = account_sessions.read_state(self._account_root)
+        token = self._session_context.observed
+        account = str(state.get("account") or "")
+        if state.get("phase") != "active" or not account or not token or not token[0]:
+            raise ScreenSafeError("Google 계정으로 먼저 로그인해 주세요.")
+        config_dir = self._config_dir
+        url = ai_key_auto.KEY_PAGE
+        try:
+            # The key page in the account signed in to Teacher Manager, through the account chooser (LOGIN-23).
+            url = external_url.with_google_account(url, account)
+        except ValueError:
+            pass
+
+        def current() -> bool:
+            try:
+                return account_sessions.token(self._account_root) == token
+            except account_sessions.AccountSessionError:
+                return False
+
+        def verify(key: str) -> str:
+            return str(engine.check_ai_key(config_dir, "gemini", key, transport=self._deps.gemini_transport)["status"])
+
+        def save(key: str) -> None:
+            # The scoped save of the key box of AI 연결, with the key's origin ("auto"), under this
+            # account's work lock. It is in no synced section (D11), so no settings pass is asked for.
+            with account_sessions.work(self._account_root, expected_token=token, timeout=self._session_timeout()):
+                engine.save_own_gemini_key(config_dir, key, "auto")
+
+        def report(code: str, detail: str) -> bool:
+            return self._report_ai_key_auto(config_dir, code, detail)
+
+        injected = self._deps.ai_key_auto_deps
+        deps = injected(url, verify, save, current, report) if injected else ai_key_auto.Deps(
+            url=url, verify=verify, save=save, current=current, report=report,
+            open_window=lambda address: ai_key_auto.open_key_window(address, fallback_open=self._open_external_url))
+        return self._ai_key_auto_view(ai_key_auto.start(tuple(token), deps))
+
+    @guarded
+    def ai_key_auto_status(self, seen=False):
+        # `seen`: the screen drew how the run ended, so a later visit is not shown it again as its own result.
+        return self._ai_key_auto_view(ai_key_auto.status(tuple(self._session_context.observed or ()), seen is True))
+
+    @guarded
+    def ai_key_paste_save(self, key):
+        """The key box of AI 연결 (owner 2026-12-16): the key the teacher pasted is checked with Google and, only when Google
+        accepts it, saved by the same save as the received key (origin "paste"). The key comes from the screen and
+        never goes back to it; it is not logged or reported. One check, nothing repeated."""
+        state = account_sessions.read_state(self._account_root)
+        token = self._session_context.observed
+        if state.get("phase") != "active" or not state.get("account") or not token or not token[0]:
+            raise ScreenSafeError("Google 계정으로 먼저 로그인해 주세요.")
+        if ai_key_auto.running(tuple(token)):
+            return {"saved": False, "code": "auto-running"}
+        key = key.strip() if isinstance(key, str) else ""
+        if not key:
+            return {"saved": False, "code": "empty"}
+        if not ai_key_auto.key_shaped(key):
+            return {"saved": False, "code": "shape"}   # cannot be a key: nothing was sent
+        config_dir = self._config_dir
+        answer = str(engine.check_ai_key(config_dir, "gemini", key, transport=self._deps.gemini_transport)["status"])
+        if answer in ("invalid", "forbidden"):
+            return {"saved": False, "code": "verify-invalid"}
+        if answer != "ok":
+            return {"saved": False, "code": "verify-unknown"}
+        try:
+            with account_sessions.work(self._account_root, expected_token=token, timeout=self._session_timeout()):
+                engine.save_own_gemini_key(config_dir, key, "paste")
+        except account_sessions.AccountSessionError:
+            raise
+        except Exception:  # noqa: BLE001 - nothing of the error is kept: it may name the value
+            return {"saved": False, "code": "save-failed"}
+        return {"saved": True, "code": "", "ai": engine.ai_view(config_dir)}
+
+    @guarded
+    def ai_cli_pick_set(self, provider):
+        """AI 연결: the subscription program last chosen in the card 유료 구독 중인 AI 모델; kept on this PC only."""
+        token = self._session_context.observed
+        if provider not in engine.CLI_PROVIDERS:
+            raise ScreenSafeError("구독 중인 AI 선택이 올바르지 않아요.")
+        with account_sessions.work(self._account_root, expected_token=token, timeout=self._session_timeout()):
+            engine.save_ai_cli_pick(self._config_dir, provider)
+        return {"saved": True, "pick": provider}
+
+    @guarded
+    def ai_key_auto_cancel(self):
+        return self._ai_key_auto_view(ai_key_auto.cancel(tuple(self._session_context.observed or ())))
+
+    def _report_ai_key_auto(self, config_dir, code: str, detail: str = "") -> bool:
+        """A step code, a few counts, the app version and the Windows version; nothing else: no account, no teacher,
+        no key, no text of the page. Off when the error-report switch of 동작 설정 is off. Best effort.
+        True when the report was kept for sending (kept is not delivered)."""
+        try:
+            if not load_settings(paths.settings_path(config_dir)).error_reports_enabled:
+                return False
+            windows = self._deps.windows_version or platform.version
+            issue = recovery.UserIssue(
+                state="failed", operation="ai_key_auto", title="", message="", change_status="", actions=(),
+                diagnostic_id=str(uuid.uuid4()))
+            made = error_reports.build_report(
+                issue, app_version=version.APP_VERSION, windows_version=str(windows() or ""), account="", teacher={},
+                kind="ai-key-auto", code=str(code or "")[:64], error_chain="",
+                detail=re.sub(r"[^a-z0-9 -]", "", str(detail or ""))[:200])
+            if not error_reports.enqueue(config_dir, made):
+                return False
+            self._start_error_report_flush()
+            return True
+        except Exception:  # noqa: BLE001 - a report never stops the screen
+            return False
+
     @guarded
     def probe_hotkey(self, text):
         return {
@@ -2233,10 +2257,14 @@ class Api:
     # The Home board of captured messages (owner 2026-11-20). Both reads stay on this PC:
     # capture_view makes every label, date and state, so the screen only draws them.
     @guarded
-    def capture_board_page(self, page=1, page_size=10):
+    def capture_board_page(self, page=1, page_size=10, outlined=False, sort="", descending=None, query=""):
+        # NOTE-BOARD-01: the board's order and search are made over every note before the page is cut (capture_view).
         return self._local_read(
             "capture_board_page", "경기도교육청 Brity messenger 쪽지 기록을 읽지 못했어요.",
-            lambda: capture_view.board_page(self._config_dir, int(page), int(page_size)),
+            lambda: capture_view.board_page(
+                self._config_dir, int(page), int(page_size), outlined is True,
+                sort=str(sort or ""), descending=descending if isinstance(descending, bool) else None,
+                query=str(query or "")[:80]),
         )
 
     @guarded
@@ -3096,32 +3124,58 @@ class Api:
         self._settings_sync_kick(force_read=True)
         return self._account_settings_view(account_sessions.read_state(self._account_root))
 
-    # LINK-PROMO-01 (owner 2026-12-11): the first time a homeroom teacher opens 출결관리, the window offers the report
-    # app links once. This PC remembers in the account's folder that it asked (the window also stays quiet once
-    # every link that can go by Chat has gone).
-    _LINK_PROMO_FILE = "link-promo.json"
+    # LINK-PROMO-GONE-01 (owner 2026-12-18): the 「담임 선생님이신가요?」 offer is gone, and with it link_promo_state and
+    # link_promo_asked. A `link-promo.json` an earlier version wrote in the account's folder is left where it is.
+
+    # INTRO-POPUP-01 (owner 2026-12-15): every menu of the two tool windows has a first-visit popup with
+    # [다시 보지 않기]. This PC remembers, in the account's folder, which menus' popups were turned off; nothing on
+    # the server. The menu ids are the tabs of attendance.js that have a picture (web/intro.js).
+    # INTRO-VIDEO-01 (owner 2026-12-18): the popups of web/intro.js, each with a video: 기본 설정 ai, hotkeyout, behavior,
+    # school; 출결관리 rec, rep, mkrep, neis; 도우미 board, merge; 학부모 알림장 lnk. original, summary and record are gone: a
+    # file that still names them is read without them.
+    _INTRO_FILE = "intro-popups.json"
+    _INTRO_TABS = ("ai", "hotkeyout", "behavior", "school", "rec", "rep", "mkrep", "neis", "board", "merge", "lnk")
+    # The two tool windows share this Api and each call runs on its own thread: one writer at a time.
+    _INTRO_LOCK = threading.Lock()
+
+    def _intro_off_saved(self):
+        """{menu id: when it was turned off}. Raises OSError / ValueError when the file cannot be read as that."""
+        path = Path(self._config_dir) / self._INTRO_FILE
+        if not path.exists():
+            return {}
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        off = saved.get("off") if isinstance(saved, dict) else None
+        if not isinstance(off, dict):
+            raise ValueError("intro-popups.json has another shape")
+        return {str(key): str(value) for key, value in off.items() if key in self._INTRO_TABS}
 
     @guarded
-    def link_promo_state(self):
-        """{"homeroom": the profile's 담임여부 is 예, "asked": this PC already asked in this account's folder}.
-        A file that cannot be looked at counts as asked: a read failure never brings the popup back."""
+    def intro_state(self):
+        """{"off": [menu ids whose popup was turned off on this PC in this account's folder]}.
+        A file that cannot be read turns every popup off: a read failure never brings a popup back."""
         try:
-            homeroom = engine.read_profile_values(self._config_dir).get("담임여부") == "예"
+            return {"off": sorted(self._intro_off_saved())}
         except (OSError, ValueError):
-            homeroom = False
-        try:
-            asked = (Path(self._config_dir) / self._LINK_PROMO_FILE).exists()
-        except OSError:
-            asked = True
-        return {"homeroom": homeroom, "asked": asked}
+            return {"off": list(self._INTRO_TABS)}
 
     @guarded
-    def link_promo_asked(self):
-        """The popup was shown (or every link had already gone): it is not shown again in this account's folder."""
+    def intro_off(self, tab):
+        """[다시 보지 않기]: this menu's popup is not shown again in this account's folder on this PC."""
         from brity_bridge import atomic_io
-        atomic_io.atomic_write_text(Path(self._config_dir) / self._LINK_PROMO_FILE,
-                                    json.dumps({"askedAt": datetime.now().astimezone().isoformat(timespec="seconds")}) + "\n")
-        return {"asked": True}
+        tab = str(tab or "")
+        if tab not in self._INTRO_TABS:
+            return {"saved": False}
+        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        with self._INTRO_LOCK:
+            try:
+                off = self._intro_off_saved()
+            except (OSError, ValueError):
+                # The unreadable file already counted as "all off" (intro_state); it stays that way, readable from now on.
+                off = {key: now for key in self._INTRO_TABS}
+            off[tab] = off.get(tab) or now
+            atomic_io.atomic_write_text(Path(self._config_dir) / self._INTRO_FILE,
+                                        json.dumps({"off": off}, ensure_ascii=False, sort_keys=True) + "\n")
+        return {"off": sorted(off), "saved": True}
 
     @guarded
     def account_settings_notice_seen(self):
@@ -3140,6 +3194,7 @@ class Api:
         # 출결 신고서 만들기 document pane survives a restart. That sign-in must not outlive a confirmed Teacher Manager
         # sign-out or a change of account (ACCT-01), so the cookies of the shared profile go here. Best effort: a
         # failure leaves the pane signed in and never stops the sign-out.
+        threading.Thread(target=_NEIS.close, name="neis-close", daemon=True).start()
         try:
             import webview
             for window in list(getattr(webview, "windows", None) or []):
@@ -3533,6 +3588,56 @@ class Api:
         return _record_attendance_ui_event(self._account_root, payload)
 
 
+    # FAMILY-NOTICE-01 (owner 2026-12-15): the 알림장 the teacher is making is kept on this PC, in the account's folder,
+    # until it is sent: which items are ticked, the lines taken out, the edited words and marks, and the request id of a
+    # send that has started (written before the request leaves, C7). Nothing of it is on the server.
+    _FAMILY_DRAFT_FILE = "family-notice-draft.json"
+    _FAMILY_DRAFT_MAX = 2 * 1024 * 1024
+    _FAMILY_LOCK = threading.Lock()
+
+    @guarded
+    def family_draft_read(self):
+        """{"state": "none"} | {"state": "saved", "draft": {...}} | {"state": "unreadable"} (the file is left alone)."""
+        path = Path(self._config_dir) / self._FAMILY_DRAFT_FILE
+        if not path.exists():
+            return {"state": "none"}
+        try:
+            draft = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(draft, dict) or not isinstance(draft.get("rev"), int):
+                raise ValueError("another shape")
+        except (OSError, ValueError):
+            return {"state": "unreadable"}
+        return {"state": "saved", "draft": draft}
+
+    @guarded
+    def family_draft_write(self, draft, rev=0):
+        """Saves the draft when `rev` is the saved one's (two windows never overwrite each other):
+        {"saved": True, "rev": n} | {"saved": False, "why": "stale" | "unreadable" | "invalid" | "failed"}."""
+        from brity_bridge import atomic_io
+        if not isinstance(draft, dict) or not isinstance(rev, int):
+            return {"saved": False, "why": "invalid"}
+        path = Path(self._config_dir) / self._FAMILY_DRAFT_FILE
+        with self._FAMILY_LOCK:
+            saved_rev = 0
+            if path.exists():
+                try:
+                    saved = json.loads(path.read_text(encoding="utf-8"))
+                    saved_rev = saved["rev"] if isinstance(saved, dict) and isinstance(saved.get("rev"), int) else None
+                except (OSError, ValueError):
+                    saved_rev = None
+                if saved_rev is None:
+                    return {"saved": False, "why": "unreadable"}   # never written over (C7)
+            if saved_rev != rev:
+                return {"saved": False, "why": "stale"}
+            body = json.dumps({**draft, "rev": rev + 1}, ensure_ascii=False)
+            if len(body.encode("utf-8")) > self._FAMILY_DRAFT_MAX:
+                return {"saved": False, "why": "invalid"}
+            try:
+                atomic_io.atomic_write_text(path, body + "\n")
+            except OSError:
+                return {"saved": False, "why": "failed"}
+        return {"saved": True, "rev": rev + 1}
+
     @guarded
     def daily_notices(self, today=""):
         """CHAT-IMAGE-01: the notices of today out of the saved 종합 정리 of the notes read today, with what
@@ -3698,6 +3803,62 @@ class Api:
         return {"saved": True, "name": path.name}
 
     @guarded
+    def link_qr_save(self, name="", files=None):
+        """LINK-QR-ZIP-01 (owner 2026-12-18): QR 코드 내려받기 of the app link screen.
+
+        The page drew one PNG for each chosen link ({"name": "2학년 3반 1번 김민준 학부모.png", "png": base64});
+        this packs them unchanged into one ZIP (stored, UTF-8 names) where the teacher chooses.
+        {"saved": n}; 0 when she closed the dialog. Only the chosen file is written (a temporary file beside
+        it is replaced or removed); nothing is logged.
+        """
+        import base64
+        import webview
+        import zipfile
+        failed = "QR 코드를 내려받지 못했어요."
+        if not isinstance(files, list) or not 1 <= len(files) <= _LINK_QR_MAX:
+            raise ScreenSafeError(failed)
+        pictures, used = [], set()
+        for value in files:
+            entry = value if isinstance(value, dict) else {}
+            label = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", str(entry.get("name") or ""))[:120].strip()
+            try:
+                data = base64.b64decode(entry.get("png"), validate=True) if isinstance(entry.get("png"), str) else b""
+            except ValueError:
+                data = b""
+            if (not data.startswith(b"\x89PNG\r\n\x1a\n") or len(data) > 2 * 1024 * 1024
+                    or not label.lower().endswith(".png") or len(label) < 5 or label.casefold() in used):
+                raise ScreenSafeError(failed)
+            used.add(label.casefold())
+            pictures.append((label, data))
+        asking = tool_windows.calling_window(webview)   # WIN-TOOL-01: the window that asked, not the first one
+        if asking is None:
+            raise ScreenSafeError("저장할 창을 확인하지 못했어요.")
+        stem = re.sub(r'[<>:"/\\|?*\x00-\x1f]', " ", str(name or ""))[:120].strip().rstrip(".") or "출결 신고 앱 QR 코드"
+        selected = asking.create_file_dialog(webview.FileDialog.SAVE, save_filename=stem + ".zip", file_types=("ZIP (*.zip)",))
+        if not selected:
+            return {"saved": 0}
+        path = Path(selected if isinstance(selected, str) else selected[0])
+        if path.suffix.lower() != ".zip":
+            path = path.with_name(path.name + ".zip")
+        try:
+            with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".zip", delete=False) as temporary:
+                temp_path = Path(temporary.name)
+            try:
+                # zipfile marks a name that is not ASCII as UTF-8 (general purpose bit 11), so Explorer shows the Korean names.
+                with zipfile.ZipFile(temp_path, "w", zipfile.ZIP_STORED) as packed:
+                    for label, data in pictures:
+                        packed.writestr(label, data)
+                os.replace(temp_path, path)
+            finally:
+                temp_path.unlink(missing_ok=True)
+        except PermissionError as error:
+            raise ScreenSafeError("그 자리에 저장하지 못했어요. 같은 이름의 파일이 다른 프로그램에서 열려 있으면 닫고, "
+                                  "아니면 다른 곳을 골라 주세요.") from error
+        except OSError as error:
+            raise ScreenSafeError("파일을 저장하지 못했어요. 다른 곳을 골라 주세요.") from error
+        return {"saved": len(pictures), "name": path.name}
+
+    @guarded
     def voice_typing_press(self):
         """VOICE-WINH-01 (owner 2026-12-04): the microphone button of the attendance AI box.
 
@@ -3742,6 +3903,37 @@ class Api:
         return voice_typing_win.press_print()
 
     @guarded
+    def neis_auto(self, action="state", args=None):
+        """NEIS-AUTO-01: state | open | read | enter | cancel | entered. A stop comes back as {"error": {code, detail}} with the state;
+        the screen has the sentence for each code. 출결마감 is not an action of its own: enter closes a day only when that
+        day carries close=True (the teacher chose 「마감까지 하기」) and is before today (neis_auto.enter).
+        SHEET-NEIS-COL-01: enter writes each saved day into the folder of the account that pressed it (fixed at the
+        press; a sign-out closes the NEIS window and its job), and entered answers {"entered": rows} from the folder of
+        the account asking, or {"entered": None} when the file could not be read (unknown, never empty)."""
+        if not neis_auto.available(self._account_root):
+            return {"available": False}
+        args, error = args if isinstance(args, dict) else {}, None
+        folder = self._config_dir
+        if action == "entered":
+            try:
+                return {"available": True, "entered": neis_auto.entered(folder)}
+            except (OSError, ValueError):
+                return {"available": True, "entered": None}
+        try:
+            if action == "open":
+                _NEIS.open(self._account_root, str(args.get("browser") or ""))
+            elif action == "read":
+                _NEIS.read(list(args.get("days") or []), str(args.get("grade") or ""), str(args.get("cls") or ""))
+            elif action == "enter":
+                _NEIS.enter(list(args.get("days") or []), str(args.get("grade") or ""), str(args.get("cls") or ""),
+                            saved=lambda date, items: neis_auto.record(folder, date, items))
+            elif action == "cancel":
+                _NEIS.cancel()
+        except neis_auto.NeisError as caught:
+            error = {"code": caught.code, "detail": caught.detail[:200]}
+        return {"available": True, "error": error, **_NEIS.state()}
+
+    @guarded
     def neis_open_folder(self):
         """NEIS-SAVE-01 [폴더 열기]: Explorer on the folder of the file this window just saved, with it selected."""
         path = getattr(self, "_neis_saved", None)
@@ -3776,8 +3968,6 @@ class Api:
 
         filename = {
             "login": "google-login.html",
-            "setup": "attendance-first-setup.html",
-            "chat": "google-chat-space.html",
         }.get(kind) if isinstance(kind, str) else None
         if filename is None:
             raise ScreenSafeError("열 수 있는 방법 안내를 확인해 주세요.")

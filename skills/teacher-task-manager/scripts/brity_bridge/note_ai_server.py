@@ -24,9 +24,17 @@ import threading
 import time
 from pathlib import Path
 
-from brity_bridge import ai_provider
+from brity_bridge import ai_provider, own_key_cap
 
 FEATURE = "note-ai-keys"
+# OWN-AI-ONLY-01 (owner 2026-12-16: 「본인거 무조건쓰게해 … 모든 사람들이 자기 거 쓰게 하려고」): every teacher uses
+# their own AI for the note jobs (요약정리, Calendar·Tasks 등록, 등록 못 한 이유). This PC no longer sends a note job
+# through the keys the server holds (the owner's or a school's): sender() answers None and covers() answers False, so
+# a Gemini job goes out with the key saved on this PC or, without one, is not sent and ends by the existing
+# "AI is not connected" words. Nothing is sent through the server after a refusal of the own key or after its daily
+# cap either. The server's route and the transport below stay as they are; True here sends through them again.
+# The attendance AI input (출결 AI 입력) is another path and is not changed by this.
+SERVER_KEYS_USED = False
 ROUTE = "/v1/data/ai/note-gemini"
 PURPOSES = ("summary", "register")
 # One /v1/me answer is used this long by a sending path before it is read again.
@@ -120,7 +128,10 @@ def _last(account: str, fresh: bool) -> dict | None:
 def covers(config_dir, purpose: str):
     """Whether the server holds this job's key, from the last /v1/me answer this program read for the account (no
     request; the read paths use this, BOARD-01). True, False, or None when nothing was read. A PC that is not signed
-    in is not covered (False): nothing can be sent through the server from it."""
+    in is not covered (False): nothing can be sent through the server from it.
+    OWN-AI-ONLY-01: False for every job, because this PC does not send note jobs through the server's keys."""
+    if not SERVER_KEYS_USED:
+        return False
     account, active = _account(config_dir)
     if not account or not active:
         return False
@@ -144,16 +155,41 @@ def _read(account: str, client) -> dict | None:
     return remember(account, getattr(answer, "body", None))
 
 
+def _own_key_first(config_dir, own_key) -> bool:
+    """Whether the key this job would send is the saved key marked as the teacher's own choice. Unread is no."""
+    try:
+        from brity_bridge import paths
+        from brity_bridge.settings import load_settings, own_gemini_key_first
+
+        saved = load_settings(paths.settings_path(Path(config_dir)))
+        return saved.gemini_api_key.strip() == str(own_key or "").strip() and own_gemini_key_first(saved)
+    except Exception:  # noqa: BLE001 - not known: as before (the server's key first)
+        return False
+
+
 def sender(config_dir, purpose: str, own_key: str = ""):
-    """The server transport for this job, or None to send with this PC's own key as before.
+    """The server transport for this job, or None to send with this PC's own key.
 
     Called by the sending paths only (it may read /v1/me once). Known "the server holds the key": a transport. Known
     "it does not": None. Not known (no answer): with an own key None (as before); without one a transport anyway, so
     the send itself says what it met (sign-in, network, or NOTE_AI_OFF and then the key-missing words), never a guess.
+
+    AI-KEY-AUTO-01 (owner 2026-12-16): an own key that [AI 키 자동으로 받기] received or 키 직접 넣기 saved is sent
+    before the server's key, and nothing is read from the server then (settings.own_gemini_key_first). An own key
+    saved by an earlier version stays as before: the server's key first.
+    OWN-KEY-CAP-01: every job that has an own key arms the day's count of own-key requests (own_key_cap).
+    OWN-AI-ONLY-01 (owner 2026-12-16): always None now. The job is sent with the key saved on this PC, whichever
+    version saved it, and with no key it is not sent; the server is not asked and nothing is read from it.
     """
     if purpose not in PURPOSES:
         return None
     own = bool(str(own_key or "").strip())
+    if own:
+        own_key_cap.arm(config_dir, own_key)
+        if _own_key_first(config_dir, own_key):
+            return None
+    if not SERVER_KEYS_USED:
+        return None
     account, active = _account(config_dir)
     if not account or not active:
         known = _last(account, fresh=False) if account else None

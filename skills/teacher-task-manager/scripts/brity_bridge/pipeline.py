@@ -58,9 +58,10 @@ from brity_bridge.proposal_check import (
 )
 
 GEMINI_FAILURE_MESSAGES = {
-    # The free path's screen has no key row any more (A4, AI-KEY-LOCK-01), so no screen step is named (C11).
-    "key-missing": "이 컴퓨터에 Gemini API 키가 없어 분석하지 못했어요. 등록하지 않았습니다.",
-    "key-invalid": "이 컴퓨터의 Gemini API 키를 Google이 받지 않았어요. 등록하지 않았습니다.",
+    # OWN-AI-ONLY-01 (owner 2026-12-16): no key on this PC means no AI is connected; the card 무료 AI of AI 연결
+    # takes a key (the automatic way or the box).
+    "key-missing": "AI가 연결되지 않아 분석하지 못했어요. 등록하지 않았습니다. [기본 설정 → AI 연결]에서 연결해 주세요.",
+    "key-invalid": "이 컴퓨터의 Gemini API 키를 Google이 받지 않았어요. 등록하지 않았습니다. [기본 설정 → AI 연결]에서 API 키를 다시 넣어 주세요.",
     "rate-limited": "Gemini 사용 한도에 도달했어요. 한도가 언제 다시 열리는지는 확인하지 못했습니다. AI Studio에서 사용량을 확인해 주세요.",
     "network": "인터넷 연결(학교 방화벽)을 확인해 주세요.",
     # AI-RETRY-01 (2026-11-26): a 60-second wait that ran out and a Google 500/502/504 were told as "network".
@@ -81,6 +82,11 @@ GEMINI_FAILURE_MESSAGES = {
     "key-refused": "Google이 관리자가 저장한 AI 키를 받지 않아 등록하지 않았습니다. 관리자에게 알려 주세요.",
     "signed-out": "Teacher Manager에 다시 로그인해 주세요. 등록하지 않았습니다.",
     "server-refused": "Teacher Manager 서버가 분석 요청을 받지 않아 등록하지 않았습니다.",
+    # OWN-KEY-CAP-01: the day's cap on requests sent with the teacher's own key (own_key_cap). Nothing else is sent.
+    "own-key-daily-limit": "오늘 이 컴퓨터에 저장된 API 키로 보낼 수 있는 횟수(300번)를 모두 써서 등록하지 않았습니다. "
+                           "내일 같은 메시지에서 단축키를 다시 눌러 주세요.",
+    "own-key-count-unread": "오늘 이 컴퓨터에 저장된 API 키로 보낸 횟수를 읽지 못해 보내지 않았습니다. 등록하지 않았습니다. "
+                            "내일 같은 메시지에서 단축키를 다시 눌러 주세요.",
 }
 # NOTE-AI-KEYS-01: "timeout" and "network" on the server's path name the server, not the AI or the school's internet
 # (the detail is the transport's error type, note_ai_server).
@@ -137,7 +143,13 @@ def _attachment_unread_note(names) -> str:
         return ""
     return ATTACHMENT_UNREAD_NOTE.format(names=", ".join(names)) + "\n" + ATTACHMENT_UNREAD_FOLLOWUP
 # Checked notices are queued on the server (P6). The sheet tabs the old sentence named are gone (C11).
+# PARENT-NOTICE-04 (owner 2026-12-16): the 안내 of a note goes out from the 학부모 알림장 window.
 NOTICE_QUEUED_NOTE = (
+    "학생·학부모 안내는 학부모 알림장 창의 [알림장 만들어 보내기]에 넣었어요. "
+    "보내는 것은 거기에서 해요."
+)
+# The sentence before CHAT-TO-FAMILY-01; saved results that hold it are shown with the one above.
+OLD_HELPER_NOTICE_QUEUED_NOTE = (
     "학생 안내는 경기도교육청 Brity messenger 도우미 창의 [학생·학부모 알림장 발송]에 넣었어요. "
     "학생에게 보내는 것은 거기에서 해요."
 )
@@ -169,7 +181,7 @@ OUTPUTS_ALL_OFF_SUMMARY = "등록은 모두 꺼 둠 (보관만 함)"
 # would stop the note being registered once an AI is connected.
 AI_OFF_MESSAGE = (
     "쪽지를 저장했어요. AI가 연결되지 않아 일정·할 일 등록과 요약정리는 하지 않았어요. "
-    "[기본 설정 → 개인 구독 중인 AI 연결]에서 연결하면 같은 쪽지에서 단축키를 다시 눌러 등록할 수 있어요."
+    "[기본 설정 → AI 연결]에서 연결하면 같은 쪽지에서 단축키를 다시 눌러 등록할 수 있어요."
 )
 AI_OFF_SUMMARY = "AI 없이 저장 (AI 연결 안 됨)"
 AI_OFF_REASON = "ai-off"

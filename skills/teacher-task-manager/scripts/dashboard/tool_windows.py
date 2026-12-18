@@ -51,6 +51,10 @@ TOOLS = {
     "attendance": ToolSpec(
         kind="attendance", title="출결관리", page="attendance-window.html",
         icon="attendance.ico", app_id="BigSilverEduLab.TeacherManager.Attendance"),
+    # PARENT-NOTICE-04 (owner 2026-12-16): 학부모 알림장, sent to the student·parent app.
+    "family": ToolSpec(
+        kind="family", title="학부모 알림장", page="family-window.html",
+        icon="notes.ico", app_id="BigSilverEduLab.TeacherManager.Family"),
     "notes": ToolSpec(
         kind="notes", title="경기도교육청 Brity messenger 도우미", page="notes-window.html",
         icon="notes.ico", app_id="BigSilverEduLab.TeacherManager.Notes"),

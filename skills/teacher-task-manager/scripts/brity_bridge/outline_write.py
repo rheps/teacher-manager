@@ -717,15 +717,21 @@ def _row(item, ids, tables) -> dict | None:
     if not isinstance(item, dict):
         return None
     es = [e for e in _strs(item.get("e"), 40, 8) if e in ids]
+    # Who it is for: kept on a table as on a line (R3, 2026-12-16: a table for one student's 학부모 was saved without it and
+    # went to the whole class).
+    reach = {"to": item["to"]} if item.get("to") in ("학생", "학부모") else {}
+    names = _strs(item.get("names"), ss.NAMES_MAX, ss.NAME_MAX)
+    if names:
+        reach["names"] = names
     table = item.get("table")
     if isinstance(table, dict):
         made = _ai_table(table)
-        return {**made, "e": es} if made else None
+        return {**made, **reach, "e": es} if made else None
     text = strip_marks(" ".join(str(item.get("text") or "").split()))[:1200]
     ref = _TABLE_REF_RE.match(text)
     if ref:
         found = tables.get(int(ref.group(1)))
-        return {**found, "ref": int(ref.group(1)), "e": es} if found else None
+        return {**found, **reach, "ref": int(ref.group(1)), "e": es} if found else None
     if len(_letters(text)) < 1:
         return None
     made = {"text": text, "strong": [s for s in _strs(item.get("strong"), ss.STRONG_MAX, 40) if s in text and len(s) >= 2],
@@ -736,12 +742,7 @@ def _row(item, ids, tables) -> dict | None:
             made[key] = value
     if item.get("tag") == ss.CAUTION_TAG:
         made["tag"] = ss.CAUTION_TAG
-    if item.get("to") in ("학생", "학부모"):
-        made["to"] = item["to"]
-    names = _strs(item.get("names"), ss.NAMES_MAX, ss.NAME_MAX)
-    if names:
-        made["names"] = names
-    return made
+    return {**made, **reach}
 
 
 def _ai_table(table: dict) -> dict | None:
@@ -1027,12 +1028,16 @@ def to_layout(outline: dict, elements: list[dict], note: dict, open_ids: dict, i
             text = strip_marks(_grow(el["quote"], note))
             if _flat(text) not in seen:
                 seen.add(_flat(text))
-                out.append({"runs": [{"t": text}], "head": CHECK_HEAD, "q": True, "e": [el["id"]]})
+                # R3: the note's own sentence goes to the readers of the line it stands under, else to whom its element is for.
+                reach = {key: row[key] for key in ("to", "names") if isinstance(row, dict) and row.get(key)}
+                if not reach and el.get("for") in ("학생", "학부모"):
+                    reach = {"to": el["for"]}
+                out.append({"runs": [{"t": text}], "head": CHECK_HEAD, "q": True, "e": [el["id"]], **reach})
         return out
 
     def line(row) -> dict:
         if row.get("table"):
-            return {"runs": [], **{key: row[key] for key in ("table", "caption", "rows", "cols", "grid", "labels") if row.get(key)},
+            return {"runs": [], **{key: row[key] for key in ("table", "caption", "rows", "cols", "grid", "labels", "to", "names") if row.get(key)},
                     **({"e": row["e"]} if row.get("e") else {})}
         made = {"runs": ss._runs(row["text"], row.get("strong") or (), row.get("dates") or ())}
         for key in ("before", "after", "tag", "to", "names", "e"):

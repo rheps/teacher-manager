@@ -1,4 +1,4 @@
-/* 출결 창과 Google Chat 보내기 창 (서버 출결 P2, 2026-11-27 WIN-SPLIT-01: one module, two windows). Port of sheet-dashboard/dashboard.js to the server data model,
+/* The tool windows' screens (서버 출결 P2; WIN-TOOL-01: one module, a window each for 출결관리, the 도우미 and 학부모 알림장). Port of sheet-dashboard/dashboard.js to the server data model,
    built to the server attendance screens design and its mockup.
 
    window.TMAttendance.mount(container, options) returns { unmount() }. The window knows nothing of
@@ -12,7 +12,7 @@
                              lost apply. One run can take minutes, so it needs no short time limit.
                              Only aiOutcome() below knows the shape of its answer.
      openLinked(target)      opens another TM window or the browser. target.kind is one of: roster
-                             ({ studentId?, label?, focusEmail? }), brity, profile, relogin, reapprove,
+                             ({ studentId?, label? }), brity, profile, relogin, reapprove,
                              external ({ url }). The window keeps its place for the next mount.
      onClose()               closes this window.
    Optional:
@@ -27,8 +27,8 @@
    (WORK-CONNECT-01). window.TMAttendance.forget() drops the saved place, the sentence and the locked
    requests; call it when the account changes.
 
-   Server values are rendered only as text nodes or attributes (SHEET-DASH-04). A student's email never
-   leaves prepare(): the screens only know whether one is registered (R17). */
+   Server values are rendered only as text nodes or attributes (SHEET-DASH-04). No email of a student or a
+   parent is read (GCHAT-REMOVE-01). */
 (function () {
  function createAttendanceModule() {
   'use strict';
@@ -48,7 +48,8 @@
   const useLayoutEffect = hooks.useLayoutEffect, useErrorBoundary = hooks.useErrorBoundary;
   const html = window.htm.bind(h);
   // PHONE-STAGES-01: the pure part of this module is in shared/att-core.js (the phone app computes with it too).
-  const { spaceLabel, CATS, KINDS, PERIODS, DOCV, MONTHS, CAT_COLOR, WD, UNKNOWN_AFTER_MS, pad, isDateKey, ymd, dObj, iso, addDays, lastDayOf, monthEnd, ymAdd, dow, md, monOf, span, mondayOf, kst, lastHangul, josaRo, josaEul, calendarFor, prepare, isMenses, KIND_OF, reportOf, reportRivals, pairRivals, classLabelOf, periodNow, matchQ, cmpRows, sheetRows, sheetUndated, lastYmWithRows, summaryRows, buckets, neisMonth, NEIS_KINDS, NEIS_CATS, REPORT_KIND, reportGroups, remSends, QR_ECC_M, QR_BLOCKS_M, qrRawModules, qrDataBytes, qrMul, qrDivisor, qrRemainder, qrEncode, LOG_RESULT, logTone, logNumber, logBatch, LOG_BATCH_NAME, logBatchName, sendLogGroups } = window.TMAttCore;
+  const TSort = window.TMWire.sort;
+  const { spaceLabel, CATS, KINDS, PERIODS, DOCV, MONTHS, CAT_COLOR, WD, UNKNOWN_AFTER_MS, pad, isDateKey, ymd, dObj, iso, addDays, lastDayOf, monthEnd, ymAdd, dow, md, monOf, span, mondayOf, kst, lastHangul, josaRo, josaEul, calendarFor, prepare, isMenses, KIND_OF, reportOf, reportRivals, pairRivals, classLabelOf, periodNow, matchQ, cmpRows, sheetRows, sheetUndated, lastYmWithRows, summaryRows, buckets, neisMonth, NEIS_KINDS, NEIS_CATS, REPORT_KIND, reportGroups, QR_ECC_M, QR_BLOCKS_M, qrRawModules, qrDataBytes, qrMul, qrDivisor, qrRemainder, qrEncode } = window.TMAttCore;
 
   const DOC_BULK = ['그대로', '제출', '미제출', '해당없음', '(비움)'];
   const HOL_KINDS = ['공휴일', '대체공휴일', '선거일', '재량휴업일', '개교기념일', '기타'];
@@ -58,55 +59,79 @@
   const ATT = '/v1/data/attendance', HOL = '/v1/data/holidays', SET = '/v1/data/settings';
   const READ = '/v1/data/read', CHECK = '/v1/data/check', TASKLISTS = '/v1/data/targets/tasklists';
   const REPORTS = '/v1/data/student-reports', LINKS = '/v1/data/student-links';
-  // 2026-11-27 (owner, WIN-SPLIT-01): two windows share this module. 출결 holds the record tabs; Google Chat 보내기 holds
-  // every tab that sends through Google Chat. 조치할 일 is gone: its lines are in 연결 → 출결 (WORK-CONNECT-01).
   // owner 2026-12-12 「응, 바꿔」: 스마트폰 신고's big title is its menu name (REPORT-FLOW-01), as on every other screen.
   const TABS = [['rec', '월별 출결 현황 기록 시트'], ['rep', '스마트폰 앱으로 출결 신고'], ['sum', '종합'],
     // LEFT-MENU-02 (owner 2026-12-09): two screens moved out of [더보기] into the left menu.
     ['mkrep', '출결 신고서 만들기'], ['neis', '월별 출결 나이스 자동 입력'],
-    ['miss', '신고서·첨부서류 독려 문자 발송'], ['lnk', '학생·학부모 출결 신고 앱 링크 발송'], ['msg', '학생·학부모 알림장 발송'],
-    ['log', 'Google Chat 발송기록'],
-    // WIN-TOOL-01 (stage 3): the three views of the chosen note in the 도우미 window (notes.js draws them).
+    // PARENT-NOTICE-04 (owner 2026-12-16): the 학부모 알림장 window. family.js draws its two screens; the app link keeps its own.
+    ['make', '알림장 만들어 보내기'], ['sent', '보낸 알림장'], ['lnk', '학생·학부모 출결 신고 앱 링크 발송'],
+    // WIN-TOOL-01 (stage 3): the three screens of a note in the 도우미 window (notes.js draws them, since NOTE-BOARD-01 in
+    // the popup of the note; they have no introduction popup since INTRO-VIDEO-01: the 도우미's popups are board and merge).
     ['original', '메시지 원문'], ['summary', '첨부파일 포함 내용 요약정리'], ['record', '등록내역 Calendar · Tasks']];
-  // 2026-12-08 (owner, WIN-TOOL-01): 출결관리 is its own top-level window and holds every attendance screen, the two that
-  // send through Google Chat and the log of what it sent. Google Chat 보내기 keeps only the 안내 tab (Brity notices), on Home.
-  // Stage 3: the 도우미 window ("note") holds the notes (three views of the chosen note, notes.js), the 안내 screen moved
-  // from Home's Google Chat 보내기 overlay (gone) and the log of the notices it sent.
-  const WINDOWS = { att: { name: '출결관리', tabs: ['rec', 'rep', 'mkrep', 'neis', 'sum', 'miss', 'lnk', 'log'] },
-    note: { name: '경기도교육청 Brity messenger 도우미', tabs: ['original', 'summary', 'record', 'msg', 'log'] } };
+  // 2026-12-08 (owner, WIN-TOOL-01): each of these is its own top-level window. 출결관리 ("att") holds the attendance screens,
+  // the 도우미 ("note") the views of the chosen note (notes.js), 학부모 알림장 ("family") everything that goes out to students
+  // and parents: the 알림장 (출결 서류 독려, 쪽지 안내, the teacher's own texts) and the app link.
+  const WINDOWS = { att: { name: '출결관리', tabs: ['rec', 'rep', 'mkrep', 'neis', 'sum'] },
+    note: { name: '경기도교육청 Brity messenger 도우미', tabs: ['original', 'summary', 'record'] },
+    family: { name: '학부모 알림장', tabs: ['make', 'sent', 'lnk'] } };
   const NOTE_VIEWS = ['original', 'summary', 'record'];
   // MENU-LEFT-01 (owner 2026-12-08): the left menu of the 출결관리 window. [tab, short name, icon]; the screen's full name
-  // (TABS) is the big title over the content. Under NARROW_BELOW px the menu starts folded and opens over the content.
+  // (TABS) is the big title over the content. Under NARROW_BELOW px the open menu lies over the content (MENU-STAY-OPEN-01).
   // LEFT-MENU-02 (owner 2026-12-09): the group names are rows of the menu's own size, bold, with the group's icon; the rows
-  // under them are indented (as 쪽지 목록 in the 도우미 window). [tab, short name, icon, kind, ai] — ai: the screen is an AI
+  // under them are indented. [tab, short name, icon, kind, ai] — ai: the screen is an AI
   // feature, marked 「AI」 right of its name and its title.
   const MENU = [['출결 기록', [['grp-rec', '출결 기록', 'calendar', 'group'], ['rec', '월별 출결 현황 기록 시트', 'table', 'sub', 1], ['rep', '스마트폰 앱으로 출결 신고', 'phone', 'sub', 1],
-      ['mkrep', '출결 신고서 만들기', 'file', 'sub'], ['neis', '월별 출결 나이스 자동 입력', 'grid', 'sub'], ['sum', '종합', 'chart', 'sub']]],
-    ['Google Chat 보내기', [['grp-chat', 'Google Chat 보내기', 'chat', 'group'], ['miss', '신고서·첨부서류 독려 문자 발송', 'bell', 'sub'], ['lnk', '학생·학부모 출결 신고 앱 링크 발송', 'send', 'sub'], ['log', 'Google Chat 발송기록', 'history', 'sub']]]];
-  // The 도우미 window's menu (owner 2026-12-08): 「쪽지 목록」 is a parent row, not a screen (a press shows 메시지 원문); its three
-  // indented rows are the views of the chosen note. [tab, short name, icon, 'parent' | 'sub']
-  const NOTE_MENU = [['', [['notes', '쪽지 목록', 'list', 'parent'], ['original', '메시지 원문', 'file', 'sub'], ['summary', '첨부파일 포함 내용 요약정리', 'summary', 'sub', 1],
-    ['record', '등록내역 Calendar · Tasks', 'calplus', 'sub', 1],
-    // LEFT-MENU-02 (owner 2026-12-09): the notice screen and the log sit under 「Google Chat 보내기」 as in 출결관리.
-    ['grp-chat', 'Google Chat 보내기', 'chat', 'group'], ['msg', '학생·학부모 알림장 발송', 'users', 'sub', 1], ['log', 'Google Chat 발송기록', 'history', 'sub']]]];
+      ['mkrep', '출결 신고서 만들기', 'file', 'sub'], ['neis', '월별 출결 나이스 자동 입력', 'grid', 'sub'], ['sum', '종합', 'chart', 'sub']]]];
+  const FAMILY_MENU = [['학부모 알림장', [['grp-family', '학부모 알림장', 'file', 'group'], ['make', '알림장 만들어 보내기', 'users', 'sub', 1], ['sent', '보낸 알림장', 'history', 'sub'], ['lnk', '학생·학부모 출결 신고 앱 링크 발송', 'send', 'sub']]]];
+  // NOTE-BOARD-01 (owner 2026-12-17 「쪽지목록이라는 좌측메뉴를 없애」, 후속 요구로 대체: the 도우미 window's menu of 2026-12-08 with
+  // its 「쪽지 목록」 parent row and three view rows): the 도우미 window has no left menu. It is one board of every note, and the
+  // three screens of a note are the rows of that note's popup (notes.js).
   // The screens marked 「AI」 (their title too).
-  const AI_TABS = new Set([].concat(...MENU.concat(NOTE_MENU).map(g => g[1])).filter(r => r[4]).map(r => r[0]));
+  const AI_TABS = new Set([].concat(...MENU.concat(FAMILY_MENU).map(g => g[1])).filter(r => r[4]).map(r => r[0]));
   const AiMark = () => html`<span class="att-ai" title="AI 기능">AI</span>`;
   const NARROW_BELOW = 1100;
-  // Only the three note views have a permanent list beside the reading pane.
-  // Dock the menu once it fits without narrowing that pane (see .nt-host).
-  const NOTE_DOCK_WIDTH = 332 + 2 * 16 + 1000 + 32 + 440;
   const framed = opts => !!opts && opts.frame === 'window' && !opts.card;
-  const winOf = opts => (opts && opts.window === 'note' ? 'note' : 'att');
+  const winOf = opts => (opts && opts.window === 'note' ? 'note' : opts && opts.window === 'family' ? 'family' : 'att');
+  const menuOf = opts => ({ note: [], family: FAMILY_MENU, att: MENU })[winOf(opts)];
   const tabsOf = opts => WINDOWS[winOf(opts)].tabs.map(k => TABS.find(t => t[0] === k));
   // The window a tab lives in: a jump to a tab of the other window goes through openLinked.
-  const windowOfTab = k => (k !== 'log' && WINDOWS.note.tabs.indexOf(k) >= 0 ? 'note' : 'att');
+  const windowOfTab = k => (WINDOWS.family.tabs.indexOf(k) >= 0 ? 'family' : WINDOWS.note.tabs.indexOf(k) >= 0 ? 'note' : 'att');
+  const LINK_OF_WINDOW = { note: 'note-window', family: 'family-window', att: 'attendance-window' };
+  // NEIS-SOON-01 (owner 2026-12-15 「월별 출결 나이스 자동 입력은 아예 페이지 자체에 들어가지 않게. … "곧 서비스 됩니다." 요렇게 안내 메시지
+  // 짧게 뜨고 없어지게 해줘」): the 나이스 row stays in the menu but opens no screen. A press, a jump from Home or a saved place
+  // never shows it; setTab answers with the toast. The screen's code (NeisTab, NeisDialog) is kept, unreachable.
+  const SOON_TABS = ['neis'];
+  // NEIS-AUTO-01: the row opens its screen on a PC where the feature is switched on (bridge neis_auto, tool-window.js).
+  let neisOn = false;
+  const opensScreen = k => SOON_TABS.indexOf(k) < 0 || (k === 'neis' && neisOn);
+  /* TABLET-PC-PAGES-01 (owner 2026-12-16 「태블릿 화면도 만들어줘」): these same screens are shown on a tablet's browser page
+     (services/central-chat-sender/public/teacher/tablet.js puts this file on the page and sets window.TMWeb before it).
+     In the Windows app window.TMWeb does not exist and nothing below is different. What only the school PC can do stays
+     where it is, grey and tagged 「PC 전용」, and a press says PC_ONLY in the toast: the server refuses those routes to a
+     tablet, which is never said as 「서버에 연결하지 못했어요」. (Since 2026-12-18 the open left menu lies over the content
+     on a tablet: MENU-OVER-01 at the menu's state.) */
+  const WEB = window.TMWeb || null;
+  const PC_ONLY = '학교 PC에서 할 수 있어요.';
+  const pcWhy = () => (WEB ? { text: PC_ONLY, tone: 'muted', hint: true, pc: true } : null);
+  // The popups and the jumps whose routes or screens a tablet does not have (Tasks에 추가, 링크 주소 보기·새로 만들기, AI 연결,
+  // Google 권한).
+  // PHONE-SETTINGS-01 (owner 2026-12-18 「휴대폰에서도 열리게 해.」, the answer to the tablet mockup's 「명단 고치기, 휴일, 설정,
+  // 전체 내보내기를 태블릿에서도 열까요?」): 휴일 추가·수정·삭제, 새 학년도 시작, 작년 명단 복사 and 할 일 목록 바꾸기 open on a tablet
+  // (each of them calls a server route the server now lets a tablet call: holidays, years/rollover, students, settings,
+  // targets/tasklists; none asks the PC program), and the jumps to 명단 · 휴일 · 내 정보 go to the tablet's own 기본 설정
+  // screens (tablet.js openLinked). 전체 내보내기 is the page's own exportAll (exportItem).
+  const PC_DIALOGS = ['tasks', 'link-show', 'link-renew'];
+  const PC_LINKS = ['brity', 'reapprove'];
+  const WEB_SCREENS = ['roster', 'holidays', 'profile'];
+  const PcTag = () => html`<span class="att-pc-tag">PC 전용</span>`;
+  /* TOUCH-LAYER-01 (TABLET-PC-PAGES-01): what a finger needs where a mouse has a right button, a pointer to rest and a
+     drag. Every part of it runs from touch events or under (pointer: coarse) only, so a mouse sees and does what it did. */
+  const COARSE = window.matchMedia ? window.matchMedia('(pointer: coarse)') : { matches: false };
+  const touchUi = () => COARSE.matches;
 
   const T = {
     RO: '서버에 연결되면 쓸 수 있어요.',
     PICK: '먼저 표에서 줄을 골라 주세요.',
-    // The 미제출 tab has student cards, not one table: both of its buttons say this (owner 2026-12-03).
-    PICK_ABOVE: '먼저 위에서 줄을 골라 주세요.',
     STALE: '다른 컴퓨터에서 먼저 바뀌어 저장하지 않고 다시 읽었어요. 바뀐 내용을 확인한 뒤 다시 해 주세요.',
     SESSION: 'Teacher Manager에 다시 로그인해 주세요.',
     PERM: 'Google 권한을 다시 승인해 주세요.',
@@ -119,6 +144,12 @@
     IMPORTING: '출결 자료를 가져오는 중이에요. 끝나면 창 위쪽 [새로 읽기] 버튼(↻)을 눌러 주세요.',
     IMPORT_FAILED: '출결 자료 가져오기가 끝나지 않았어요. 가져오기를 다시 실행해 주세요.',
     NO_YEAR: '처음 설정이 끝나지 않았어요.',
+    // NEIS-SOON-01 (owner 2026-12-15): the 나이스 row of the menu opens no screen; a press shows this for a moment.
+    NEIS_SOON: '곧 서비스됩니다.',
+    // INTRO-POPUP-01 (owner 2026-12-15): the two buttons of a menu's first-visit popup.
+    INTRO_NEVER: '다시 보지 않기',
+    INTRO_CLOSE: '닫기',
+    INTRO_LINKS: '링크 보내러 가기',
     AI_LABEL: '자유로운 문장으로 입력하여 AI로 기록하기',
     // VOICE-WINH-01: what the program did, never that a word was recognised (it cannot know).
     VOICE_LABEL: '말로 입력 (Windows 음성 입력)',
@@ -159,14 +190,42 @@
     .filter(Boolean).join(' · ');
   // Rows the report becomes: one per school day, and for 결과 one per period (design §6.1).
   const reportRowCount = r => r.dates.length * (r.kind === '결과함' ? Math.max(1, r.periods.length) : 1);
-  // The 「등록」 column (owner 2026-12-08): who put the row in. AI for an AI entry; 학생 or 학부모 for a report from the
-  // phone, by the reporter the report itself records (a report no longer in the answer keeps the word 학생 of the row's
-  // source, as before); blank for a row the teacher typed.
-  const sourceMark = (r, D) => {
-    if (!r) return null;
-    if (r.student) { const rep = r.reportId && D ? D.reports.find(x => x.id === r.reportId) : null, g = !!rep && rep.reporter === 'guardian'; return html`<span class="att-ai-mark" title=${g ? '학부모 결석 신고' : '학생 결석 신고'}>${g ? '학부모' : '학생'}</span>`; }
-    return r.ai ? html`<span class="att-ai att-ai-cell" title="AI 출결 입력">AI</span>` : null;
+  // SHEET-NEIS-COL-01 (owner 2026-12-17): the 「나이스」 column, where 「등록」 stood. Who put the row in (AI, 학생, 학부모) is no
+  // longer shown in the sheet; the data stays. The cell says 「입력」 when the 나이스 자동 입력 entered this student's day in
+  // NEIS and read it back equal after [저장] (bridge neis_auto `entered`, neis-entered.json of this account on this PC),
+  // and only while the sheet's rows of that student and day are still what was entered (TMNeisCheck.src). Anything else
+  // is blank: not entered by this program, changed since, another PC, the tablet or the phone, or a file not read.
+  const neisRow = r => ({ date: r.date, n: r.st ? r.st.n : 0, name: r.st && r.st.name ? r.st.name : String(r.label || '').replace(/^\d+번\s*/, ''), cat: r.cat || '', kind: r.kind, period: r.period || '', reason: r.reason || '' });
+  const neisNow = new WeakMap();
+  const neisMark = (r, D, got) => {
+    if (!r || !r.date || !got || !window.TMNeisCheck || !window.TMNeisCheck.src) return null;
+    const x = neisRow(r), key = x.date + '|' + x.n + '|' + x.name, was = got[key];
+    if (!was || !was.src) return null;
+    let now = neisNow.get(D);
+    if (!now) neisNow.set(D, now = new Map());
+    if (!now.has(key)) now.set(key, window.TMNeisCheck.src(D.rows.filter(q => !q.deletedAt && q.date === x.date).map(neisRow).filter(q => String(q.n) === String(x.n) && q.name === x.name)));
+    return now.get(key) === was.src ? html`<span class="att-ai-mark" title="나이스 자동 입력으로 입력함">입력</span>` : null;
   };
+
+  // PARENT-MEMO-01 (owner 2026-12-16): the sheet's last column only says that a 학부모 wrote something to the teacher; the
+  // words show while the pointer or the keyboard is on the mark, and a press keeps them (touch has no pointer to rest).
+  function MemoMark(p) {
+    const [at, setAt] = useState(null), [kept, setKept] = useState(false), btn = useRef(null);
+    const show = () => { const b = btn.current && btn.current.getBoundingClientRect(); if (b) setAt({ right: Math.max(8, window.innerWidth - b.right), ...(b.bottom > window.innerHeight * .6 ? { bottom: window.innerHeight - b.top + 6 } : { top: b.bottom + 6 }) }); };
+    const hide = () => { setAt(null); setKept(false); };
+    useEffect(() => {
+      if (!at) return undefined;
+      const away = ev => { if (!btn.current || !btn.current.contains(ev.target)) hide(); };
+      window.addEventListener('scroll', hide, true);
+      window.addEventListener('mousedown', away, true);
+      window.addEventListener('touchstart', away, true);   // TOUCH-LAYER-01
+      return () => { window.removeEventListener('scroll', hide, true); window.removeEventListener('mousedown', away, true); window.removeEventListener('touchstart', away, true); };
+    }, [!!at]);
+    return html`<button type="button" class="att-memo" ref=${btn} aria-label=${p.name + ' 학부모 쪽지: ' + p.text} onMouseEnter=${show} onMouseLeave=${() => { if (!kept) hide(); }}
+      onFocus=${show} onBlur=${hide} onClick=${ev => { ev.stopPropagation(); if (kept) hide(); else { show(); setKept(true); } }} onKeyDown=${ev => { if (ev.key === 'Escape' && at) { ev.stopPropagation(); hide(); } }}>
+      <svg class="att-memo-ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H4l2.2-3.1A8 8 0 1 1 21 12Z"/><path d="M9 10.5h7M9 14h4.5"/></svg>
+      ${at ? html`<span class="att-memo-pop" role="tooltip" style=${Object.keys(at).map(k => k + ':' + at[k] + 'px').join(';')}><b>학부모 쪽지</b><span>${p.text}</span></span>` : null}</button>`;
+  }
 
   const titleOf = (D, opts) => D.year + '학년도 ' + (classLabelOf(D.doc) ? classLabelOf(D.doc) + ' ' : '') + WINDOWS[winOf(opts)].name;
   const dlab = r => (r.date ? mdw(r.date) : '(' + r.dateRaw + ')');
@@ -184,24 +243,8 @@
     docBad: (r, f) => (DOCV.indexOf(r[f]) < 0) || !!rawOf(r, f === 'g' ? 'reportStatus' : 'attachmentStatus'),
     // needsReview: a null date or a value outside the lists.
     review: r => r.needsReview || !r.date || E.catBad(r) || E.kindBad(r) || E.periodBad(r) || E.docBad(r, 'g') || E.docBad(r, 'h'),
-    remProblem: r => r.remUnknown || (!!r.reminder && r.reminder.state === '실패'),
-    needs: r => !r.deletedAt && (E.missing(r) || E.remProblem(r) || !E.inRoster(r) || E.review(r)),
     canDelete: r => !r.deletedAt && !(r.reminder && r.reminder.state === '발송중'),
-    // A paper reminder the server will send now; one already sent may go again (owner 2026-11-13).
-    remSendable: r => !r.deletedAt && !!r.date && E.missing(r) && E.inRoster(r) && !!r.st.hasEmail && !r.remUnknown
-      && (!r.reminder || !r.reminder.state || r.reminder.state === '보냄' || (r.reminder.state === '대기' && !r.reminder.effectId)),
   };
-  // Why no paper reminder can go for these rows, or null when one can (owner 2026-11-13: never a bare 0건).
-  function remWhy(rows) {
-    const live = rows.filter(r => !r.deletedAt && E.missing(r));
-    if (live.some(E.remSendable)) return null;
-    if (!live.length) return { text: '미제출 서류가 있는 줄이 없어요.', tone: 'muted' };
-    if (live.some(r => r.remUnknown)) return { text: '보낸 결과를 확인하지 못한 독려가 있어요. 그 학생 칸의 [확인하기]로 먼저 확인해 주세요.' };
-    if (live.some(r => r.reminder && r.reminder.state === '실패')) return { text: '보내지 못한 독려예요. [더보기]의 [다시 보내기]로 보내 주세요.' };
-    if (live.some(r => r.reminder && r.reminder.state === '발송중')) return { text: '독려를 보내는 중이에요.', tone: 'muted' };
-    if (live.some(r => r.st && !r.st.hasEmail)) return { text: '학생·학부모 명단에 이 학생의 이메일이 없어요. 학생·학부모 명단에서 이메일을 넣어 주세요.' };
-    return { text: '보낼 독려가 없어요.', tone: 'muted' };
-  }
   const holidayYears = D => [D.cal.sy, D.cal.sy + 1];
   const HOLIDAY_SHOWN_YEARS = [2026, 2027, 2028, 2029, 2030];
   const holidaysMissing = D => holidayYears(D).filter(y => !D.holidays.some(x => x.d.slice(0, 4) === String(y)));
@@ -217,56 +260,21 @@
     return Array.from(count.keys()).sort((a, b) => count.get(b) - count.get(a) || (last.get(b) > last.get(a) ? 1 : last.get(b) < last.get(a) ? -1 : (a > b ? 1 : -1))).slice(0, limit);
   }
 
-  /* What needs the teacher, by where it is shown (WIN-SPLIT-01): rep in 출결, miss/s3 in Google Chat 보내기 (and the notices of today, which are this PC's records), s1 and s5 in 연결 → 출결. */
+  /* What needs the teacher, by where it is shown: the app reports (s10) in 출결관리, and in 연결 → 출결 a write to Google
+     whose result nobody knows (s1). GCHAT-REMOVE-01 (owner 2026-12-17 「구글 챗 전부 다 정리해, 없애버려.」, 「이메일 칸도
+     없애」): nothing is sent through Google Chat, so a stored record of an old Chat send (an effect of another kind, an old
+     workbook's send, an earlier year's open send) is no task any more and is left unread here; a student without a Google
+     email is no task either. */
+  const OPEN_KINDS = ['report-doc', 'task'];
   function workItems(D) {
     const s1 = [], nowMs = Date.parse(String(D.raw.serverNow || ''));
-    D.effects.filter(x => x.phase === 'NEEDS_DECISION' || (x.phase === 'DISPATCHED_OR_UNKNOWN' && !(nowMs - Date.parse(String(x.admittedAt || x.updatedAt || '')) < UNKNOWN_AFTER_MS)))
+    D.effects.filter(x => OPEN_KINDS.indexOf(x.kind) >= 0 && (x.phase === 'NEEDS_DECISION' || (x.phase === 'DISPATCHED_OR_UNKNOWN' && !(nowMs - Date.parse(String(x.admittedAt || x.updatedAt || '')) < UNKNOWN_AFTER_MS))))
       .forEach(x => s1.push({ t: 'effect', k: 'e:' + x.id, id: x.id, label: spaceLabel(x.label), at: x.admittedAt || x.updatedAt || '', kind: x.kind, refs: x.targetRefs }));
-    D.importChecks.forEach(x => s1.push({ t: 'legacy', k: 'i:' + x.id, checkId: x.id, at: x.at || '' }));
-    D.earlierOpen.forEach(x => s1.push({ t: 'earlier', k: 'y:' + x.year, year: x.year, n: x.count }));
-    const byStudent = new Map();
-    D.rows.filter(r => r.date && E.missing(r) && E.inRoster(r)).forEach(r => {
-      if (!byStudent.has(r.studentId)) byStudent.set(r.studentId, []);
-      byStudent.get(r.studentId).push(r);
-    });
-    const s4 = Array.from(byStudent.entries()).map(e => ({ id: e[0], label: e[1][0].label, st: e[1][0].st, rows: e[1].sort((a, b) => (a.date < b.date ? -1 : 1)) }))
-      .sort((a, b) => (a.rows[0].date < b.rows[0].date ? -1 : a.rows[0].date > b.rows[0].date ? 1 : a.st.n - b.st.n));
-    // A row whose student is not in the roster is flagged in 출결기록하기 (명단에 없음); a message to review is listed in its send tab.
-    const s5 = [];
-    const noEmail = D.students.filter(s => !s.hasEmail && s.status === '재적');
-    if (noEmail.length) s5.push({ t: 'email', k: 'email', list: noEmail });
-    const missRows = s4.reduce((a, g) => a + g.rows.length, 0);
-    // OLD-TEXT-GONE-01 (owner 2026-11-30): rows of text typed before 2026-11-27 that the server still holds are not
-    // shown, counted or sent anywhere in this window.
-    // Failed paper reminders belong to the 미제출 tab, which sent them.
-    // One line per failed send: a student's dates go in one message (owner 2026-11-13), so one effect can hold several rows.
-    const s3rBy = new Map();
-    D.rows.filter(r=>r.reminder?.state==='실패').forEach(r=>{ const k=r.reminder.effectId||r.id; if(!s3rBy.has(k)) s3rBy.set(k,{id:r.id,ids:[],label:r.label,effectId:r.reminder.effectId,mode:'reminders'}); s3rBy.get(k).ids.push(r.id); });
-    const s3r = [...s3rBy.values()];
-    const s7 = D.effects.filter(x=>(x.phase==='CLAIMED' && x.leaseUntil>nowMs) || (x.phase==='DISPATCHED_OR_UNKNOWN' && nowMs-Date.parse(x.admittedAt)<UNKNOWN_AFTER_MS));
-    // AL9 (MAIN §7.13): student DMs the server could not turn into a row by itself.
-    const s9 = (D.raw.intakeItems || []).filter(x => x.state === 'review').sort((a, b) => String(a.sentAt).localeCompare(String(b.sentAt)))
-      .map(x => ({ id: x.id, k: 'q:' + x.id, label: D.byId.get(x.studentId)?.label || spaceLabel(x.studentLabel), date: x.date, text: x.text || '', code: x.reasonCode || '', studentId: x.studentId, sentAt: String(x.sentAt || '') }));
-    const catchUp = D.doc && D.doc.intakeCatchUp;
     // AL10 (2026-11-11 design §6.3): a student's submission waits for the teacher's 기록하기 (O5).
     const s10 = D.reports.filter(x => x.state === 'submitted');
-    // Each tab counts only its own lines. workCount is what 연결 → 출결 lists (WORK-CONNECT-01). A send in progress
-    // is no task.
-    const workCount = s1.length + s5.length;
-    const repCount = s10.length + s9.length, missCount = s4.length + s3r.length;
-    // LNK-COUNT-01 (owner 2026-12-11 「링크발송 오른쪽에는 미발송이 있어도 노란색 동그라미 숫자가 안뜨긴 하네. 뜨게 해줘.」): the
-    // links the card shows as 미발송 (or with no link yet) that [링크 보내기] can send: a cell without a Google email
-    // cannot go by Chat and is not counted, so the count can reach 0. Sent, in progress, unknown and refused cells are not 미발송.
-    const lnkKnown = 'studentLinks' in D.raw, lnkActive = D.students.filter(s => s.status === '재적');
-    const lnkUnsent = { student: 0, guardian: 0 };
-    let lnkReached = 0;
-    if (lnkKnown) lnkActive.forEach(st => ['student', 'guardian'].forEach(role => {
-      const x = linkStateOf(D, st, role);
-      if ((x.state === 'copied' || x.state === 'none') && x.email) lnkUnsent[role] += 1;
-      else if (x.state !== 'copied' && x.state !== 'none') lnkReached += 1;
-    }));
-    const lnkCount = lnkUnsent.student + lnkUnsent.guardian;
-    return { s1, s3r, s4, s5, s7, s9, s10, catchUp, missRows, workCount, repCount, missCount, lnkKnown, lnkActive: lnkActive.length, lnkUnsent, lnkReached, lnkCount, partial: !D.complete };
+    const workCount = s1.length;
+    const repCount = s10.length;
+    return { s1, s10, workCount, repCount, partial: !D.complete };
   }
 
   // One prepared copy per read answer: the 연결 check asks for the same answer on every Home paint.
@@ -281,7 +289,7 @@
     if (!answer || typeof answer !== 'object' || !answer.year) return null;
     const D = summarized(answer).D, W = summarized(answer).W;
     if (!D.complete) return null;
-    return { count: W.workCount, undecided: W.s1.length, noEmail: W.s5.length ? W.s5[0].list.length : 0 };
+    return { count: W.workCount, undecided: W.s1.length };
   }
 
   /* ---------- views over the rows ---------- */
@@ -425,15 +433,76 @@
   // in it (it had the focus before the press) or it is a box of its own (search, filters), not a cell of a row.
   let focusBeforeRight = null;
   document.addEventListener('mousedown', ev => { if (ev.button === 2) focusBeforeRight = document.activeElement; }, true);
+  // The menu of the place under `t`, or null: text being typed (`typing`: the box that had the focus) keeps its own.
+  const menuUnder = (t, typing) => {
+    const area = t && t.closest ? t.closest('[data-ctx-more]') : null;
+    if (!area || t.closest('textarea,select,[contenteditable="true"]')) return null;
+    if (t.matches('input:not([type="checkbox"])') && (t === typing || !t.closest('tr[data-rid]'))) return null;
+    return moreAt.get(area.getAttribute('data-ctx-more')) || null;
+  };
+  let touchAt = 0;
   document.addEventListener('contextmenu', ev => {
-    const t = ev.target, area = t && t.closest ? t.closest('[data-ctx-more]') : null;
-    if (!area || t.closest('textarea,select,[contenteditable="true"]')) return;
-    if (t.matches('input:not([type="checkbox"])') && (t === focusBeforeRight || !t.closest('tr[data-rid]'))) return;
-    const open = moreAt.get(area.getAttribute('data-ctx-more'));
+    const t = ev.target, open = menuUnder(t, focusBeforeRight);
     if (!open) return;
     ev.preventDefault();
+    // TOUCH-LAYER-01: a held finger makes this event too (Android, Windows touch). Its menu opens when the finger lifts
+    // (the touch listeners below), so the event only loses the browser's own menu here.
+    if (ev.pointerType === 'touch' || Date.now() - touchAt < 1200) return;
     open(ev.clientX, ev.clientY, t);
   });
+  /* TOUCH-LAYER-01 (owner 2026-12-16, mockup prototype-2026-12-16-tablet.html): a finger held 0.5 s on a place that has a
+     right-click menu opens that menu when the finger lifts, at the finger. The row under the finger turns grey when the
+     0.5 s are over. A finger that moves more than 10px is scrolling and opens nothing. Listened on touch events only. */
+  const LONG_PRESS_MS = 500, LONG_PRESS_MOVE = 10;
+  let held = null, tipEl = null;
+  const heldEnd = () => { if (!held) return; clearTimeout(held.timer); if (held.mark) held.mark.classList.remove('att-held'); held = null; };
+  const tipEnd = () => { if (tipEl) { tipEl.remove(); tipEl = null; } };
+  document.addEventListener('touchstart', ev => {
+    touchAt = Date.now();
+    heldEnd(); tipEnd();
+    if (ev.touches.length !== 1) return;
+    const t = ev.target, open = menuUnder(t, document.activeElement);
+    if (!open || (t.closest && t.closest('.att-grip,.att-more'))) return;
+    const at = ev.touches[0], now = { x: at.clientX, y: at.clientY, t, open, armed: false, mark: t.closest('tr[data-rid],[data-lk],[data-lks],.att-mk-row') };
+    now.timer = setTimeout(() => { if (held !== now) return; now.armed = true; if (now.mark) now.mark.classList.add('att-held'); }, LONG_PRESS_MS);
+    held = now;
+  }, { capture: true, passive: true });
+  document.addEventListener('touchmove', ev => {
+    const at = ev.touches[0];
+    if (held && (!at || Math.abs(at.clientX - held.x) > LONG_PRESS_MOVE || Math.abs(at.clientY - held.y) > LONG_PRESS_MOVE)) heldEnd();
+  }, { capture: true, passive: true });
+  document.addEventListener('touchcancel', heldEnd, true);
+  document.addEventListener('touchend', ev => {
+    const now = held;
+    if (!now) return;
+    heldEnd();
+    if (!now.armed) return;
+    if (ev.cancelable) ev.preventDefault();   // the long press is not also a press on what is under it
+    now.open(now.x, now.y, now.t);
+  }, { capture: true, passive: false });
+  // There is no pointer to rest on a cut word, so a press on it shows the whole text (what `title` shows a mouse). Only
+  // after a touch, only on text that is cut, and never on a button or a box (their press is their own).
+  document.addEventListener('click', ev => {
+    if (Date.now() - touchAt > 1200) return;
+    const t = ev.target, el = t && t.closest ? t.closest('.att [title]') : null;
+    if (!el || el.closest('button,a,input,select,textarea,label') || el.scrollWidth <= el.clientWidth + 1) return;
+    const text = el.getAttribute('title'), host = el.closest('.att');
+    if (!text || !host) return;
+    const b = el.getBoundingClientRect(), tip = document.createElement('div');
+    tip.className = 'att-tip';
+    tip.setAttribute('role', 'tooltip');
+    tip.textContent = text;
+    host.appendChild(tip);
+    const size = tip.getBoundingClientRect();
+    tip.style.left = Math.round(Math.max(8, Math.min(b.left, window.innerWidth - size.width - 8))) + 'px';
+    tip.style.top = Math.round(b.bottom + 6 + size.height <= window.innerHeight - 8 ? b.bottom + 6 : Math.max(8, b.top - 6 - size.height)) + 'px';
+    tipEl = tip;
+  }, true);
+  window.addEventListener('scroll', tipEnd, true);
+  // The row's own ⋮ at its right end (a sheet row has no [더보기] button: its menu is the right-click's). It opens the same
+  // menu, under the button, after choosing the row as a right-click does (pickOnRight).
+  const rowMore = ev => { ev.stopPropagation(); const b = ev.currentTarget.getBoundingClientRect(), open = moreAt.get('sheet'); if (open) open(b.right, b.bottom + 4, ev.currentTarget); };
+  const RowMore = p => html`<td class="att-rowmore">${p.r.date ? html`<button type="button" class="att-more att-rowmore-b" aria-haspopup="menu" aria-label=${p.name + ' 줄 작업'} onClick=${rowMore}>${MORE_DOTS}</button>` : null}</td>`;
   // A row of a sheet-like table under a right-click: chosen alone unless it is chosen already (RIGHT-CLICK-01).
   function pickOnRight(ctx, t, can) {
     const tr = t.closest('tr[data-rid]'), id = tr && tr.getAttribute('data-rid');
@@ -470,8 +539,9 @@
       // (that would draw the hidden ⋮ with a focus ring on the sheet).
       const key = ev => { if (ev.key !== 'Escape') return; ev.stopPropagation(); ev.preventDefault(); setOpen(false); if (at && p.bare) { const a = document.activeElement; if (a && a.blur && box.current && a.closest && a.closest('tr[data-rid]')) a.blur(); return; } const b = box.current && box.current.querySelector('.att-more'); if (b) b.focus(); };
       document.addEventListener('mousedown', away, true);
+      document.addEventListener('touchstart', away, true);   // TOUCH-LAYER-01: a finger that starts to scroll outside closes it too
       document.addEventListener('keydown', key, true);
-      return () => { document.removeEventListener('mousedown', away, true); document.removeEventListener('keydown', key, true); };
+      return () => { document.removeEventListener('mousedown', away, true); document.removeEventListener('touchstart', away, true); document.removeEventListener('keydown', key, true); };
     }, [open, at]);
     const items = (p.items || []).filter(Boolean);
     // SHEET-PLUS-01 (owner 2026-12-11): `bare` shows no [더보기] button; the same items open on a right-click. The button
@@ -480,17 +550,21 @@
         aria-label=${p.label || (p.bare ? '줄 작업' : '더보기')} title=${p.bare ? null : '더보기'} onClick=${() => { setAt(null); setOpen(!open); }}>${MORE_DOTS}</button>
       ${open ? html`<span class=${'att-mmenu' + (at ? ' att-mmenu-at' : '')} ref=${pop} style=${at ? 'left:' + at.x + 'px;top:' + at.y + 'px' : null} role="menu">${items.map((it, i) => html`${it.line ? html`<span class="att-msep" role="separator" key=${'s' + i}></span>` : null}
         <button type="button" key=${i} role="menuitem" class=${'att-mi' + (it.danger ? ' att-mi-danger' : '')} aria-disabled=${it.why ? 'true' : null} title=${it.why ? it.why.text : null}
-          onClick=${() => { setOpen(false); if (it.why) ctx.explain(it.why); else it.run(); }}>${it.label}</button>`)}</span>` : null}</span>`;
+          onClick=${() => { setOpen(false); if (it.why) ctx.explain(it.why); else it.run(); }}>${it.label}${it.why && it.why.pc ? html`<${PcTag} />` : null}</button>`)}</span>` : null}</span>`;
   }
   /* LIST-PAGE-01 (owner 2026-12-08): a list longer than ten rows is paged. Number buttons; 「이전」·「다음」 at the ends
-     are plain words, not buttons with a box. `page` is 0-based. Nothing is drawn for a single page. */
+     are plain words, not buttons with a box. `page` is 0-based. Nothing is drawn for a single page.
+     `arrows` (owner 2026-12-15 「게시판처럼 1234,,,, 하고 < > (버튼 말고)」, 최근 2주 처리한 신고): the ends are the plain
+     glyphs ‹ ›, and a single page is drawn too (「‹ 1 ›」, both ends off).
+     LIST-PAGE-02 (owner 2026-12-18 「계속 늘어날수록 페이지가 아래로 넘어가지 않게 … < 1,2,3 ... >」): `many` with
+     `arrows` is the same 「‹ 1 2 3 … ›」 drawn only when there is more than one page. */
   const PAGE_ROWS = 10;
   function Pager(p) {
-    const pages = p.pages, page = p.page;
-    if (pages <= 1) return null;
+    const pages = p.arrows ? Math.max(1, p.pages) : p.pages, page = p.page;
+    if (pages <= 1 && (!p.arrows || p.many)) return null;
     const from = Math.max(0, Math.min(page - 3, pages - 7)), nums = [];
     for (let i = from; i < Math.min(pages, from + 7); i++) nums.push(i);
-    const word = (label, to) => html`<button type="button" class="att-pgt" aria-disabled=${to < 0 || to >= pages ? 'true' : null} onClick=${() => { if (to >= 0 && to < pages) p.set(to); }}>${label}</button>`;
+    const word = (label, to) => html`<button type="button" class=${'att-pgt' + (p.arrows ? ' att-pga' : '')} aria-label=${p.arrows ? label : null} aria-disabled=${to < 0 || to >= pages ? 'true' : null} onClick=${() => { if (to >= 0 && to < pages) p.set(to); }}>${p.arrows ? (to < page ? '‹' : '›') : label}</button>`;
     return html`<nav class="cap-pages att-pages" aria-label=${p.label}>${word('이전', page - 1)}
       ${nums.map(i => html`<button type="button" key=${i} class=${'att-pgn' + (i === page ? ' current' : '')} aria-current=${i === page ? 'page' : null} aria-label=${(i + 1) + '쪽'} onClick=${() => p.set(i)}>${i + 1}</button>`)}
       ${word('다음', page + 1)}</nav>`;
@@ -526,7 +600,7 @@
 
   /* ---------- memory that outlives one mount: the window's place and the sentence ---------- */
   // gen counts the times the memory was dropped: a result that began before forget() must not write into the memory after it.
-  const memo = { reportDup: {}, places: {}, aiText: '', aiq: [], aiWorker: null, aiListener: null, aiReplays: new Set(), locks: {}, drafts: {}, rowNote: {}, seq: 0, mountSeq: 0, gen: 1 };
+  const memo = { menuOpen: {}, reportDup: {}, places: {}, aiText: '', aiq: [], aiWorker: null, aiListener: null, aiReplays: new Set(), locks: {}, drafts: {}, rowNote: {}, seq: 0, mountSeq: 0, gen: 1 };
   function forget() {
     memo.aiq.forEach(e => uiEvent(e.owner || {}, 'removed', { queueId: e.id, stage: 'removed', state: 'removed' }));
     memo.gen += 1; memo.reportDup = {}; memo.places = {}; memo.aiText = ''; memo.aiq = []; memo.aiWorker = null; memo.aiListener = null; memo.aiReplays = new Set(); memo.locks = {}; memo.drafts = {}; memo.rowNote = {};
@@ -585,7 +659,7 @@
   function initialState(opts) {
     // Each window keeps its own place. A jump from the other window names its tab (startTab).
     const win = winOf(opts), tabs = WINDOWS[win].tabs;
-    const start = !opts.card && tabs.indexOf(opts.startTab) >= 0 ? opts.startTab : '';
+    const start = !opts.card && tabs.indexOf(opts.startTab) >= 0 && opensScreen(opts.startTab) ? opts.startTab : '';
     const place = opts.card || start ? null : memo.places[win] || null;
     if (!opts.card) memo.places[win] = null;
     // A note's fix belongs to the mount that made it.
@@ -595,13 +669,13 @@
     return {
       snap: opts.initialRead && opts.initialRead.year && opts.initialRead.complete === true ? opts.initialRead : null,
       reading: false, readError: '', stateNote: '', net: 'ok', readAt: '',
-      tab: start || (place && tabs.indexOf(place.tab) >= 0 ? place.tab : tabs[0]), view: place ? place.view : newView(), rec: place ? place.rec : newRec(),
+      tab: start || (place && tabs.indexOf(place.tab) >= 0 && opensScreen(place.tab) ? place.tab : tabs[0]), view: place ? place.view : newView(), rec: place ? place.rec : newRec(),
       restoreTop: place && place.tab !== 'rec' ? place.scrollTop : 0,
       sheetGo: place && place.tab === 'rec' ? { seq: 1, top: place.scrollTop } : { seq: 1, center: true, focus: true },
       sel: new Set(), anchor: null, notice: null, dialog: null, dialogBusy: false, dlgNotice: null, lb: null, pop: null, toast: null,
-      busy: {}, pendingDoc: {}, locks: memo.locks, flash: {}, remotePending: false,
+      busy: {}, locks: memo.locks, flash: {}, remotePending: false,
       drafts: memo.drafts, rowNote: notes,
-      s4all: false, s4rows: {}, miAll: false, short: false,
+      miAll: false, short: false,
       setEdit: null, setBusy: false, holiday: { year: '', kind: '', q: '' },
       aiText: memo.aiText, aiNoKey: false,
       aiq: memo.aiq, reportDup: memo.reportDup,
@@ -669,7 +743,6 @@
     const toastTimer = { id: 0 };
     const dirty = { on: false };
     const lastFocus = { el: null };
-    const s4 = { list: null };
     const saves = new Set(), savingRows = new Set();
     let liveEl = null, dialogSeq = 0, sheetSeq = 1, activeKey = null, readTimer = 0;
     let closing = false, saveFailed = false, calendarActive = false, deferredRead = null;
@@ -700,9 +773,12 @@
     }
     function explain(why) {
       if (!why) return;
+      // INTRO-POPUP-01: a menu's introduction popup opens by itself and draws no message line, so a message that arrives
+      // while it is open (the answer to a write made just before) belongs to the screen under it and stays there.
+      const open = st().dialog, own = !!open && open.kind !== 'intro';
       // HINT-TOAST-01: a hint is the toast. Inside a dialog it stays the dialog's line, and it never replaces a live undo.
-      if (why.hint && !st().dialog && !(st().toast && st().toast.act)) { toast(why.text); return; }
-      if (st().dialog) set({ dlgNotice: why }); else set({ notice: why });
+      if (why.hint && !own && !(st().toast && st().toast.act)) { toast(why.text); return; }
+      if (own) set({ dlgNotice: why }); else set({ notice: why });
       announce(why.text);
     }
     function savePlace() {
@@ -712,8 +788,11 @@
     const queueActive = () => memo.aiq.some(e => e.state === 'waiting' || e.state === 'running');
     // A link closes this window and opens the target; the next mount returns to this tab, scroll and filters, without the selection (Q27 default).
     async function link(target, confirmed) {
+      if (WEB && PC_LINKS.indexOf(target.kind) >= 0) { explain(pcWhy()); return; }
       // WIN-TOOL-01: the 출결관리 window stays open behind the card a link opens on Home, so nothing is left here.
-      if (target.kind !== 'external' && !framed(opts)) {
+      // PHONE-SETTINGS-01: on a tablet 명단 · 휴일 · 내 정보 are screens of the same page, shown in this window's place, so
+      // the row being typed is saved first, as it is when the window closes.
+      if (target.kind !== 'external' && (!framed(opts) || (WEB && WEB_SCREENS.indexOf(target.kind) >= 0))) {
         if (confirmed !== true && queueActive()) { openDialog({ kind: 'closeq', then: () => link(target, true) }); return; }
         if (activeKey) { const k = activeKey; activeKey = null; leaveRow(k); }
         if (saves.size) {
@@ -795,7 +874,6 @@
       const inList = new Set((res.attendance || []).concat(res.deletedAttendance || []).map(r => r.id));
       const kept = new Set(Array.from(S.sel).filter(id => inList.has(id)));
       const vanished = S.sel.size - kept.size;
-      if (o.manual) s4.list = null;
       // A half-typed row stays through any read; only the edit of a row that no longer exists goes with it.
       // A row deleted on another PC still exists: its edit stays with the stale note and is never sent by itself.
       const live = (res.attendance || []).map(r => r.id), removed = (res.deletedAttendance || []).map(r => r.id);
@@ -1035,6 +1113,8 @@
       if (opts.onClose) opts.onClose();
     }
     function openDialog(d) {
+      // TABLET-PC-PAGES-01: a popup whose work only the school PC can do does not open on a tablet; the press says so.
+      if (WEB && d && PC_DIALOGS.indexOf(d.kind) >= 0) { explain(pcWhy()); return; }
       const active = document.activeElement;
       if (!st().dialog) lastFocus.el = active;
       dirty.on = false;
@@ -1056,13 +1136,18 @@
     function setTab(k) {
       const S = st();
       // A tab of the other window: that window opens on it (WIN-SPLIT-01).
-      if (WINDOWS[winOf(opts)].tabs.indexOf(k) < 0) { link({ kind: windowOfTab(k) === 'note' ? 'note-window' : 'attendance-window', tab: k }); return; }
+      if (WINDOWS[winOf(opts)].tabs.indexOf(k) < 0) { link({ kind: LINK_OF_WINDOW[windowOfTab(k)], tab: k }); return; }
+      // NEIS-SOON-01: no screen behind this row yet; the press only says so, and the screen shown stays.
+      // An undo that is still offered stays, as explain() keeps it: the press is then only announced.
+      if (!opensScreen(k)) { const say = WEB ? PC_ONLY : T.NEIS_SOON; if (S.toast && S.toast.act) announce(say); else toast(say); return; }
       if (S.tab !== k) {
+        // INTRO-POPUP-01: an introduction popup belongs to the screen it opened over. A jump to another screen closes it
+        // in the same update, so it is never drawn over the new screen (that screen's own popup opens after it).
+        if (S.dialog && S.dialog.kind === 'intro') closeDialogNow();
         // REPORT-FIX-JUMP-01: leaving the sheet saves the row being edited, as closing the window does, so a 교시 just
         // picked is saved before the 신고서 screen makes the 신고서 again.
         if (S.tab === 'rec' && activeKey) { const left = activeKey; activeKey = null; leaveRow(left); }
-        s4.list = null;
-        set({ tab: k, sel: new Set(), anchor: null, notice: null, setEdit: null, s4all: false, s4rows: {}, miAll: false, lb: null, pop: null });
+        set({ tab: k, sel: new Set(), anchor: null, notice: null, setEdit: null, miAll: false, lb: null, pop: null });
         if (k === 'rec') goSheet({ center: true, focus: true });
         else if (bodyRef.current) bodyRef.current.scrollTop = 0;
       }
@@ -1091,7 +1176,7 @@
     }
     function shownRowIds() {
       const D = data();
-      return D ? sheetRows(D, st().rec).map(r => r.id) : [];
+      return D ? sheetRows(D, st().rec, sheetExtra(D, st())).map(r => r.id) : [];
     }
     function selectRange(toId) {
       set(prev => {
@@ -1386,12 +1471,6 @@
       const top = rect.bottom + 3 + height > window.innerHeight ? Math.max(4, rect.top - height - 3) : rect.bottom + 3;
       return { left: rect.left, top };
     }
-    function openLB(el, r, f) {
-      const S = st();
-      if (S.lb && S.lb.el === el) { set({ lb: null }); return; }
-      const act = Math.max(0, DOC_OPTIONS.findIndex(o => o[0] === r[f]));
-      set({ lb: Object.assign({ el, id: r.id, f, options: DOC_OPTIONS, cur: r[f], act }, placeList(el, DOC_OPTIONS.length)), pop: null });
-    }
     function openCellList(el, key, field, value) {
       const S = st();
       if (S.lb && S.lb.el === el) { set({ lb: null }); return; }
@@ -1407,49 +1486,12 @@
       set({ lb: null });
       if (refocus && lb.el && document.contains(lb.el)) lb.el.focus();
     }
-    async function pickLB(v) {
-      const lb = st().lb, D = data();
-      if (!lb || !D) return;
+    function pickLB(v) {
+      const lb = st().lb;
+      if (!lb || !data()) return;
       set({ lb: null });
       if (lb.el && document.contains(lb.el)) lb.el.focus();
-      if (lb.sheet) {
-        if (v !== lb.cur) editCell(lb.sheet.key, { [lb.sheet.field]: v });
-        return;
-      }
-      const r = D.rowById.get(lb.id), f = lb.f;
-      if (r && r[f] !== v) await setDoc(r, f, v);
-    }
-    async function setDoc(r, f, value) {
-      const label = f === 'g' ? '신고서' : '첨부';
-      const pendKey = r.id + ':' + f;
-      set(prev => ({ busy: Object.assign({}, prev.busy, { [r.id]: true }), pendingDoc: Object.assign({}, prev.pendingDoc, { [pendKey]: value }), notice: null }));
-      try {
-        const body = { action: 'status', rows: [{ recordId: r.id, version: r.version }] };
-        body[f === 'g' ? 'reportStatus' : 'attachmentStatus'] = value;
-        const out = await runWrite({ route: ATT, body, lockKey: 'row:' + r.id, rowIds: [r.id] });
-        if (!alive.current) return;
-        if (out.kind === 'ok') {
-          const fields = {};
-          fields[f === 'g' ? 'reportStatus' : 'attachmentStatus'] = value;
-          fields.reminder = null;
-          patchRows(out.body.rows, fields);
-          const word = value || '비움';
-          toast(label + '를 ‘' + word + '’' + josaRo(word) + ' 바꿨어요.');
-          flash([r.id]);
-          read();
-        } else {
-          explain(whyOf(out));
-        }
-      } finally {
-        if (alive.current) {
-          set(prev => {
-            const busy = Object.assign({}, prev.busy), pendingDoc = Object.assign({}, prev.pendingDoc);
-            delete busy[r.id];
-            delete pendingDoc[pendKey];
-            return { busy, pendingDoc };
-          });
-        }
-      }
+      if (v !== lb.cur) editCell(lb.sheet.key, { [lb.sheet.field]: v });
     }
 
     /* ---------- AI input: a queue, one sentence at a time. The box stays free (D26, D27). ---------- */
@@ -1464,7 +1506,7 @@
     function patchQ(id, patch) { updateQ(list => list.map(e => (e.id === id ? Object.assign({}, e, patch) : e))); }
     function setAiText(text) { memo.aiText = text; set({ aiText: text }); }
     function aiFix(kind, year) {
-      if (kind === 'gemini-key') return { label: '기본 설정 → 개인 구독 중인 AI 연결 열기', run: () => link({ kind: 'brity' }) };
+      if (kind === 'gemini-key') return { label: '기본 설정 → AI 연결 열기', run: () => link({ kind: 'brity' }) };
       if (kind === 'roster') return { label: '학생·학부모 명단 고치기', run: () => link({ kind: 'roster' }) };
       if (kind === 'holidays') return { label: '휴일·학사일정 열기', run: () => link({ kind: 'holidays' }) };
       if (kind === 'sign-in') return { label: '다시 로그인', run: relogin };
@@ -1495,14 +1537,6 @@
       if (!text) return hint('문장을 먼저 적어 주세요.');
       if (memo.aiq.some(e => e.state === 'uncertain' && e.text === text)) return { text: T.AI_LOCKED };
       return null;
-    }
-    // REPORT-CARD-01: the same checks for the sentence of a student note row (its own box, not the entry bar's).
-    function aiNoteBlock(value) {
-      const ro = roWhy();
-      if (ro) return ro;
-      const c = aiCause();
-      if (c && !c.soft) return c;
-      return aiTextBlock(value);
     }
     // One line per corrected row, naming the changed fields. A replayed answer has no changes (attendance_ai.py).
     function aiChangeLine(x, was) {
@@ -1606,24 +1640,7 @@
       uiEvent(opts, 'submit', { queueId: entry.id, stage: 'submit' });
       set({ aiText: '', notice: null, aiNoKey: false });
       // 확인 필요 lines stay until the next sentence goes in; a sentence still open (대기, 처리 중, 결과 확인 못 함) never leaves, and 입력함 leaves by its own timer.
-      updateQ(list => list.filter(e => e.intakeItemId || ['blocked', 'check', 'not-entered', 'unavailable'].indexOf(e.state) < 0).concat(entry));
-      uiEvent(opts, 'queued', { queueId: entry.id, stage: 'queued', state: 'queued' });
-      pumpAcceptedAi();
-      return true;
-    }
-    // REPORT-CARD-01: [AI로 입력] of a student note row. The same queue, worker and answer handling as the entry bar; the
-    // entry carries the note's id so that an applied answer closes the note. An earlier 확인 필요 line of this note leaves.
-    function queueAiNote(value, it) {
-      const text = String(value || '').trim();
-      if (!data() || !text || !it || !it.id) return false;
-      if (memo.aiq.some(e => e.intakeItemId === it.id && ['waiting', 'running', 'completed', 'settling', 'uncertain'].indexOf(e.state) >= 0)) return false;
-      dropUndo();
-      memo.seq += 1;
-      const month = (it.date && it.date.slice(0, 7)) || (st().rec && st().rec.ym) || (data().cal && data().cal.thisYm) || kst(new Date().toISOString()).slice(0, 7);
-      const entry = { id: memo.seq, text, year: data().year, month, run: opts.aiInput, owner: opts, intakeItemId: it.id, state: 'waiting', msg: '', fix: null, head: '', lines: [], retry: false, replay: null };
-      uiEvent(opts, 'submit', { queueId: entry.id, stage: 'submit' });
-      set({ notice: null, aiNoKey: false });
-      updateQ(list => list.filter(e => !(e.intakeItemId === it.id && ['blocked', 'check', 'not-entered', 'unavailable', 'applied'].indexOf(e.state) >= 0)).concat(entry));
+      updateQ(list => list.filter(e => ['blocked', 'check', 'not-entered', 'unavailable'].indexOf(e.state) < 0).concat(entry));
       uiEvent(opts, 'queued', { queueId: entry.id, stage: 'queued', state: 'queued' });
       pumpAcceptedAi();
       return true;
@@ -1739,18 +1756,6 @@
       if (dirty.on && cancel && document.activeElement !== cancel) { cancel.focus(); dirty.on = false; return; }
       closeDialog();
     }
-    function s4Groups(W, D) {
-      if (!s4.list) s4.list = W.s4.map(g => ({ id: g.id, ids: g.rows.map(r => r.id) }));
-      const known = new Set(s4.list.map(g => g.id));
-      W.s4.forEach(g => { if (!known.has(g.id)) s4.list.push({ id: g.id, ids: g.rows.map(r => r.id) }); });
-      return s4.list.map(g => {
-        const now = (W.s4.find(x => x.id === g.id) || { rows: [] }).rows;
-        const ids = new Set(g.ids.concat(now.map(r => r.id)));
-        const rows = Array.from(ids).map(id => D.rowById.get(id)).filter(r => r && !r.deletedAt).sort((a, b) => (a.date < b.date ? -1 : 1));
-        return { id: g.id, st: D.byId.get(g.id), label: rows.length ? rows[0].label : '', rows };
-      }).filter(g => g.rows.length);
-    }
-
     /* ---------- AL10 student reports (2026-11-11 design §6.2, §13.1, §15) ---------- */
     // 기록하기 and 수정해서 기록 are one route: record, with the teacher's edits for the latter. One press, one
     // requestId. A lost answer locks the line as 기록 결과 확인 중 and ↻ replays the same requestId (replayLocks,
@@ -1808,12 +1813,12 @@
 
     return {
       recordReport,
-      set, setIn, announce, toast, dropUndo, flash, explain, link, relogin, reapprove, roWhy, rowWhy, lockedRow, call, read, check, flushRemote,
+      set, setIn, announce, toast, dropUndo, flash, explain, link, relogin, sessionWhy, reapprove, roWhy, rowWhy, lockedRow, call, read, check, flushRemote,
       runWrite, whyOf, patchSnap, patchRows, moveRows, manualRefresh, closeWindow, openDialog, closeDialog, closeDialogNow, setTab, goCell, setView, setPeriod,
-      toggleRow, selectRange, pickRow, moveRowDate, clearSel, chooseMonth, setRecSort, markDirty, openLB, openCellList, closeLB, pickLB,
+      toggleRow, selectRange, pickRow, moveRowDate, clearSel, chooseMonth, setRecSort, markDirty, openCellList, closeLB, pickLB,
       editCell, commitDate, commitStudent, moveCell, escapeCell, revertRow, enterRow, rowFocus, openStudentPop, openReasonPop, closePop, movePop, pickPop, followPop,
-      setAiText, aiCause, aiBlock, aiNoteBlock, queueAi, queueAiNote, putBackAi, dismissAi, focusCell,
-      openHolidayAdd, saveSetting, bindLive, primaryFromKeyboard, escapeInDialog, s4Groups, isBusy, adoptInitial,
+      setAiText, aiCause, aiBlock, queueAi, putBackAi, dismissAi, focusCell,
+      openHolidayAdd, saveSetting, bindLive, primaryFromKeyboard, escapeInDialog, isBusy, adoptInitial,
       attachQueue, detachQueue, calendarStart, calendarEnd, calendarRelease, calendarBlur
     };
   }
@@ -1833,14 +1838,29 @@
     const A = useRef(null);
     if (!A.current) A.current = createActions(opts, setS, ref, alive, bodyRef, sheetRef);
     const ctx = Object.assign({ S, D, W, opts, dialogBox, sheetRef }, A.current);
+    // SHEET-NEIS-COL-01: what this PC's 나이스 자동 입력 entered, read each time the sheet is shown (so also on the way back
+    // from the 나이스 screen). An answer that did not come or could not be read leaves the column blank.
+    useEffect(() => {
+      if (S.tab !== 'rec' || typeof opts.neisAuto !== 'function') return undefined;
+      let off = false;
+      opts.neisAuto('entered', {}).then(o => { if (!off && alive.current) setS(prev => Object.assign({}, prev, { neisIn: (o && o.entered) || null })); }).catch(() => {});
+      return () => { off = true; };
+    }, [S.tab]);
     if (opts.controller) opts.controller.current = {
       read: () => A.current.manualRefresh(),
       // WIN-TOOL-01: the window's own close button goes through the same door as ✕; a jump names a screen of this window.
       close: () => A.current.closeWindow(true),
       jump: tab => { if (WINDOWS[winOf(opts)].tabs.indexOf(tab) >= 0) A.current.setTab(tab); },
-      // Home's 「환영 인사 보내면서 …」 opens 출결관리 on the welcome dialog when the window is already open.
-      welcome: () => { if (ref.current.D && !ref.current.S.dialog) A.current.openDialog({ kind: 'welcome' }); },
       hasDialog: () => !!ref.current.S.dialog,
+      // TABLET-PC-PAGES-01: the browser's Back closes what is open on top (a cell's list, a cell's popup, a dialog as Esc
+      // does), and says whether there was something to close.
+      back: () => {
+        const now = ref.current.S;
+        if (now.lb) { A.current.closeLB(true); return true; }
+        if (now.pop) { A.current.closePop(); return true; }
+        if (now.dialog) { A.current.escapeInDialog(dialogBox.current); return true; }
+        return false;
+      },
       canLeave: () => {
         const current = ref.current.S;
         if (current.dialog || current.dialogBusy || current.setBusy) {
@@ -1900,34 +1920,61 @@
     }, []);
 
     useEffect(() => { A.current.flushRemote(); }, [S.remotePending, S.dialog, S.dialogBusy, S.setEdit, S.setBusy, S.busy, S.reading]);
-    const setupOpened = useRef(false);
+    // LINK-PROMO-GONE-01 (owner 2026-12-18 「7번도 빼.」): the 「담임 선생님이신가요?」 offer that opened by itself the first
+    // time the 출결관리 window was opened (LINK-PROMO-01, 2026-12-11) is gone. The way to the link screen is the button of
+    // 스마트폰 앱으로 출결 신고's introduction popup (IntroDialog).
+    // INTRO-POPUP-01 (owner 2026-12-15 「그 메뉴를 각각 클릭해서 사용자가 처음 들어왔을 때 우리 안내 팝업 뜨는 거 … 그 팝업들이 각 메뉴마다 다
+    // 뜨게 하려고 해 … 하단 우측에 닫기랑, 그 닫기 왼쪽에 다시 보지 않기 버튼을 두 개 넣어가지고, 한번 뜨고 다시 안 뜨게 할 수도 있어」): in a
+    // tool window, the first time a menu that has a picture (intro.js) is shown since the window was opened, its popup opens.
+    // [닫기] closes it until the window is opened again; [다시 보지 않기] is remembered in this account's folder on this PC
+    // (bridge.py intro_state / intro_off). A state that cannot be read shows no popup at all (a read failure never brings
+    // one back). One dialog at a time: the popup waits for an open dialog and, in 출결관리, for the class's year to be
+    // read. Nothing is sent or read from the server for it.
+    // INTRO-EVERY-TIME-01 (owner 2026-12-17 「다시는 보지 않기를 누르지 않았는데 다시 그메뉴로 들어갔는데 안뜨더라고. 계속 뜨게 해줄래?」):
+    // the popup opens on every visit to the menu's screen (each change to it, and the window opening on it) until
+    // [다시 보지 않기] is pressed for that menu. introShown holds the screen whose popup this visit already had, so [닫기]
+    // keeps it closed only until the teacher leaves that screen.
+    // INTRO-VIDEO-01 (owner 2026-12-18 「이 내용이 다 들어갈 수 있게 영상 다시만들어줘.」; supersedes NOTE-BOARD-01's popups of a
+    // note's rows 메시지 원문 · 요약정리 · 등록내역): a screen's popups are those of intro.js. In 출결관리 and 학부모 알림장 a screen
+    // has its own (rec, rep, mkrep, neis, lnk). The 도우미 window is one board: when it is shown, 「경기도교육청 Brity messenger
+    // 도우미」 (board) opens, and after it is closed, 「관련 메시지 통합」 (merge) (LINK-PROMO-GONE-01's plan 2: one after the
+    // other, when the window that holds the button is shown). A popup turned off is skipped; neither opens while a note's
+    // popup is open (notePop: the row shown in it, '' while no note is open). introShown holds the screen of this visit and
+    // the popups it already had.
+    const introShown = useRef({ screen: '', had: [] }), introOff = useRef(null), introAsked = useRef(false);
+    const [introTick, setIntroTick] = useState(0);   // the popup looks again once what was turned off has been read
+    const [notePop, setNotePop] = useState('');
     useEffect(() => {
-      if (D && opts.chatSetup && !setupOpened.current) {
-        setupOpened.current = true;
-        A.current.openDialog({ kind: 'welcome', ...(opts.chatSetup.ids ? { ids: opts.chatSetup.ids } : {}) });
+      const I = window.TMIntro, note = winOf(opts) === 'note', screen = note ? 'board' : S.tab;
+      if (!I || !framed(opts) || typeof opts.introState !== 'function') return;
+      // The screen under an open introduction changed (a jump from Home): that popup belongs to the screen before.
+      if (S.dialog && S.dialog.kind === 'intro' && S.dialog.screen !== screen) { A.current.closeDialog(); return; }
+      if (introShown.current.screen !== screen) introShown.current = { screen, had: [] };
+      const queue = (note ? ['board', 'merge'] : [screen]).filter(id => I.has(id));
+      if (!queue.length) return;
+      // In 출결관리 it waits for the complete read of the year.
+      if (S.dialog || (note && notePop) || (winOf(opts) === 'att' && (!D || (W && W.partial)))) return;
+      if (introOff.current === null) {
+        if (introAsked.current) return;
+        introAsked.current = true;
+        (async () => {
+          let off = 'all';
+          try { const state = await opts.introState(); if (state && Array.isArray(state.off)) off = new Set(state.off.map(String)); } catch (err) { off = 'all'; }
+          introOff.current = off;
+          if (alive.current) setIntroTick(n => n + 1);
+        })();
+        return;
       }
-    }, [D]);
-    // LINK-PROMO-01 (owner 2026-12-11 「처음으로 출결관리 버튼을 누를 때 … 담임에 체크한 선생님들한테 "담임선생님이신가요?" … 이 앱
-    // 보내는걸 추천한다~ 자동등록이다 안내 홍보 팝업이 딱 뜨고. 그리고 하겠다는 확인 버튼 누르면 바로 링크보내기로 가게」): the first
-    // time the 출결관리 window opens from Home (no jump), for a teacher whose profile says 담임, with a class of
-    // students, while no link has reached anyone yet and some can be sent, a popup offers the links once; its
-    // confirm opens the link screen. It is asked once in this account's folder on this PC; a class whose links
-    // have all gone is marked as asked without a popup. Nothing is sent from the popup.
-    const promoDecided = useRef(false);
-    useEffect(() => {
-      if (promoDecided.current || !D || !W || W.partial || !W.lnkKnown || !W.lnkActive || D.readOnly) return;
-      if (winOf(opts) !== 'att' || !framed(opts) || opts.chatSetup || opts.startTab || typeof opts.linkPromoState !== 'function') return;
-      promoDecided.current = true;
-      (async () => {
-        let state = null;
-        try { state = await opts.linkPromoState(); } catch (err) { return; }
-        if (!state || state.asked || !state.homeroom || !alive.current || memo.gen !== opts.generation) return;
-        const show = W.lnkReached === 0 && W.lnkCount > 0;
-        if (show && ref.current.S.dialog) return;
-        try { await opts.linkPromoAsked(); } catch (err) { return; }
-        if (show && alive.current && !ref.current.S.dialog) A.current.openDialog({ kind: 'link-promo' });
-      })();
-    }, [D]);
+      if (introOff.current === 'all') return;
+      const tab = queue.find(id => introShown.current.had.indexOf(id) < 0 && !introOff.current.has(id));
+      if (!tab) return;
+      introShown.current.had.push(tab);
+      A.current.openDialog({ kind: 'intro', tab, screen, never: () => {
+        introOff.current.add(tab);
+        // The file is this PC's own; a write that fails only means the popup comes again the next time the window opens.
+        try { Promise.resolve(opts.introOff(tab)).catch(() => {}); } catch (err) { /* nothing more to do */ }
+      } });
+    }, [S.tab, notePop, !!S.dialog, D, introTick]);
 
     // The count goes through the polite live region (SCREENS "Keyboard").
     const announcedSel = useRef(0);
@@ -1948,19 +1995,31 @@
       return () => window.removeEventListener('resize', measure);
     }, []);
 
-    // MENU-LEFT-01: wide, the menu is open and pushes the content; under NARROW_BELOW it starts folded (a 56px rail)
-    // and opens over the content. Crossing the width puts the menu back to that width's start.
-    const noteView = NOTE_VIEWS.includes(S.tab);
-    const narrowBelow = noteView ? NOTE_DOCK_WIDTH : NARROW_BELOW;
-    const [menu, setMenu] = useState(() => { const narrow = window.innerWidth < narrowBelow; return { narrow, open: !narrow }; });
+    // MENU-LEFT-01: wide, the menu is open and pushes the content; under NARROW_BELOW it lies over the content.
+    // MENU-OPEN-FIRST-01 (owner 2026-12-15 「PC 앱에서는 좌측 메뉴가 펼쳐져 있는 게 먼저야 … 펼쳐져 있는 게 가장 처음 장면이야」):
+    // the first scene of the window has the menu open at any width (narrow: open over the content).
+    // MENU-STAY-OPEN-01 (owner 2026-12-17 「좌측메뉴 안닫히게 하라고. 계속 열려있게 해. 다른 지점을 클릭해서 내가 의도적으로 닫지 않는 이상」):
+    // only the teacher's own press folds or opens the menu: the ☰ button, or (narrow, menu over the content) a press on the
+    // dark part beside it. Choosing a row, a screen change, a popup closing, Esc and a change of the window's width never do;
+    // the width only decides whether the open menu pushes the content or lies over it. The choice is kept for this window
+    // kind while the program runs (memo.menuOpen), so opening the window again shows the menu as the teacher left it.
+    const noteWin = winOf(opts) === 'note';   // NOTE-BOARD-01: no left menu, the board takes the whole window
+    const narrowBelow = NARROW_BELOW;
+    // MENU-OVER-01 (owner 2026-12-18 「태블릿에서 좌측메뉴가 오른쪽으로 메인화면을 밀어내는게 아니고, 덮으면 되잖아.」): on the tablet's
+    // page (WEB) the open menu lies over the content at every width, as it does under NARROW_BELOW in the Windows app: the
+    // 56px rail keeps its place in the layout, the open menu comes out as a drawer with the dark part beside it, and the
+    // content keeps its width (lying down, the open menu pushed the sheet and its ⋮ column squeezed 사유). A tablet starts
+    // with the menu folded in both orientations (후속 요구로 대체: TABLET-PC-PAGES-01's 「lying down it is open」); the
+    // teacher's own last press (memo.menuOpen) is kept as before. The Windows app has no window.TMWeb and is as it was.
+    const overContent = () => !!WEB || window.innerWidth < narrowBelow;
+    const [menu, setMenu] = useState(() => { const narrow = overContent(); const kept = memo.menuOpen[winOf(opts)]; return { narrow, open: typeof kept === 'boolean' ? kept : !WEB }; });
+    const setMenuOpen = open => { memo.menuOpen[winOf(opts)] = open; setMenu(m => (m.open === open ? m : Object.assign({}, m, { open }))); };
     useLayoutEffect(() => {
       if (!framed(opts)) return undefined;
-      const measure = () => { const narrow = window.innerWidth < narrowBelow; setMenu(m => (m.narrow === narrow ? m : { narrow, open: !narrow })); };
-      const onEsc = ev => { if (ev.key === 'Escape' && !ref.current.S.dialog) setMenu(m => (m.narrow && m.open ? Object.assign({}, m, { open: false }) : m)); };
+      const measure = () => { const narrow = overContent(); setMenu(m => (m.narrow === narrow ? m : Object.assign({}, m, { narrow }))); };
       measure();
       window.addEventListener('resize', measure);
-      document.addEventListener('keydown', onEsc);
-      return () => { window.removeEventListener('resize', measure); document.removeEventListener('keydown', onEsc); };
+      return () => window.removeEventListener('resize', measure);
     }, [narrowBelow]);
 
     // The window's place, restored after a linked window closes.
@@ -1971,6 +2030,9 @@
       if (S.restoreTop) bodyRef.current.scrollTop = S.restoreTop;
     }, [D]);
 
+    // TABLET-PC-PAGES-01: the page that holds this window hears when something that Back should close opens or closes.
+    const layered = !!(S.dialog || S.lb || S.pop);
+    useEffect(() => { if (typeof opts.onDialog === 'function') opts.onDialog(layered); }, [layered]);
     useEffect(() => {
       if (!S.lb) return undefined;
       const onDown = ev => {
@@ -1979,11 +2041,14 @@
         A.current.set({ lb: null });
       };
       document.addEventListener('mousedown', onDown);
-      return () => document.removeEventListener('mousedown', onDown);
+      document.addEventListener('touchstart', onDown);   // TOUCH-LAYER-01
+      return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('touchstart', onDown); };
     }, [S.lb]);
 
+    // SETUP-ATT-ROW-DROP-01 (owner 2026-12-18): card "work" is the top of 기본 설정 → Calendar · Tasks. It shows the notice and
+    // 「결과를 확인하지 못한 작업」 only: no band and no state notice, which belong to the 출결 screens.
     if (opts.card) return html`<div class="att att-card-embed">
-      <${Bands} ctx=${ctx} />
+      ${opts.card === 'work' ? null : html`<${Bands} ctx=${ctx} />`}
       ${(() => {
         // No read time and no second 읽는 중… under a card window (owner 2026-11-13); a read failure always shows.
         const note = S.readError;
@@ -2002,16 +2067,16 @@
     if (framed(opts)) return html`
       <div class=${'att att-overlay att-win' + (S.short ? ' att-short' : '')}>
         <div class=${'att-modal att-win-shell' + (menu.narrow ? ' att-win-narrow' : '')} inert=${S.dialog ? true : null}>
-          <${LeftMenu} ctx=${ctx} menu=${menu} setMenu=${setMenu} />
-          ${menu.narrow && menu.open ? html`<div class="att-win-scrim" onClick=${() => setMenu(m => Object.assign({}, m, { open: false }))}></div>` : null}
+          ${noteWin ? null : html`<${LeftMenu} ctx=${ctx} menu=${menu} setMenuOpen=${setMenuOpen} />`}
+          ${!noteWin && menu.narrow && menu.open ? html`<div class="att-win-scrim" onClick=${() => setMenuOpen(false)}></div>` : null}
           <div class="att-win-main">
-            ${noteView ? null : html`<${Head} ctx=${ctx} />
+            ${noteWin ? null : html`<${Head} ctx=${ctx} />
             <${Bands} ctx=${ctx} />
             <div class=${'att-body' + (sheetMode ? ' att-body-rec' : '')} ref=${bodyRef} onScroll=${S.lb ? () => A.current.closeLB() : null}>
               ${D ? html`<${DraftRecovery} ctx=${ctx} />` : null}
               <${Boundary} opts=${opts}><${Body} ctx=${ctx} /></${Boundary}>
             </div>`}
-            ${winOf(opts) === 'note' ? html`<${NotesPane} on=${noteView} tab=${S.tab} opts=${opts} />` : null}
+            ${noteWin ? html`<${NotesPane} opts=${opts} onPopup=${setNotePop} />` : null}
           </div>
         </div>
         ${S.dialog ? html`<${DialogHost} ctx=${ctx} />` : null}
@@ -2039,13 +2104,12 @@
       </div>`;
   }
 
-  // WIN-TOOL-01 (stage 3): the chosen note and the list of the 도우미 window. notes.js (opts.notes) draws into this box;
-  // the box stays while another screen is shown, so the list's page, the ticks and the chosen note are kept.
+  // WIN-TOOL-01 (stage 3) · NOTE-BOARD-01: the board of the 도우미 window and the popup of a note. notes.js (opts.notes)
+  // draws into this box and says which screen of a note's popup is shown ('' when none), for the introduction popups.
   function NotesPane(p) {
     const box = useRef(null), notes = p.opts.notes;
-    useLayoutEffect(() => { if (notes) notes.attach(box.current); }, []);
-    useEffect(() => { if (p.on && notes) notes.view(p.tab); }, [p.on, p.tab]);
-    return html`<div class="nt-host" ref=${box} hidden=${p.on ? null : true}></div>`;
+    useLayoutEffect(() => { if (notes) notes.attach(box.current, p.onPopup); }, []);
+    return html`<div class="nt-host" ref=${box}></div>`;
   }
 
   // A paint failure must not leave a blank window or hide itself (OBS-09).
@@ -2090,9 +2154,7 @@
     const inFrame = framed(ctx.opts);
     // TITLE-SUB-01 (owner 2026-12-09 「똑같은게 중복으로 나오는경우가 있네. 아래거 지워도 되겠네. 작은글씨는 큰 글씨 제목 오른쪽에
     // 두고」): the card heading that repeated the screen's name is gone; its small grey text sits right of the big title.
-    const W = ctx.W;
-    const sub = !inFrame ? '' : S.tab === 'miss' ? (D && W && W.s4.length ? '학생 ' + W.s4.length + '명 · ' + W.missRows + '줄' : '')
-      : S.tab === 'lnk' ? '학생과 학부모가 결석·지각·조퇴·결과를 선생님께 알리는 앱을 설치하는 주소예요' : '';
+    const sub = inFrame && S.tab === 'lnk' ? '학생과 학부모가 결석·지각·조퇴·결과를 선생님께 알리는 앱을 설치하는 주소예요' : '';
     return html`<div class="att-head">
       <h2 class="att-title" id="att-title">${inFrame ? (TABS.find(t => t[0] === S.tab) || TABS[0])[1] : D ? titleOf(D, ctx.opts) : WINDOWS[winOf(ctx.opts)].name}${inFrame && AI_TABS.has(S.tab) ? html` <${AiMark} />` : null}${sub ? html`<small class="att-title-sub">${sub}</small>` : null}</h2>
       <span class="att-save">${read}</span>
@@ -2105,6 +2167,7 @@
   // MENU-LEFT-01: the icons of the left menu (24 grid, drawn as lines like the app's other icons).
   const MENU_ICONS = {
     menu: html`<line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/>`,
+    home: html`<path d="M3 11 12 3l9 8"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-6h4v6"/>`,
     table: html`<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="3" x2="9" y2="21"/>`,
     phone: html`<rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="10.5" y1="18" x2="13.5" y2="18"/>`,
     chart: html`<line x1="4" y1="20" x2="20" y2="20"/><line x1="7" y1="16" x2="7" y2="11"/><line x1="12" y1="16" x2="12" y2="5"/><line x1="17" y1="16" x2="17" y2="8"/>`,
@@ -2117,44 +2180,40 @@
     calplus: html`<rect x="3" y="4" width="18" height="17" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="12" y1="13" x2="12" y2="18"/><line x1="9.5" y1="15.5" x2="14.5" y2="15.5"/>`,
     users: html`<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>`,
     calendar: html`<rect x="3" y="4" width="18" height="17" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="16" y1="2" x2="16" y2="6"/>`,
-    chat: html`<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>`,
-    grid: html`<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="9" x2="9" y2="21"/><line x1="15" y1="9" x2="15" y2="21"/>`
+    grid: html`<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="9" x2="9" y2="21"/><line x1="15" y1="9" x2="15" y2="21"/>`,
   };
   const MenuIcon = p => html`<svg class="att-menu-ic" viewBox="0 0 24 24" aria-hidden="true">${MENU_ICONS[p.name]}</svg>`;
   // What a row's count counts, for its tooltip. The counts are the product's own (workItems); none while the year is not read whole.
-  function menuCount(W, tab, D, daily) {
+  function menuCount(W, tab, notes) {
     if (!W || W.partial) return null;
-    // The 안내 row counts today's notices that can be sent now, as the 안내 screen counts them (NOTICE-TAB-01).
-    if (tab === 'msg') { const n = ncOpenCount(D, daily); return n ? { n, tip: '오늘 보낼 수 있는 안내 ' + n + '건' } : null; }
-    if (tab === 'rep' && W.repCount) return { n: W.repCount, tip: [W.s10.length ? '기록할 신고 ' + W.s10.length + '건' : '', W.s9.length ? '확인이 필요한 학생 쪽지 ' + W.s9.length + '건' : ''].filter(Boolean).join(' · ') };
-    if (tab === 'miss' && W.missCount) return { n: W.missCount, tip: [W.s4.length ? '서류를 안 낸 학생 ' + W.s4.length + '명' : '', W.s3r.length ? '보내지 못한 독려 ' + W.s3r.length + '건' : ''].filter(Boolean).join(' · ') };
-    if (tab === 'lnk' && W.lnkCount) return { n: W.lnkCount, tip: '링크를 아직 보내지 않은 ' + [W.lnkUnsent.student ? '학생 ' + W.lnkUnsent.student + '명' : '', W.lnkUnsent.guardian ? '학부모 ' + W.lnkUnsent.guardian + '명' : ''].filter(Boolean).join(' · ') };
+    // 알림장 만들어 보내기: the notes whose 안내 has not gone out yet (family.js).
+    if (tab === 'make') return notes ? { n: notes, tip: '아직 보내지 않은 쪽지 안내 ' + notes + '건' } : null;
+    if (tab === 'rep' && W.repCount) return { n: W.repCount, tip: '기록할 신고 ' + W.repCount + '건' };
     return null;
   }
   function LeftMenu(p) {
-    const ctx = p.ctx, S = ctx.S, W = ctx.W, menu = p.menu, rail = !menu.open, note = winOf(ctx.opts) === 'note';
-    const daily = useDaily(ctx, note);
-    const toggle = () => p.setMenu(m => Object.assign({}, m, { open: !m.open }));
-    // 「쪽지 목록」 (parent) shows 메시지 원문.
-    const pick = tab => { ctx.setTab(tab === 'notes' ? 'original' : tab); if (menu.narrow) p.setMenu(m => Object.assign({}, m, { open: false })); };
-    return html`<nav class=${'att-menu' + (note ? ' att-menu-note' : '') + (rail ? ' att-menu-rail' : '') + (menu.narrow && menu.open ? ' att-menu-drawer' : '')} aria-label=${WINDOWS[winOf(ctx.opts)].name + ' 화면'}>
+    const ctx = p.ctx, S = ctx.S, W = ctx.W, menu = p.menu, rail = !menu.open;
+    const unsent = FAMILY ? FAMILY.useFamily(ctx, winOf(ctx.opts) === 'family') : 0;
+    const toggle = () => p.setMenuOpen(!menu.open);
+    // NEIS-SOON-01: a row without a screen leaves the drawer open (only its toast shows).
+    const pick = tab => ctx.setTab(tab);   // MENU-STAY-OPEN-01: a chosen row never folds the menu
+    return html`<nav class=${'att-menu att-menu-note' + (rail ? ' att-menu-rail' : '') + (menu.narrow && menu.open ? ' att-menu-drawer' : '')} aria-label=${WINDOWS[winOf(ctx.opts)].name + ' 화면'}>
       <button type="button" class="att-menu-ham" aria-label=${menu.open ? '메뉴 접기' : '메뉴 펼치기'} title=${menu.open ? '메뉴 접기' : '메뉴 펼치기'} aria-expanded=${menu.open ? 'true' : 'false'} onClick=${toggle}><${MenuIcon} name="menu" /></button>
-      ${(note ? NOTE_MENU : MENU).map(group => html`${group[1].map(row => {
+      ${ctx.opts.onHome ? html`<button type="button" class="att-menu-row att-menu-home" title=${rail ? '홈' : null} onClick=${() => ctx.opts.onHome()}><${MenuIcon} name="home" /><span class="att-menu-nm"><span class="att-menu-t">홈</span></span></button>` : null}
+      ${menuOf(ctx.opts).map(group => html`${group[1].map(row => {
           // LEFT-MENU-02: a group name is a label, not a button.
           if (row[3] === 'group') return html`<div key=${row[0]} class="att-menu-row att-menu-grp" aria-hidden=${rail ? 'true' : null}><${MenuIcon} name=${row[2]} /><span class="att-menu-nm"><span class="att-menu-t">${row[1]}</span></span></div>`;
-          const on = S.tab === row[0], count = menuCount(W, row[0], ctx.D, daily), parent = row[3] === 'parent' && NOTE_VIEWS.indexOf(S.tab) >= 0;
-          return html`<button type="button" key=${row[0]} data-tab=${row[0]} class=${'att-menu-row' + (row[3] === 'sub' ? ' att-menu-sub' : '') + (row[3] === 'parent' ? ' att-menu-parent' : '') + (parent ? ' att-menu-par' : '') + (on ? ' att-on' : '')} aria-current=${on ? 'page' : null}
+          const on = S.tab === row[0], count = menuCount(W, row[0], unsent), parent = row[3] === 'parent' && NOTE_VIEWS.indexOf(S.tab) >= 0;
+          return html`<button type="button" key=${row[0]} data-tab=${row[0]} class=${'att-menu-row' + (row[3] === 'sub' ? ' att-menu-sub' : '') + (row[3] === 'parent' ? ' att-menu-parent' : '') + (parent ? ' att-menu-par' : '') + (on ? ' att-on' : '') + (WEB && !opensScreen(row[0]) ? ' att-menu-pc' : '')} aria-current=${on ? 'page' : null}
             title=${count ? row[1] + ' · ' + count.tip : rail ? row[1] : null} onClick=${() => pick(row[0])}>
             <${MenuIcon} name=${row[2]} /><span class="att-menu-nm"><span class="att-menu-t">${row[1]}</span><span class="att-menu-b" aria-hidden="true">${row[1]}</span></span>
-            ${row[4] ? html`<${AiMark} />` : null}${count ? html`<span class="att-cnt" aria-label=${count.tip}>${count.n}</span>` : null}</button>`;
+            ${row[4] ? html`<${AiMark} />` : null}${WEB && !opensScreen(row[0]) ? html`<${PcTag} />` : null}${count ? html`<span class="att-cnt" aria-label=${count.tip}>${count.n}</span>` : null}</button>`;
         })}`)}
     </nav>`;
   }
 
   function Tabs(p) {
     const ctx = p.ctx, S = ctx.S, W = ctx.W, tabs = tabsOf(ctx.opts);
-    // The 안내 tab counts the notices of today that can be sent now (this PC's records, NOTICE-TAB-01).
-    const daily = useDaily(ctx, winOf(ctx.opts) === 'note');
     const keyNav = ev => {
       if (ev.key !== 'ArrowRight' && ev.key !== 'ArrowLeft') return;
       ev.preventDefault();
@@ -2165,7 +2224,7 @@
     };
     return html`<div class="att-tabs" role="tablist" aria-label=${WINDOWS[winOf(ctx.opts)].name + ' 화면'} onKeyDown=${keyNav}>
       ${tabs.map(t => {
-        const n = W && !W.partial ? t[0] === 'rep' ? W.repCount : t[0] === 'miss' ? W.missCount : t[0] === 'lnk' ? W.lnkCount : t[0] === 'msg' ? ncOpenCount(ctx.D, daily) : 0 : 0;
+        const n = W && !W.partial && t[0] === 'rep' ? W.repCount : 0;
         return html`<button type="button" key=${t[0]} data-tab=${t[0]} class=${'att-tab' + (S.tab === t[0] ? ' att-on' : '')} role="tab" aria-selected=${S.tab === t[0] ? 'true' : 'false'}
           tabindex=${S.tab === t[0] ? 0 : -1} onClick=${() => ctx.setTab(t[0])}>${t[1]}${n ? html`<span class="att-cnt" aria-label=${n + '개'}>${n}</span>` : null}</button>`;
       })}
@@ -2187,14 +2246,15 @@
 
   function Body(p) {
     const ctx = p.ctx, S = ctx.S, D = ctx.D;
+    if (ctx.card === 'work') return D ? html`<${NoticeSlot} ctx=${ctx} /><${ConnectWork} ctx=${ctx} />` : null;   // SETUP-ATT-ROW-DROP-01
     if (S.stateNote === 'import') return html`<div class="fill-center"><div class="att-notice att-muted" role="status">${T.IMPORTING}</div></div>`;
     if (S.stateNote === 'import-failed') return html`<div class="fill-center"><div class="att-notice att-muted" role="status">${T.IMPORT_FAILED}</div></div>`;
     if (S.stateNote === 'no-year') return html`<div class="fill-center"><div class="att-notice att-muted" role="status">${T.NO_YEAR}</div></div>`;
     if (S.readError && !D) return html`<div class="fill-center"><div class="att-notice att-warn" role="status">${S.readError}</div></div>`;
     if (ctx.card === 'holidays') return html`<${HolidaysTab} ctx=${ctx} />`;
     // 2026-11-17 (owner): 학생 결석 신고 링크 lives only in its attendance-window tab, not in 연결 → 출결 or the wizard.
-    if (ctx.card === 'connect') return D ? html`<${NoticeSlot} ctx=${ctx} /><${ClassChatRow} ctx=${ctx} /><${ConnectWork} ctx=${ctx} />` : chatRows(CHAT_ROWS_READING);
-    const View = { rep: ReportsTab, miss: MissingTab, lnk: LinksTab, rec: RecordsTab, msg: MessagesTab, sum: SummaryTab, log: SendLogTab, neis: NeisTab, mkrep: MakeReportTab }[S.tab] || RecordsTab;
+    if (ctx.card === 'connect') return D ? html`<${NoticeSlot} ctx=${ctx} /><${ConnectWork} ctx=${ctx} />` : null;
+    const View = { rep: ReportsTab, lnk: LinksTab, rec: RecordsTab, sum: SummaryTab, neis: NeisTab, mkrep: MakeReportTab, make: FAMILY && FAMILY.MakeTab, sent: FAMILY && FAMILY.SentTab }[S.tab] || RecordsTab;
     return html`<${View} ctx=${ctx} />`;
   }
 
@@ -2216,6 +2276,9 @@
     const onVoice = async () => {
       const box = boxRef.current;
       if (!box) return;
+      // TABLET-PC-PAGES-01: on a tablet the browser listens (tablet.js): the words go into the box as they are heard, and
+      // the grey line says what the browser is doing.
+      if (WEB) { WEB.voice(box, line => { setVoice(line || ''); if (line) ctx.announce(line); }, value => ctx.setAiText(value)); return; }
       box.focus();
       let out = null, said = '';
       try { out = await ctx.opts.voiceTyping(); } catch (e) { said = (e && e.message) || T.VOICE_UNKNOWN; }
@@ -2243,7 +2306,7 @@
         <textarea class="att-entry-box" ref=${boxRef} rows="1" placeholder="예: 7번 조OO 오늘 늦잠으로 지각" aria-label=${T.AI_LABEL} value=${S.aiText}
           onInput=${ev => ctx.setAiText(ev.target.value)} onKeyDown=${onKey}></textarea>
         <span class="att-entry-acts">
-          <button type="button" class="att-voice" title=${T.VOICE_TIP} aria-label=${T.VOICE_LABEL}
+          <button type="button" class="att-voice" title=${WEB ? WEB.voiceName : T.VOICE_TIP} aria-label=${WEB ? WEB.voiceName : T.VOICE_LABEL}
             onMouseDown=${ev => ev.preventDefault()} onClick=${onVoice}><${MicIcon} /></button>
           <${Btn} ctx=${ctx} cls="att-btn att-btn-ai" title="Enter" why=${block} onClick=${send}>AI로 입력</${Btn}>
         </span>
@@ -2256,7 +2319,7 @@
   // A space of two lines that is always there, so nothing below it moves: 처리 중… and the count waiting, 입력함 for a few seconds, then empty.
   // Amber lines (확인 필요, 결과 확인 못 함) stay until the next sentence or ↻ and may make the space taller.
   function AiQueue(p) {
-    const ctx = p.ctx, q = ctx.S.aiq.filter(e => !e.hidden && !e.intakeItemId);
+    const ctx = p.ctx, q = ctx.S.aiq.filter(e => !e.hidden);
     const boxRef = useRef(null);
     useLayoutEffect(() => { if (boxRef.current) boxRef.current.scrollTop = boxRef.current.scrollHeight; }, [q.length]);
     const waiting = q.filter(e => e.state === 'waiting');
@@ -2270,7 +2333,7 @@
     const ctx = p.ctx, e = p.e;
     const said = html`<span class="att-q-said" title=${e.text}>${'“' + e.text + '”'}</span>`;
     // A line of a student note row has no 다시 입력: the sentence is still in that row's box.
-    const again = e.retry && !e.intakeItemId ? html`<button type="button" class="att-btn-quiet att-btn-sm" onClick=${() => ctx.putBackAi(e)}>다시 입력</button>` : null;
+    const again = e.retry ? html`<button type="button" class="att-btn-quiet att-btn-sm" onClick=${() => ctx.putBackAi(e)}>다시 입력</button>` : null;
     const dismiss = html`<button type="button" class="att-ic-btn" aria-label="안내 닫기" onClick=${() => ctx.dismissAi(e.id)}>✕</button>`;
     if (e.state === 'running' || e.state === 'completed' || e.state === 'settling') return html`<div class="att-resl"><${Chip} tone="muted">처리 중…</${Chip}><span class="att-resl-tx">${e.ai ? html`<span class="att-q-ai">${e.ai}</span>` : null}${said}</span></div>`;
     if (e.state === 'uncertain') return html`<div class="att-resl"><${Chip} tone="warn">결과 확인 못 함</${Chip}><span class="att-resl-tx">${e.msg} ${said}</span>${dismiss}</div>`;
@@ -2310,11 +2373,15 @@
 
   /* ---------- 출결 기록: a sheet of one month (D26, D27) ---------- */
   // Column widths. No stacking at any width: below the sum the table scrolls sideways with the first three columns pinned.
-  // 2026-11-27 (owner, WIN-SPLIT-01): no Google Chat column and no reminder button here; reminders are sent and
-  // followed in the Google Chat 보내기 window. The row-action column keeps its fixed width (저장 중…, 취소).
-  // GRIP-LEFT-01 (owner 2026-12-12): the drag handle sits left of the check box in the first column, and 등록 is the last column.
-  const sheetCols = () => [48, 100, 88, 78, 62, null, 58, 80, 80, 58];
-  const REASON_MIN = 90;
+  // No 독려 column and no 독려 button here: 출결 서류 독려 goes out with the 학부모 알림장 (PARENT-NOTICE-04). The row-action column keeps its fixed width (저장 중…, 취소).
+  // GRIP-LEFT-01 (owner 2026-12-12): the drag handle sits left of the check box in the first column.
+  // PARENT-MEMO-01, SHEET-NEIS-COL-01: 나이스 stands before the last column, 학부모 쪽지 (the 학부모's words to the teacher).
+  // TOUCH-LAYER-01: for a finger the first column is wide enough for the handle (⠿), and a last column holds the row's ⋮.
+  // The two columns of free text (사유, 학부모 쪽지) give the room for both: a tablet lying on its side (1180px) shows
+  // the whole row with its ⋮, and a cut text is read with a press (the tip below).
+  // SHEET-NEIS-COL-01: 나이스 is 54px (the header's three letters, the 「입력」 mark) and 학부모 쪽지 82/84px, its whole header.
+  const sheetCols = () => (touchUi() ? [68, 98, 86, 74, 62, null, 56, 78, 78, 66, 96, 44] : [48, 98, 86, 74, 62, null, 56, 78, 78, 66, 96]);
+  const REASON_MIN = 90, REASON_MIN_TOUCH = 50;
   const SHEET_ROW_H = 34;
   const SHORT_HEIGHT = 480;
   const READ_SOON_MS = 1200, REASON_SUGGESTIONS = 6, AI_DONE_MS = 5000;
@@ -2491,10 +2558,7 @@
       let wait = 0, last = 0;
       const middle = () => { const mid = el.scrollLeft + el.clientWidth / 2; let best = null, gap = Infinity;
         for (const b of el.children) { if (b.disabled) continue; const d = Math.abs(b.offsetLeft + b.offsetWidth / 2 - mid); if (d < gap) { gap = d; best = b; } } return best; };
-      const crown = el.parentElement && el.parentElement.classList.contains('att-crown') ? el.parentElement : null;
-      const turn = () => { if (crown) crown.style.setProperty('--crown-x', (-Math.round(el.scrollLeft)) + 'px'); };
-      turn();
-      const onScroll = () => { turn(); clearTimeout(wait); wait = setTimeout(() => { const b = middle(); if (b && b.getAttribute('aria-pressed') !== 'true') b.click(); }, 180); };
+      const onScroll = () => { clearTimeout(wait); wait = setTimeout(() => { const b = middle(); if (b && b.getAttribute('aria-pressed') !== 'true') b.click(); }, 180); };
       const onWheel = ev => { const d = Math.abs(ev.deltaX) > Math.abs(ev.deltaY) ? ev.deltaX : ev.deltaY; if (!d) return; ev.preventDefault();
         const now = Date.now(); if (now - last < 90) return; last = now;
         const b = el.children[0]; el.scrollBy({ left: Math.sign(d) * (b ? b.offsetWidth + 2 : 54), behavior: 'smooth' }); };
@@ -2507,10 +2571,8 @@
   // The month strip of the sheet (3월 … 2월). The NEIS screen uses the same strip and so the same month.
   function MonthStrip(p) {
     const ctx = p.ctx, D = ctx.D, rec = ctx.S.rec;
-    // WHEEL-CROWN-01 (owner 2026-12-12, mockup B 「용두」 with A's glass window): fine grooves above and below that turn with
-    // the wheel, a small index mark and a glass window over the middle month.
-    return html`<span class="att-crown"><span class="att-crown-index" aria-hidden="true"></span><span class="att-crown-glass" aria-hidden="true"></span><${WheelRow} label="달" items=${MONTHS.map(m => { const ym = D ? monthYm(D.cal, m) : '';
-      return { key: m, text: m + '월', on: !!D && rec.ym === ym, pick: () => { if (D) ctx.chooseMonth(ym); } }; })} /></span>`;
+    return html`<span class="att-bezel"><span class="att-bezel-track"><${WheelRow} label="달" items=${MONTHS.map(m => { const ym = D ? monthYm(D.cal, m) : '';
+      return { key: m, text: m + '월', on: !!D && rec.ym === ym, pick: () => { if (D) ctx.chooseMonth(ym); } }; })} /></span></span>`;
   }
   /* LEFT-MENU-02 (owner 2026-12-09): 출결 신고서 만들기. Right: the month's rows a report is made from (결석·지각·조퇴·결과),
      grouped as the server groups them (one 결석 report per student and reason in the month; a row that has a report is
@@ -2587,6 +2649,7 @@
   // (a frame made Google ask a cookie question in a box WebView2 draws). The page opens the shown 신고서 once;
   // the teacher closing that window is kept until another 신고서 is chosen.
   let reportDocShown = '', reportDocOpen = false, reportDocRedraw = null;
+  const DOC_TAB = '새 탭에서 신고서 열기';
   window.TMReportDocClosed = () => { reportDocOpen = false; if (reportDocRedraw) reportDocRedraw(); };
   async function showReportDoc(ctx, url) {
     reportDocShown = url;
@@ -2594,6 +2657,13 @@
     catch (e) { ctx.toast((e && e.message) || '신고서 창을 열지 못했어요.'); }
     if (reportDocRedraw) reportDocRedraw();
   }
+  // TABLE-SORT-01: the columns of the 신고서 board. 신고서 runs from what needs the teacher to what is done.
+  const MK_STATES = ['만들지 못함', '확인 필요', '만드는 중', '아직 없음', '이미 있음', '만듦'];
+  const mkState = (x, D) => { if (x.docId) return '만듦'; const st = reportState(x, D); return st?.state === 'done' ? '이미 있음' : st?.state === 'failed' ? '만들지 못함' : st?.state === 'unknown' ? '확인 필요' : st?.state === 'running' ? '만드는 중' : '아직 없음'; };
+  const MK_COLS = D => ({
+    date: { type: 'date', get: x => x.first.date }, name: { type: 'num', first: 1, get: x => (x.first.n < 9999 ? x.first.n : null) },
+    kind: { type: 'order', order: KINDS, get: x => x.first.kind }, reason: { type: 'text', get: x => x.first.reason },
+    state: { type: 'order', order: MK_STATES, get: x => mkState(x, D) } });
   function MakeReportTab(p) {
     const ctx = p.ctx, S = ctx.S, D = ctx.D;
     const [pick, setPick] = useState('');
@@ -2601,8 +2671,12 @@
     // [더보기] 「문서만 보기」 switches to the document alone (REPORT-DOCS-FIT-01) and back.
     const [tools, setTools] = useState(true);
     const [, setTick] = useState(0);
+    // The board's page follows the chosen 신고서; a page the teacher turned to stays until another is chosen.
+    const [turned, setTurned] = useState(null);
     const bump = () => setTick(t => t + 1);
-    const ym = D ? S.rec.ym : '', groups = D ? reportGroups(D, ym) : [];
+    // TABLE-SORT-01: the board's order. null is the list's own order (reportGroups).
+    const [order, setOrder] = useState(null);
+    const ym = D ? S.rec.ym : '', groups = D ? TSort.rows(reportGroups(D, ym), MK_COLS(D), order) : [];
     const g = groups.find(x => x.rows.some(r => r.id === pick)) || groups[0] || null;
     const ro = D ? ctx.roWhy() : null;
     const making = g && !g.docId ? reportState(g, D) : null;
@@ -2610,7 +2684,8 @@
     if (!D) return null;
     const docUrl = g && g.docId ? 'https://docs.google.com/document/d/' + encodeURIComponent(g.docId) + '/edit' + (tools ? '' : '?rm=minimal') : '';
     reportDocRedraw = bump;
-    useEffect(() => { if (docUrl && docUrl !== reportDocShown) showReportDoc(ctx, docUrl); }, [docUrl]);
+    // TABLET-PC-PAGES-01: a browser opens a new tab only from a press, so on a tablet nothing opens by itself here.
+    useEffect(() => { if (!WEB && docUrl && docUrl !== reportDocShown) showReportDoc(ctx, docUrl); }, [docUrl]);
     // REPORT-NO-PRINT-01 (owner 2026-12-09 「인쇄버튼 없애도 될듯. 구글 독스로 바로 연결되는데 거기서 인쇄하면 되지」):
     // no [인쇄] here; the 신고서 window is Google Docs, which prints from its own menu.
     const items = [
@@ -2620,40 +2695,67 @@
         run: () => ctx.openDialog({ kind: 'reports', ids: g.rows.map(r => r.id) }) },
       { label: '출결 증빙 폴더 열기', why: D.doc.reportFolderId ? null : { text: '아직 ‘출결 증빙’ 폴더가 없어요. 신고서를 처음 만들 때 만들어져요.', tone: 'muted' },
         run: () => ctx.link({ kind: 'external', url: 'https://drive.google.com/drive/folders/' + encodeURIComponent(D.doc.reportFolderId) }) }];
-    const status = g && !g.docId ? html`<div class="att-mk-status">${ro ? html`<p class="att-muted">${ro.text}</p>`
-      : making && making.state === 'done' ? making.links.map(x => html`<p key=${x.recordId}>${md((D.rowById.get(x.recordId) || g.first).date) + ' · ' + REPORT_RESULT[x.status]} <button type="button" class="att-btn-tonal" onClick=${() => showReportDoc(ctx, 'https://docs.google.com/document/d/' + encodeURIComponent(x.docId) + '/edit')}>신고서 창 열기</button></p>`)
+    /* MKREP-BOARD-01 (owner 2026-12-15 「저 목록이 한가운데에 와야하고, 굳이 2줄 이상으로 자리차지할 필요 없어. 이것도
+       게시판처럼 … 클릭하면 신고서 창이 팝업으로 뜨게. 그리고 신고서를 못만든건, 지금처럼 출결현황으로 넘어가서 고칠 수
+       잇게」): the 신고서 is in its own window (REPORT-DOC-WINDOW-01), so the month's list is the screen: one board in
+       the middle, a 신고서 a line. Pressing a line chooses it as before (made at once when missing, shown in the window)
+       and brings the window up when its 신고서 is already the shown one. The chosen line's state, its reason and its
+       one button (the sheet cell to fix, 다시 만들기, 신고서 창 열기) are the strip over the board. Nothing else changed. */
+    const stateOf = x => (x.docId ? ['ok', '만듦'] : (st => st?.state === 'done' ? ['muted', REPORT_RESULT.already] : st?.state === 'failed' ? ['warn', '만들지 못함']
+      : st?.state === 'unknown' ? ['muted', '확인 필요'] : st?.state === 'running' ? ['muted', '만드는 중'] : ['muted', '아직 없음'])(reportState(x, D)));
+    const press = x => {
+      // On a tablet the pressed line's 신고서 opens in a new tab at once (the press is what lets the browser open it).
+      if (WEB) { if (x.docId) showReportDoc(ctx, 'https://docs.google.com/document/d/' + encodeURIComponent(x.docId) + '/edit' + (tools ? '' : '?rm=minimal')); setPick(x.first.id); return; }
+      if (g && x.key === g.key && docUrl) showReportDoc(ctx, docUrl); setPick(x.first.id);
+    };
+    const at = g ? groups.indexOf(g) : 0, pages = Math.ceil(groups.length / PAGE_ROWS);
+    const page = Math.min(Math.max(0, turned && turned.key === ym + '|' + (g ? g.key : '') ? turned.page : Math.floor(at / PAGE_ROWS)), Math.max(0, pages - 1));
+    const act = g && !g.docId && making && making.state === 'failed' && making.fix ? html`<${Btn} ctx=${ctx} cls="att-btn" why=${ro}
+        onClick=${() => ctx.goCell(making.fix.id, making.fix.cell)}>${making.fix.label}</${Btn}>`
+      : g && !g.docId && making?.state !== 'done' ? html`<${Btn} ctx=${ctx} cls="att-btn" why=${ro || (making && making.state === 'failed' ? null : { text: making && making.state === 'unknown' ? '결과를 먼저 확인해 주세요.' : '만드는 중이에요.', tone: 'muted' })} onClick=${() => makeReportNow(ctx, g, true, bump)}>다시 만들기</${Btn}>`
+      : docUrl ? html`<button type="button" class="att-btn-tonal" onClick=${() => showReportDoc(ctx, docUrl)}>${WEB ? DOC_TAB : reportDocOpen ? '신고서 창 앞으로' : '신고서 창 열기'}</button>` : null;
+    const say = !g ? null : docUrl && WEB ? html`<p class="att-mk-dhead">신고서는 새 탭에 Google 문서로 열려요.</p>
+        <p class="att-faint">목록에서 신고서를 누르면 새 탭에 열려요. 인쇄는 Google 문서 메뉴에서 해요.</p>`
+      : docUrl ? html`<p class="att-mk-dhead">${reportDocOpen ? '「출결 신고서 - Google 문서」 창에 열려 있어요.' : '신고서 창이 닫혀 있어요.'}</p>
+        <p class="att-faint">목록에서 다른 신고서를 누르면 같은 창에 바뀌어 보여요. 인쇄는 그 창의 Google 문서 메뉴에서 해요.</p>`
+      : ro ? html`<p class="att-muted">${ro.text}</p>`
+      : making && making.state === 'done' ? making.links.map(x => html`<p key=${x.recordId} class="att-mk-link">${md((D.rowById.get(x.recordId) || g.first).date) + ' · ' + REPORT_RESULT[x.status]} <button type="button" class="att-btn-tonal" onClick=${() => showReportDoc(ctx, 'https://docs.google.com/document/d/' + encodeURIComponent(x.docId) + '/edit')}>${WEB ? DOC_TAB : '신고서 창 열기'}</button></p>`)
       : !making || making.state === 'running' ? html`<p class="att-muted">Google 문서로 신고서를 만드는 중…</p>`
-      : html`<p class=${making.state === 'unknown' ? 'att-muted' : 'att-mk-warn'}>${making.text}</p>`}</div>` : null;
-    const list = html`<div class="att-card att-mk-list"><div class="att-mk-lhead"><b>${monOf(ym + '-01') + '월'}</b><span class="att-faint">${'신고서 ' + groups.length + '건'}</span></div>
-      <div class="att-mk-rows" data-ctx-more="report">${groups.length ? groups.map(x => html`<button type="button" key=${x.key} data-gid=${x.first.id} class=${'att-mk-row' + (g && x.key === g.key ? ' att-on' : '')} aria-current=${g && x.key === g.key ? 'true' : null} onClick=${() => setPick(x.first.id)}>
-          <span class="att-mk-d">${x.when}</span><span class="att-mk-nm"><b>${x.first.label}</b><small>${x.what}</small></span>
-          <${Chip} tone=${x.docId ? 'ok' : 'muted'}>${x.docId ? '만듦' : reportState(x, D)?.state === 'done' ? REPORT_RESULT.already : '아직 없음'}</${Chip}></button>`)
-        : html`<p class="att-muted att-mk-empty">이 달에는 신고서를 만들 결석·지각·조퇴·결과 기록이 없어요.</p>`}</div>
-      <p class="att-faint att-mk-foot">월별 출결 현황 기록 시트의 결석·지각·조퇴·결과 줄이에요. 같은 학생·같은 사유의 결석은 신고서 하나로 묶여요.</p></div>`;
+      : html`<p class=${making.state === 'unknown' ? 'att-muted' : 'att-mk-warn'}>${making.text}</p>`;
     return html`<div class="att-mk">
-      <div class="att-mk-left">
-        <div class="att-recbar att-mk-months"><${MonthStrip} ctx=${ctx} /></div>
-        <div class="att-card att-mk-main" data-ctx-more="report">
-          <div class="att-mk-bar">${g ? html`<${Chip} tone=${g.docId ? 'blue' : making && making.state !== 'running' && making.state !== 'done' ? 'warn' : 'muted'}>${g.docId ? '만듦' : making?.state === 'done' ? REPORT_RESULT.already : making && making.state === 'failed' ? '만들지 못함' : making && making.state === 'unknown' ? '확인 필요' : '만드는 중'}</${Chip}>
-            <span class="att-mk-what">${g.first.label + ' · ' + g.when + ' ' + g.what}</span>` : html`<span class="att-mk-what"></span>`}
-            <span class="att-mk-acts">${g && !g.docId && making && making.state === 'failed' && making.fix ? html`<${Btn} ctx=${ctx} cls="att-btn" why=${ro}
-                onClick=${() => ctx.goCell(making.fix.id, making.fix.cell)}>${making.fix.label}</${Btn}>`
-              : g && !g.docId && making?.state !== 'done' ? html`<${Btn} ctx=${ctx} cls="att-btn" why=${ro || (making && making.state === 'failed' ? null : { text: making && making.state === 'unknown' ? '결과를 먼저 확인해 주세요.' : '만드는 중이에요.', tone: 'muted' })} onClick=${() => makeReportNow(ctx, g, true, bump)}>다시 만들기</${Btn}>`
-              : null}<${MoreMenu} ctx=${ctx} label="신고서 더보기" items=${items} at="report"
-                onAt=${t => { const b = t.closest('[data-gid]'); if (b) setPick(b.getAttribute('data-gid')); return true; }} /></span></div>
-          ${docUrl ? html`<div class="att-mk-status att-mk-docwin">
-              <div class="att-mk-dtext"><p class="att-mk-dhead">${reportDocOpen ? '「출결 신고서 - Google 문서」 창에 열려 있어요.' : '신고서 창이 닫혀 있어요.'}</p>
-              <p class="att-faint">목록에서 다른 신고서를 누르면 같은 창에 바뀌어 보여요. 인쇄는 그 창의 Google 문서 메뉴에서 해요.</p></div>
-              <button type="button" class="att-btn-tonal" onClick=${() => showReportDoc(ctx, docUrl)}>${reportDocOpen ? '신고서 창 앞으로' : '신고서 창 열기'}</button></div>` : status || html`<div class="att-mk-status"><p class="att-muted">위에서 달을 바꾸거나 기록을 먼저 넣어 주세요.</p></div>`}
-        </div>
-      </div>
-      ${list}
+      <div class="att-recbar att-mk-months"><${MonthStrip} ctx=${ctx} /></div>
+      <section class="att-card att-mk-board" data-ctx-more="report" aria-label=${monOf(ym + '-01') + '월 신고서 목록'}>
+        <div class="att-mk-lhead"><h3>${monOf(ym + '-01') + '월'}</h3><span class="att-faint">${'신고서 ' + groups.length + '건'}</span><span class="att-spacer"></span>
+          <${MoreMenu} ctx=${ctx} label="신고서 더보기" items=${items} at="report"
+            onAt=${t => { const b = t.closest('[data-gid]'); if (b) setPick(b.getAttribute('data-gid')); return true; }} /></div>
+        ${g ? html`<div class="att-mk-now" role="status"><div class="att-mk-dtext">${say}</div>${act}</div>` : null}
+        ${groups.length ? html`<div class="att-mk-rows" role="list">
+          <div class="att-mk-row att-mk-th">${[['date', '날짜', 'att-mk-d'], ['name', '학생', 'att-mk-nm'], ['kind', '종류', 'att-mk-k'], ['reason', '사유', 'att-mk-y'], ['state', '신고서', 'att-mk-s']].map(c =>
+            html`<${TSort.Head} key=${c[0]} as="span" cls=${c[2]} sort=${order} k=${c[0]} label=${c[1]} cols=${MK_COLS(D)} set=${next => { setOrder(next); setTurned({ key: ym + '|' + (g ? g.key : ''), page: 0 }); }} />`)}</div>
+          ${groups.slice(page * PAGE_ROWS, (page + 1) * PAGE_ROWS).map(x => { const on = g && x.key === g.key, st = stateOf(x), why = String(x.first.reason || '').trim();
+            return html`<button type="button" role="listitem" key=${x.key} data-gid=${x.first.id} class=${'att-mk-row' + (on ? ' att-on' : '')} aria-current=${on ? 'true' : null} onClick=${() => press(x)}>
+              <span class="att-mk-d">${x.when}</span><b class="att-mk-nm">${x.first.label}</b><span class="att-mk-k">${x.what}</span><span class="att-mk-y" title=${why || null}>${why}</span>
+              <span class="att-mk-s"><${Chip} tone=${st[0]}>${st[1]}</${Chip}></span></button>`; })}</div>
+          <${Pager} label="신고서 목록 쪽" page=${page} pages=${pages} set=${n => setTurned({ key: ym + '|' + (g ? g.key : ''), page: n })} />`
+          : html`<p class="att-muted att-mk-empty">이 달에는 신고서를 만들 결석·지각·조퇴·결과 기록이 없어요.</p>`}
+        <p class="att-faint att-mk-foot">월별 출결 현황 기록 시트의 결석·지각·조퇴·결과 줄이에요. 같은 학생·같은 사유의 결석은 신고서 하나로 묶여요.</p>
+      </section>
     </div>`;
   }
   function NeisTab(p) {
     const ctx = p.ctx;
     if (!ctx.D) return null;
-    return html`<${NeisDialog} ctx=${ctx} d=${{ ym: ctx.S.rec.ym }} screen=${true} />`;
+    const D = ctx.D, ym = ctx.S.rec.ym, off = new Set(D.holidays.map(x => x.d));
+    if (neisOn) {
+      // NEIS-AUTO-01 (owner 2026-12-16): the settings screen picks its own span, so it gets the year's live rows up to today,
+      // the roster, and what a school day is. The month wheel is the sheet's own WheelRow. A row without a 종류 goes too:
+      // the comparison lists its day (NO_KIND), so such a day is never taken for a day without a record and closed.
+      const rows = D.rows.filter(r => !r.deletedAt && dateInYear(r.date, D) && r.date <= D.today).map(neisRow);
+      return html`<${window.TMNeisAuto} call=${ctx.opts.neisAuto} rows=${rows} students=${D.students.filter(s => s.status === '재적').map(s => ({ n: String(s.n), name: s.name }))}
+        today=${D.today} start=${D.cal.start} months=${MONTHS.map(m => ({ ym: monthYm(D.cal, m), m })).filter(x => x.ym <= D.today.slice(0, 7))} school=${d => isSchoolDay(d, off)}
+        grade=${String(D.doc.grade || '')} cls=${String(D.doc.classNumber || '')} label=${d => md(d) + '(' + WD[dow(d)] + ')'} Wheel=${WheelRow} />`;
+    }
+    return html`<${NeisDialog} ctx=${ctx} d=${{ ym }} screen=${true} />`;
   }
   const PlusIcon = () => html`<svg class="att-plus-ic" viewBox="0 0 24 24" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
   // A [+] write whose result is unknown keeps the button closed until ↻ replays it (C7).
@@ -2670,7 +2772,7 @@
     const strip = html`<${MonthStrip} ctx=${ctx} />`;
     if (!D) return html`<div class="att-sheetbar att-recbar"><div class="att-recrow">${strip}</div>${p.entry || null}</div>`;
     const rows = Array.from(S.sel).map(id => D.rowById.get(id)).filter(Boolean), n = S.sel.size;
-    const count = sheetRows(D, rec).length + sheetUndated(D).length;
+    const count = D.rows.filter(r => r.date && r.date.slice(0, 7) === rec.ym).length + sheetUndated(D).length;
     // MORE-MENU-01 (owner 2026-12-08): the action row has the count and the selection at the left.
     // SHEET-PLUS-01 (owner 2026-12-11): no [더보기] button on this row; its items open on a right-click on the rows, and
     // act on every chosen row. 「날짜 바꾸기…」 comes first. One [+] at the right end opens 「출결 입력」; it is grey
@@ -2680,7 +2782,7 @@
     const items = [
       { label: '날짜 바꾸기…', why: barCheck(ctx, 'move', rows), run: () => ctx.openDialog({ kind: 'move', ids: rows.filter(r => !r.deletedAt && r.date).map(r => r.id) }) },
       { label: '신고서 및 첨부서류 제출상태 한 번에 변경', why: barCheck(ctx, 'docs', rows), run: () => ctx.openDialog({ kind: 'docs', ids: ids() }) },
-      { label: 'Tasks에 추가', why: barCheck(ctx, 'tasks', rows), run: () => ctx.openDialog({ kind: 'tasks', ids: ids() }) },
+      { label: 'Tasks에 추가', why: pcWhy() || barCheck(ctx, 'tasks', rows), run: () => ctx.openDialog({ kind: 'tasks', ids: ids() }) },
       { label: '삭제', danger: true, line: true, why: barCheck(ctx, 'del', rows), run: () => ctx.openDialog({ kind: 'del', ids: ids() }) }];
     return html`<div class="att-sheetbar att-recbar"><div class="att-recrow">${strip}</div>${p.entry || null}
       <div class="att-recrow">${left}<span class="att-ta"><${MoreMenu} ctx=${ctx} items=${items} at="sheet" bare=${true}
@@ -2688,6 +2790,8 @@
         <${Btn} ctx=${ctx} cls="att-btn-quiet att-plus" title="출결 입력" label="출결 입력" why=${plusWhy(ctx)} onClick=${() => ctx.openDialog({ kind: 'plus' })}><${PlusIcon} /></${Btn}></span></div></div>`;
   }
 
+  // TABLE-SORT-01: what the sheet's order needs beyond a row: whether the 나이스 cell shows 입력.
+  const sheetExtra = (D, S) => ({ neis: r => !!neisMark(r, D, S.neisIn) });
   function SortHead(p) {
     const ctx = p.ctx, sort = ctx.S.rec.sort, on = sort.key === p.k;
     return html`<button type="button" class="att-thb" onClick=${() => ctx.setRecSort(p.k)}>${p.label}<span class=${'att-ar' + (on ? ' att-on' : '')} aria-hidden="true">${on ? (sort.dir < 0 ? '▼' : '▲') : '⇅'}</span></button>`;
@@ -2785,6 +2889,7 @@
       if (!g) return;
       window.removeEventListener('mousemove', g.move, true);
       window.removeEventListener('mouseup', g.up, true);
+      if (g.tmove) { window.removeEventListener('touchmove', g.tmove, true); window.removeEventListener('touchend', g.tend, true); window.removeEventListener('touchcancel', g.tcancel, true); }
       window.removeEventListener('keydown', g.key, true);
       window.removeEventListener('blur', g.blur);
       if (g.box) g.box.removeEventListener('scroll', g.scroll);
@@ -2935,6 +3040,44 @@
       window.addEventListener('blur', g.blur);
       if (box) box.addEventListener('scroll', g.scroll);
     };
+    // TOUCH-LAYER-01: the same drag with a finger, from the row's handle (⠿) only, so a finger anywhere else still scrolls
+    // the sheet. The handle has touch-action:none (attendance.css), so the browser leaves the move to these listeners.
+    const onTouchGrip = ev => {
+      if (!D || D.readOnly || ev.touches.length !== 1) return;
+      const grip = ev.target.closest && ev.target.closest('.att-grip'), tr = grip && grip.closest('tr[data-rid]');
+      if (!tr) return;
+      const r = D.rowById.get(tr.getAttribute('data-rid'));
+      if (!r || !r.date) return;
+      endDrag(true);
+      const first = ev.touches[0], box = ctx.sheetRef.current, g = { id: r.id, x: first.clientX, y: first.clientY, on: false };
+      g.tmove = e => {
+        const at = e.touches[0];
+        if (drag.current !== g || !at) return;
+        g.lastY = at.clientY;
+        if (!g.on) {
+          if (Math.abs(at.clientY - g.y) < 6 && Math.abs(at.clientX - g.x) < 6) return;
+          if (!startDrag(g)) { endDrag(true); return; }
+        }
+        if (e.cancelable) e.preventDefault();
+        moveDrag(g, at.clientY);
+      };
+      g.tend = e => {
+        const moved = g.on && drag.current === g;
+        if (moved && typeof g.lastY === 'number') moveDrag(g, g.lastY, true);
+        if (moved && e.cancelable) e.preventDefault();   // the drop is not also a press on the row
+        endDrag(false);
+      };
+      g.tcancel = () => endDrag(true);
+      g.blur = () => endDrag(true);
+      g.box = box;
+      g.scroll = () => { if (g.on && drag.current === g && typeof g.lastY === 'number') moveDrag(g, g.lastY, true); };
+      drag.current = g;
+      window.addEventListener('touchmove', g.tmove, { capture: true, passive: false });
+      window.addEventListener('touchend', g.tend, true);
+      window.addEventListener('touchcancel', g.tcancel, true);
+      window.addEventListener('blur', g.blur);
+      if (box) box.addEventListener('scroll', g.scroll);
+    };
     // A press on a row picks it as in a file list (pickRow): alone, Ctrl adds or takes away, Shift picks a range. A press
     // on a cell's box or list without Ctrl or Shift is the cell's own; the check boxes keep working by themselves.
     const onPick = ev => {
@@ -2952,11 +3095,11 @@
 
     const cols = sheetCols();
     const colgroup = html`<colgroup>${cols.map(w => (w ? html`<col style=${'width:' + w + 'px'} />` : html`<col />`))}</colgroup>`;
-    const minWidth = 'min-width:' + (cols.reduce((a, w) => a + (w || 0), 0) + REASON_MIN) + 'px';
+    const minWidth = 'min-width:' + (cols.reduce((a, w) => a + (w || 0), 0) + (touchUi() ? REASON_MIN_TOUCH : REASON_MIN)) + 'px';
     if (!D) {
       return html`<div class="att-sheetwrap" ref=${ctx.sheetRef}><table class="att-rt att-sheet" style=${minWidth}>${colgroup}<tbody>${[70, 55, 80, 60, 75, 50].map(w => html`<tr class="att-ph"><td colspan=${cols.length}><span class="att-phb" style=${'width:' + w + '%'}></span></td></tr>`)}</tbody></table></div>`;
     }
-    const rows = sheetRows(D, rec), undated = sheetUndated(D);
+    const rows = sheetRows(D, rec, sheetExtra(D, S)), undated = sheetUndated(D), byDate = rec.sort.key === 'date';
     const allSel = rows.length > 0 && rows.every(r => S.sel.has(r.id)), someSel = rows.some(r => S.sel.has(r.id));
     const aria = k => (rec.sort.key === k ? (rec.sort.dir < 0 ? 'descending' : 'ascending') : 'none');
     const tickAll = ev => {
@@ -2965,10 +3108,11 @@
     };
     let shade = false, prevD = null;
     const body = rows.map((r, i) => {
-      const start = r.date !== prevD;
-      if (start && i > 0) shade = !shade;
+      // TABLE-SORT-01: the shading and the line between days belong to the date order; another column's order has neither.
+      const start = !byDate || r.date !== prevD;
+      if (byDate && start && i > 0) shade = !shade;
       prevD = r.date;
-      return html`<${SheetRow} key=${r.id} ctx=${ctx} k=${r.id} r=${r} o=${{ shade, runStart: (start && i > 0) || (!i && undated.length > 0), dateFull: start }} />`;
+      return html`<${SheetRow} key=${r.id} ctx=${ctx} k=${r.id} r=${r} o=${{ shade, runStart: (byDate && start && i > 0) || (!i && undated.length > 0), dateFull: start }} />`;
     });
     // SHEET-PLUS-01: no input row and no empty rows under the last row; a new row comes from [+].
     return html`<div class="att-sheetwrap" ref=${ctx.sheetRef} onScroll=${S.pop ? ctx.followPop : S.lb ? () => ctx.closeLB() : null}>
@@ -2980,30 +3124,14 @@
           <th aria-sort=${aria('name')}><${SortHead} ctx=${ctx} k="name" label="번호+이름" /></th>
           <th aria-sort=${aria('cat')}><${SortHead} ctx=${ctx} k="cat" label="구분" /></th>
           <th aria-sort=${aria('kind')}><${SortHead} ctx=${ctx} k="kind" label="종류" /></th>
-          <th>사유</th><th>교시</th><th>신고서</th><th>첨부</th><th>등록</th>
+          ${[['reason', '사유'], ['period', '교시'], ['g', '신고서'], ['h', '첨부'], ['neis', '나이스'], ['memo', '학부모 쪽지']].map(c => html`<th key=${c[0]} aria-sort=${aria(c[0])}><${SortHead} ctx=${ctx} k=${c[0]} label=${c[1]} /></th>`)}${touchUi() ? html`<th class="att-rowmore"><span class="att-sr">줄 작업</span></th>` : null}
         </tr></thead>
-        <tbody onMouseDown=${onDown} onClickCapture=${onPick} onDragStartCapture=${ev => ev.preventDefault()} onDropCapture=${ev => ev.preventDefault()} onDragOverCapture=${noTextDrop}>
+        <tbody onMouseDown=${onDown} onTouchStart=${onTouchGrip} onClickCapture=${onPick} onDragStartCapture=${ev => ev.preventDefault()} onDropCapture=${ev => ev.preventDefault()} onDragOverCapture=${noTextDrop}>
           ${undated.length ? html`<tr class="att-pinh" key="pin"><td colspan=${cols.length}><span class="att-pin-tx">${'날짜 확인 필요 ' + undated.length + '줄'}</span></td></tr>` : null}
           ${undated.map(r => html`<${SheetRow} key=${r.id} ctx=${ctx} k=${r.id} r=${r} o=${{ shade: false, runStart: false, dateFull: true }} />`)}
           ${body}
         </tbody></table>
       ${!rows.length && !undated.length ? html`<p class="att-faint att-sheet-empty">이 달에는 출결 기록이 없어요.</p>` : null}</div>`;
-  }
-
-  function valueCell(ctx, r, f) {
-    const S = ctx.S, lab = f === 'g' ? '신고서' : '첨부';
-    const pendKey = r.id + ':' + f, pending = S.pendingDoc[pendKey] !== undefined;
-    const value = pending ? S.pendingDoc[pendKey] : r[f];
-    if (r.deletedAt) return value ? html`<span class=${'att-vtx' + (value === '미제출' ? ' att-warn' : '')}>${value}</span>` : faint('—');
-    if (E.docBad(r, f)) return html`<span class="att-why att-vtx att-warn" title=${rawOf(r, f === 'g' ? 'reportStatus' : 'attachmentStatus') || r[f]}>값 확인 필요</span>`;
-    const why = ctx.rowWhy(r);
-    const open = S.lb && S.lb.id === r.id && S.lb.f === f;
-    const cls = 'att-vc' + (pending ? ' att-pending' : value === '미제출' ? ' att-warn' : '') + (value ? '' : ' att-blank');
-    return html`<button type="button" class=${cls} role="combobox" aria-haspopup="listbox" aria-expanded=${open ? 'true' : 'false'}
-      aria-label=${r.label + ' ' + (r.date ? md(r.date) : r.dateRaw) + ' ' + lab + ': ' + (value || '비움')} tabindex="-1" aria-disabled=${why ? 'true' : null}
-      onClick=${ev => { if (why) { ctx.explain(why); return; } ctx.openLB(ev.currentTarget, r, f); }}
-      onKeyDown=${ev => { if (ev.altKey && ev.key === 'ArrowDown' && !why) { ev.preventDefault(); ev.stopPropagation(); ctx.openLB(ev.currentTarget, r, f); } }}>
-      <span>${value || '(비움)'}</span><span class="att-car" aria-hidden="true">▾</span></button>`;
   }
 
   /* ---------- the sheet's rows and cells ---------- */
@@ -3175,7 +3303,7 @@
         <td class="att-ck">${r.date ? html`<span class="att-ckg"><span class="att-grip-gap"></span><label class="att-ckl"><input type="checkbox" data-cell="ck" checked=${sel} tabindex="-1" aria-label=${r.label + ' ' + mdw(r.date) + ' 선택'} onClick=${ev => ctx.toggleRow(r.id, ev.target.checked, ev.shiftKey)} onKeyDown=${ev => cellKeys(ev, ctx, k, 'ck')} /></label></span>` : null}</td>
         <td><span class="att-plain att-dt">${r.date ? mdw(r.date) : r.dateRaw}</span></td><td><span class="att-plain att-nm" title=${r.label}>${r.label}</span></td>
         <td><span class="att-plain">${r.cat}</span></td><td><span class="att-plain">${r.kind}</span></td><td class="att-whyc"><span class="att-plain att-why" title=${r.reason}>${r.reason || '—'}</span></td><td><span class=${'att-plain' + (needPeriod ? ' att-per-need' : '')}>${r.period || '—'}</span></td>
-        <td><span class="att-plain">${plainDoc(r.g)}</span></td><td><span class="att-plain">${plainDoc(r.h)}</span></td><td>${sourceMark(r, D)}</td>
+        <td><span class="att-plain">${plainDoc(r.g)}</span></td><td><span class="att-plain">${plainDoc(r.h)}</span></td><td>${neisMark(r, D, S.neisIn)}</td><td class="att-memoc">${r.memo ? html`<${MemoMark} name=${r.label} text=${r.memo} />` : null}</td>${touchUi() ? html`<${RowMore} r=${r} name=${r.label} />` : null}
         </tr>${noteRow}`;
     }
     const name = r.label + ' ' + (r.date ? md(r.date) : r.dateRaw);
@@ -3192,57 +3320,8 @@
       <td>${v.kind === '결석함' && !v.period && !E.periodBad(r) ? faint('—') : list('period', '교시', !touched('period') && E.periodBad(r), rawOf(r, 'period') || r.period, needPeriod ? ' att-per-need' : '')}</td>
       <td>${list('g', '신고서', !touched('g') && E.docBad(r, 'g'), rawOf(r, 'reportStatus') || r.g)}</td>
       <td>${list('h', '첨부', !touched('h') && E.docBad(r, 'h'), rawOf(r, 'attachmentStatus') || r.h)}</td>
-      <td class="att-src">${saving ? html`<span class="att-faint att-small">저장 중…</span>` : sourceMark(r, D)}</td></tr>${noteRow}`;
-  }
-
-  // The rows of a card table: roving focus, the body is one tab stop (SCREENS "Keyboard").
-  function tableKey(ev, ctx) {
-    if (ev.isComposing || ev.keyCode === 229) return;
-    const tr = ev.target.closest && ev.target.closest('tr[data-rid]');
-    if (!tr) return;
-    const onRow = ev.target === tr, k = ev.key;
-    const rows = Array.from(tr.parentElement.querySelectorAll('tr[data-rid]')), i = rows.indexOf(tr);
-    const go = j => {
-      const x = rows[Math.max(0, Math.min(rows.length - 1, j))];
-      if (x) x.focus();
-      return x;
-    };
-    if (k === 'ArrowDown' || k === 'ArrowUp' || k === 'Home' || k === 'End' || k === 'PageDown' || k === 'PageUp') {
-      if (ev.target.tagName === 'INPUT' && ev.target.type !== 'checkbox') return;
-      ev.preventDefault();
-      ev.stopPropagation();
-      const x = go(k === 'ArrowDown' ? i + 1 : k === 'ArrowUp' ? i - 1 : k === 'Home' ? 0 : k === 'End' ? rows.length - 1 : k === 'PageDown' ? i + 8 : i - 8);
-      if (ev.shiftKey && x && x.querySelector('input[type="checkbox"]')) ctx.selectRange(x.dataset.rid);
-      return;
-    }
-    const ctrls = Array.from(tr.querySelectorAll('input,button'));
-    if (k === 'ArrowRight' || k === 'ArrowLeft') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      if (onRow) { if (k === 'ArrowRight' && ctrls[0]) ctrls[0].focus(); return; }
-      const c = ctrls.indexOf(ev.target), n = c + (k === 'ArrowRight' ? 1 : -1);
-      if (n < 0) tr.focus(); else if (ctrls[n]) ctrls[n].focus();
-      return;
-    }
-    if (onRow && k === ' ') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      const cb = tr.querySelector('input[type="checkbox"]');
-      if (cb) cb.click();
-      return;
-    }
-    if (onRow && k === 'Enter') {
-      ev.preventDefault();
-      ev.stopPropagation();
-      const edit = tr.querySelector('[data-edit]');
-      if (edit) edit.click();
-      return;
-    }
-    if (k === 'Escape' && !onRow) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      tr.focus();
-    }
+      <td class="att-src">${saving ? html`<span class="att-faint att-small">저장 중…</span>` : neisMark(r, D, S.neisIn)}</td>
+      <td class="att-memoc">${r.memo ? html`<${MemoMark} name=${name} text=${r.memo} />` : null}</td>${touchUi() ? html`<${RowMore} r=${r} name=${name} />` : null}</tr>${noteRow}`;
   }
 
   function ValueList(p) {
@@ -3291,48 +3370,35 @@
   }
   function WorkCard(p) {
     return html`<section class=${'att-card att-wcard' + (p.wide ? ' att-wfull' : '')}>
-      <div class="att-card-h att-wcard-h"><h3>${p.title}</h3><span class=${'att-sn att-'+(p.tone||'warn')}>${p.n}</span>${p.act ? html`<span class="att-spacer"></span>${p.act}` : null}</div>${p.children}</section>`;
+      <div class="att-card-h att-wcard-h"><h3>${p.title}</h3>${p.plain ? html`<span class="att-wcard-n">${p.n + '건'}</span>` : html`<span class=${'att-sn att-'+(p.tone||'warn')}>${p.n}</span>`}${p.act ? html`<span class="att-spacer"></span>${p.act}` : null}</div>${p.children}</section>`;
   }
-  // What a send with an unknown result was and to whom, as far as the data says. It stays here until decided (C7); P3 adds the decisions.
-  function unknownWhat(it, D) {
-    if (it.t === 'legacy') return '예전 출석부에서 보낸 메시지';
-    if (it.kind === 'chat-class') return '학급 단체톡에 보낸 메시지';
-    if (it.kind === 'chat-link') return (it.label ? it.label + '에게 ' : '') + '보낸 결석 신고 링크';
-    if (it.kind === 'chat-guardian-link') return (it.label ? it.label + '에게 ' : '') + '보낸 결석 신고 링크';
-    if (it.kind === 'chat-guardian-notice') return (it.label ? it.label + '에게 ' : '') + '보낸 학부모 안내';
-    if (it.kind === 'chat-student-notice') return (it.label ? it.label + '에게 ' : '') + '보낸 개인톡 안내';
-    const ref = String((Array.isArray(it.refs) && it.refs[0]) || '').split('/').slice(-2);
-    if (ref[0] === 'greetings' && ref[1]?.startsWith('c_')) return '학급 단체톡에 보낸 메시지';
-    if (ref[0] === 'attendance') {
-      const r = D.rowById.get(ref[1]);
-      if (r && r.label) return r.label + '에게 보낸 미제출 안내';
-    }
-    if (ref[0] === 'messages') {
-      const m = (D.raw.messages || []).find(x => x.id === ref[1]);
-      const st = m && m.studentId ? D.byId.get(m.studentId) : null;
-      if (st) return st.label + '에게 보낸 메시지';
-    }
-    return it.label ? it.label + '에게 보낸 메시지' : '메시지 1건';
+  // What a write with an unknown result was, as far as the data says. It stays in 연결 → 출결 until the teacher decides (C7).
+  function unknownWhat(it) {
+    if (it.kind === 'report-doc') return (it.label ? it.label + ' ' : '') + '출결 신고서 만들기';
+    return (it.label ? it.label + ' ' : '') + 'Tasks에 추가';
   }
-  function unknownLine(it, D, brief) {
-    const tail = brief ? '' : (/^chat-guardian/.test(String(it.kind || '')) ? '학부모가' : '학생이') + ' 받았는지 확인하지 못했어요';
-    if (it.t === 'earlier') return [it.year + '학년도 메시지 ' + it.n + '건', tail].filter(Boolean).join(' · ');
-    return [unknownWhat(it, D), atLong(it.at), tail].filter(Boolean).join(' · ');
+  function unknownLine(it) {
+    return [unknownWhat(it), atLong(it.at)].filter(Boolean).join(' · ');
   }
 
   // 학생 출결신고 (2026-11-12): what students sent through their links, recorded here only.
   /* REPORT-LIST-01 (owner 2026-12-08, design C 「목록과 자세히」): 「목록도 한꺼번에 보이고 … 하나하나 클릭해서 내용을 바로바로
      수정할 수도 있고 … 한꺼번에 선택해서 한 번에 그냥 수정 없이 출결 입력할 수도」. The new reports are a list at the left
-     (a check box each, one at the head); the pressed report is open at the right: what was sent, its fields to correct
-     before it goes in, and the rows it will make. The blue 「월별 출결현황에 입력하기」 of the title row (RepActions) puts in
-     the ticked reports, each with its own corrections. The student notes and the reports of the last two weeks are below. */
+     (a check box each, one at the head); the pressed report is open at the right: its fields to correct before it goes
+     in. Owner 2026-12-15: a list row is the whole report on one line (number+name · kind · dates · category-reason, the
+     sender chip), so the right has no 「보낸 내용」, no 「월별 출결현황에 들어갈 줄」 and no check box. The blue 「월별 출결현황에 입력하기」 of the title row (RepActions) puts in
+     the ticked reports, each with its own corrections. The reports of the last two weeks are below. */
+  const DONE_ROWS = 8;
   function ReportsTab(p) {
     const ctx = p.ctx, D = ctx.D, W = ctx.W;
+    const [donePage, setDonePage] = useState(0);
     if (!D || !W) return html`<div class="att-wgrid">${[65, 50].map(w => html`<div class="att-card"><span class="att-phb" style=${'width:' + w + '%'}></span></div>`)}</div>`;
     const since = addDays(D.today, -14);
     const when = x => x.decidedAt || x.at;
+    // Owner 2026-12-15: every report of the two weeks, eight to a page, 「‹ 1 2 3 ›」 under the rows (no cut at 20).
     const done = D.reports.filter(x => x.state !== 'submitted' && when(x).slice(0, 10) >= since)
-      .sort((a, b) => when(b).localeCompare(when(a))).slice(0, 20);
+      .sort((a, b) => when(b).localeCompare(when(a)));
+    const donePages = Math.max(1, Math.ceil(done.length / DONE_ROWS)), doneAt = Math.min(donePage, donePages - 1);
     const doneLabel = st => st === 'recorded' ? '기록함' : st === 'withdrawn' ? '취소됨' : st === 'not-recorded' ? '기록 안 함' : '처리함';
     const M = repModel(ctx);
     return html`
@@ -3343,43 +3409,20 @@
       </div>` : html`<section class="att-card att-rl-empty"><span class="att-rl-emic"><${MenuIcon} name="phone" /></span><h3>새 신고가 없어요</h3>
         <p>학생·학부모가 휴대폰 앱으로 신고하면 여기에 나타나요.</p>
         <p>앱이 없는 학생은 <button type="button" class="att-link" onClick=${() => ctx.setTab('lnk')}>학생·학부모 출결 신고 앱 링크 발송</button>에서 링크를 보내 주세요.</p></section>`}
-      ${W.s9.length || done.length ? html`<div class="att-wgrid att-rl-below">
-        ${W.s9.length ? html`<${WorkCard} title="확인이 필요한 학생 쪽지" n=${W.s9.length} wide=${true}>${W.s9.map(it => html`<${NoteRow} key=${it.k} ctx=${ctx} it=${it} />`)}</${WorkCard}>` : null}
+      ${done.length ? html`<div class="att-wgrid att-rl-below">
         ${done.length ? html`<${WorkCard} title="최근 2주 처리한 신고" n=${done.length} tone="muted" wide=${true}>
-          ${done.map(rep => html`<${Line} key=${rep.id}><span>${reportLine(rep, D.today)}</span><span class="att-chips"><${Chip} tone=${rep.state === 'recorded' ? 'ok' : 'muted'}>${doneLabel(rep.state)}</${Chip}></span></${Line}>`)}</${WorkCard}>` : null}
+          ${done.slice(doneAt * DONE_ROWS, (doneAt + 1) * DONE_ROWS).map(rep => html`<${Line} key=${rep.id}><span>${reportLine(rep, D.today)}</span><span class="att-chips"><${Chip} tone=${rep.state === 'recorded' ? 'ok' : 'muted'}>${doneLabel(rep.state)}</${Chip}></span></${Line}>`)}
+          <${Pager} label="최근 2주 처리한 신고 쪽" arrows=${true} page=${doneAt} pages=${donePages} set=${setDonePage} /></${WorkCard}>` : null}
       </div>` : null}`;
   }
 
-  // 결석 신고 링크 (owner 2026-11-27, WIN-SPLIT-01): the link card is a tab of the Google Chat 보내기 window; its sends,
-  // copies all live there.
+  // 결석 신고 링크: the link card is a screen of the 학부모 알림장 window; its sends and copies all live there.
   function LinksTab(p) {
     const ctx = p.ctx;
     if (!ctx.D || !ctx.W) return html`<div class="att-wgrid">${[65, 50].map(w => html`<div class="att-card"><span class="att-phb" style=${'width:' + w + '%'}></span></div>`)}</div>`;
     return html`
       <${NoticeSlot} ctx=${ctx} />
       <div class="att-wgrid"><section class="att-card att-wfull att-rep-links"><${StudentLinkRow} ctx=${ctx} /></section></div>`;
-  }
-
-  // 미제출 출결서류 독려 (2026-11-12): 신고서·첨부 not handed in, and the reminders sent about them.
-  function MissingTab(p) {
-    const ctx = p.ctx, D = ctx.D, W = ctx.W;
-    if (!D || !W) return html`<div class="att-wgrid att-wone">${[65, 50, 72].map(w => html`<div class="att-card"><span class="att-phb" style=${'width:' + w + '%'}></span></div>`)}</div>`;
-    const quiet = (label, run) => html`<button type="button" class="att-btn-quiet att-btn-sm" onClick=${run}>${label}</button>`;
-    const nothing = !W.s4.length && !W.s3r.length && !W.partial;
-    // 2026-11-16 (owner): this tab sends the 독려 on its own, apart from the messenger-content tab.
-    // REMIND-BAR-01 (owner 2026-12-01): no 보낼 독려 card and no [학생 n명에게 한 번에 보내기]; the bar's blue
-    // [독려문자 보내기] sends to the ticked rows (모두 선택 → [모든 학생에게 독려문자 보내기]).
-    // REMIND-LOG-ROW-01 (owner 2026-12-04): one full-width block, a student a card. [다시 보내기] is next to the
-    // failed student's name; the card below is only for a failed send whose rows are in no student card here
-    // (a student no longer in the roster), so that send can still be sent again.
-    const shown = new Set(ctx.s4Groups(W, D).flatMap(g => g.rows.map(r => r.id)));
-    const orphan = W.s3r.filter(it => !(it.ids || [it.id]).some(id => shown.has(id)));
-    return html`
-      <${NoticeSlot} ctx=${ctx} />
-      ${nothing ? html`<p class="att-empty-msg fill-center">미제출 서류가 없어요.</p>` : html`<div class="att-wgrid att-wone">
-        ${orphan.length ? html`<${WorkCard} title="독려를 보내지 못한 학생" n=${orphan.length} wide=${true}>${orphan.map(it => html`<${Line} key=${it.id} btns=${it.effectId ? quiet('다시 보내기', () => ctx.openDialog({ kind: 'chat-send', mode: 'reminders', resendOf: it.effectId, ids: it.ids || [it.id] })) : null}>${it.label + ' · 보내지 못함'}</${Line}>`)}</${WorkCard}>` : null}
-        <${MissingSection} ctx=${ctx} />
-      </div>`}`;
   }
 
   // AL10 학생 결석 신고 (2026-11-11 design §6.3, §13.1): amber, it needs the teacher. No 반려 (Q-L8).
@@ -3423,13 +3466,26 @@
     if (f.reason !== base.reason) edits.reason = String(f.reason).trim();
     // Choosing the missing category is not a correction; anything else is (「고침」).
     const changed = Object.keys(edits).some(k => k !== 'category' || !!rep.cat);
-    return { f, plan, edits, changed, cat: plan.cat, why: changed ? plan.why : '', rows: plan.rows };
+    // Owner 2026-12-15: a row this report would write that the sheet already holds is said before the press, not only
+    // after the server refused it. The server's own rule (ATT-DUP-01, data-routes.js guardKey/guardHolder): same date,
+    // student and kind, and the same 교시 unless the kind is 결석함; the category is not part of it.
+    const slots = f.kind === '결석함' ? [''] : plan.periods.length ? plan.periods : [''];
+    const dup = !rep.studentId ? null : D.rows.find(r => !r.deletedAt && r.studentId === rep.studentId && r.kind === f.kind
+      && plan.dates.includes(r.date) && (f.kind === '결석함' || slots.includes(r.period))) || null;
+    return { f, plan, edits, changed, cat: plan.cat, why: changed ? plan.why : '', rows: plan.rows, dup };
   }
   const repOld = (rep, D) => { const link = (rep.reporter === 'guardian' ? D.glinks : D.links).get(rep.studentId); return rep.olderLink || (!!link && Number(link.generation) > rep.generation && rep.generation > 0); };
   const repWho = rep => (rep.reporter === 'guardian' ? '학부모' : '학생');
   const repAt = (rep, today) => { const k = kst(rep.at); return !k ? '' : k.slice(0, 10) === today ? k.slice(11) : md(k.slice(0, 10)) + ' ' + k.slice(11); };
   const repRange = dates => (dates.length > 1 ? mdw(dates[0]) + '~' + mdw(dates[dates.length - 1]) + ' ' + dates.length + '일' : dates.length ? mdw(dates[0]) : '날짜 없음');
-  const repSummary = (rep, dr) => (dr.changed ? [kindWord(dr.f.kind), repRange(dr.plan.dates), dr.plan.periods.join('·')] : [kindWord(rep.kind) || '—', reportRange(rep), rep.periods.join('·')]).filter(Boolean).join(' · ');
+  // A list row's words after the name (owner 2026-12-15 「결석, 12/15(화) 출석인정-현장체험학습」): kind (with its 교시),
+  // dates, category-reason. A corrected report shows what will go in; one left alone shows what was sent.
+  const repSummary = (rep, dr) => {
+    const own = !dr.changed, per = (own ? rep.periods : dr.plan.periods).join('·');
+    const cat = own && rep.rawCat ? rep.rawCat : dr.cat, why = String(own ? rep.note : dr.f.reason).trim();
+    return [[own ? kindWord(rep.kind) || '—' : kindWord(dr.f.kind), per].filter(Boolean).join(' '), own ? reportRange(rep) : repRange(dr.plan.dates),
+      [cat, why].filter(Boolean).join('-')].filter(Boolean).join(' · ');
+  };
   const repSet = (ctx, fn) => ctx.set(prev => ({ rep: Object.assign({}, prev.rep, fn(prev.rep)) }));
   const repTick = (ctx, ids, on) => repSet(ctx, R => { const picked = new Set(R.picked); ids.forEach(id => { if (on) picked.add(id); else picked.delete(id); }); return { picked }; });
   const repRun = { on: false };
@@ -3509,45 +3565,50 @@
       onAt=${t => { const row = t.closest('[data-rep]'); if (row) repSet(ctx, () => ({ focus: row.getAttribute('data-rep') })); return true; }} /></span>`;
   }
   // The state chips of a report: who sent it (the report's own reporter, REC-SOURCE-01) and what holds it.
+  // 「같은 줄이 이미 있어요」: the sheet this window read holds one of the report's rows (dr.dup), or the server refused the
+  // report as sent for that (S.reportDup); the server's word is not carried over to dates or a kind corrected since.
   function repChips(ctx, rep, dr, pane) {
-    const S = ctx.S, key = 'report:' + rep.id, dup = S.reportDup && S.reportDup[rep.id], chips = [];
-    if (!pane) chips.push(html`<${Chip} tone="muted"><${PhoneIc} />${repWho(rep)}</${Chip}>`);
+    const S = ctx.S, key = 'report:' + rep.id, dup = dr.dup || (!dr.changed && S.reportDup && S.reportDup[rep.id]), chips = [];
+    if (!pane) chips.push(html`<${Chip} tone="muted">${repWho(rep)}</${Chip}>`);
     if (!pane && dr.rivals.length) chips.push(html`<${Chip} tone="warn">같은 날 두 신고</${Chip}>`);
     if (!dr.cat) chips.push(html`<${Chip} tone="warn">${REP_CAT + ' 고르기'}</${Chip}>`);
     if (dup) chips.push(html`<${Chip} tone="warn">${'같은 줄이 이미 있어요' + (dup.date ? ' · ' + md(dup.date) : '')}</${Chip}>`);
     if (S.locks[key]) chips.push(html`<${Chip} tone="muted">기록 결과 확인 중</${Chip}>`);
     else if (S.busy[key]) chips.push(html`<${Chip} tone="muted">기록하는 중…</${Chip}>`);
-    if (!pane && repOld(rep, ctx.D)) chips.push(html`<${Chip} tone="muted">이전 주소로 보냄</${Chip}>`);
+    if (pane && repOld(rep, ctx.D)) chips.push(html`<${Chip} tone="muted">이전 주소로 보냄</${Chip}>`);
     if (dr.changed) chips.push(html`<${Chip} tone="blue"><${PenIc} />고침</${Chip}>`);
     return chips;
   }
   function ReportList(p) {
     const ctx = p.ctx, M = p.M, items = M.items, n = M.n, all = items.length > 0 && n === items.length;
-    return html`<section class="att-card att-rl-list" data-ctx-more="rep" aria-label="새 신고 목록">
-      <div class="att-rl-h"><label class="att-ckl att-pick-ck"><input type="checkbox" checked=${all} ref=${el => { if (el) el.indeterminate = !all && n > 0; }} aria-label="새 신고 모두 고르기" onChange=${ev => repTick(ctx, items.map(x => x.id), ev.target.checked)} /></label>
-        <h3>새 신고</h3><span class="att-sn att-warn">${items.length}</span><span class="att-spacer"></span>${n ? html`<span class="att-rl-cnt">${n + '건 고름 → ' + M.rows + '줄'}</span>` : null}</div>
-      ${items.map(rep => {
+    // LIST-PAGE-02: ten new reports a page. The page follows the open report (M.focus); a page the teacher turned to
+    // stays until another report is opened. The head's check box still ticks every new report, on every page.
+    const [turned, setTurned] = useState(null);
+    const pages = Math.ceil(items.length / PAGE_ROWS), at = Math.max(0, items.findIndex(x => x.id === M.focus.id));
+    const page = Math.min(Math.max(0, turned && turned.key === M.focus.id ? turned.page : Math.floor(at / PAGE_ROWS)), Math.max(0, pages - 1));
+    return html`<section class="att-card att-rl-list" data-ctx-more="rep" aria-label="학생-학부모님이 발송한 새로운 출결 신고 목록">
+      <div class="att-rl-h"><label class="att-ckl att-pick-ck"><input type="checkbox" checked=${all} ref=${el => { if (el) el.indeterminate = !all && n > 0; }} aria-label="학생-학부모님이 발송한 새로운 출결 신고 모두 고르기" onChange=${ev => repTick(ctx, items.map(x => x.id), ev.target.checked)} /></label>
+        <h3>학생-학부모님이 발송한 새로운 출결 신고</h3><span class="att-sn att-warn">${items.length}</span><span class="att-spacer"></span>${n ? html`<span class="att-rl-cnt">${n + '건 고름 → ' + M.rows + '줄'}</span>` : null}</div>
+      ${items.slice(page * PAGE_ROWS, (page + 1) * PAGE_ROWS).map(rep => {
         const dr = M.drafts.get(rep.id), on = M.picked.has(rep.id), foc = M.focus.id === rep.id;
         return html`<div key=${rep.id} data-rep=${rep.id} class=${'att-rl-row' + (foc ? ' att-rl-foc' : '') + (on ? ' att-rl-on' : '')}>
-          <label class="att-ckl"><input type="checkbox" checked=${on} aria-label=${rep.label + ' ' + repRange(dr.plan.dates) + ' 신고 고르기'} onChange=${ev => repTick(ctx, [rep.id], ev.target.checked)} /></label>
+          <label class="att-ckl att-pick-ck"><input type="checkbox" checked=${on} aria-label=${rep.label + ' ' + repRange(dr.plan.dates) + ' 신고 고르기'} onChange=${ev => repTick(ctx, [rep.id], ev.target.checked)} /></label>
           <button type="button" class="att-rl-btn" aria-current=${foc ? 'true' : null} onClick=${() => repSet(ctx, () => ({ focus: rep.id }))}>
-            <span class="att-rl-l1"><b>${rep.label}</b><span class="att-rl-t">${repAt(rep, ctx.D.today)}</span></span>
-            <span class="att-rl-l2">${repSummary(rep, dr)}</span>
-            <span class="att-rl-l3">${repChips(ctx, rep, dr, false)}</span></button></div>`;
+            <span class="att-rl-l1"><b>${rep.label}</b></span>
+            <span class="att-rl-l2">${'· ' + repSummary(rep, dr)}</span>
+            <span class="att-rl-l3">${repChips(ctx, rep, dr, false)}</span></button>${rep.memo ? html`<${MemoMark} name=${rep.label} text=${rep.memo} />` : null}</div>`;
       })}
+      <${Pager} label="학생-학부모님이 발송한 새로운 출결 신고 쪽" arrows=${true} many=${true} page=${page} pages=${pages} set=${n => setTurned({ key: M.focus.id, page: n })} />
       <div class="att-rl-foot"><${PhoneIc} /><span>학생·학부모가 앱으로 보내면 여기에 쌓여요 · <button type="button" class="att-link" onClick=${() => ctx.setTab('lnk')}>링크 보내기</button></span></div>
     </section>`;
   }
-  // The pressed report: what was sent, the fields to correct before it goes in, the rows it will make.
+  // The pressed report: the fields to check and correct before it goes in (owner 2026-12-15: the title is 「상세 출결
+  // 신고 내용」 with the hint at its right end; the second line is the student in normal ink, then the chips).
   function ReportDetail(p) {
     const ctx = p.ctx, D = ctx.D, M = p.M, rep = M.focus, dr = M.drafts.get(rep.id), f = dr.f, plan = dr.plan, who = repWho(rep);
     const put = (k, v) => repSet(ctx, R => ({ forms: Object.assign({}, R.forms, { [rep.id]: Object.assign({}, R.forms[rep.id] || repForm(rep), { [k]: v }) }) }));
     const reset = () => repSet(ctx, R => { const forms = Object.assign({}, R.forms); delete forms[rep.id]; return { forms }; });
     const togglePeriod = v => put('periods', plan.one ? [v] : f.periods.indexOf(v) >= 0 ? f.periods.filter(x => x !== v) : PERIODS.filter(x => x && (f.periods.indexOf(x) >= 0 || x === v)));
-    const sent = [kindWord(rep.kind) || '—', reportRange(rep), rep.periods.join('·'), rep.rawCat || REP_CAT + ' 안 고름', rep.note || '—'].filter(Boolean).join(' · ');
-    const lines = [];
-    plan.dates.forEach(d => (plan.many ? (plan.periods.length ? plan.periods : ['']) : [plan.one ? plan.periods[0] || '' : '']).forEach(per => lines.push([d, per])));
-    const reason = String(f.reason).trim() || '—';
     const rivals = dr.rivals;
     const proposed = { ...rep, dates: plan.dates, start: plan.dates[0], end: plan.dates[plan.dates.length - 1] };
     // A value that differs between the two reports is amber in both boxes (this one is set beside the first other).
@@ -3560,14 +3621,11 @@
         <dt>${REP_CAT}</dt><dd class=${cell(x.rawCat, y.rawCat)}>${x.rawCat || '안 고름'}</dd>
         <dt>사유</dt><dd class=${cell(x.note, y.note)}>${x.note || '—'}</dd></dl></div>`; };
     return html`<section class="att-card att-rl-det" aria-label=${rep.label + ' 신고 자세히'}>
-      <div class="att-rl-dh"><h3>${rep.label}</h3><${Chip} tone="muted"><${PhoneIc} />${who + ' 신고'}</${Chip}>${repChips(ctx, rep, dr, true)}<span class="att-spacer"></span>
-        <label class="att-rl-pick"><input type="checkbox" checked=${M.picked.has(rep.id)} onChange=${ev => repTick(ctx, [rep.id], ev.target.checked)} /><span>입력할 신고로 고르기</span></label></div>
-      <div class="att-rl-sec"><h4>보낸 내용</h4>
-        <div class="att-rl-sent"><span class="att-rl-sic"><${PhoneIc} /></span><span><b>${sent}</b>
-          <small>${'출결신고 앱 · ' + readStamp(rep.at) + ' · ' + who + (who === '학생' ? '이' : '가') + ' 보냄' + (repOld(rep, D) ? ' · 이전 주소로 보냄' : '')}</small></span></div></div>
+      <div class="att-rl-dh"><h3>상세 출결 신고 내용</h3><span class="att-rl-dhint"><${PenIc} />입력 전에 직접 수정하세요</span></div>
+      <div class="att-rl-dsub"><span class="att-rl-dwho">${rep.label}</span><${Chip} tone="muted"><${PhoneIc} />${who + ' 신고'}</${Chip}>${repChips(ctx, rep, dr, true)}</div>
       ${rivals.length ? html`<div class="att-rl-sec"><h4>${'같은 날짜를 ' + (who === '학생' ? '학부모' : '학생') + '도 신고했어요. 하나만 골라 입력해요. 다른 곳은 주황 바탕이에요.'}</h4>
         <div class="att-rl-cmps">${box(proposed, true)}${rivals.map(x => box(x, false))}</div></div>` : null}
-      <div class="att-rl-sec"><h4><${PenIc} />입력 전에 고치기</h4>
+      <div class="att-rl-sec">
         <div class="att-rl-grid">
           <div class="att-fld att-rl-wide">날짜<span class="att-rl-dates"><input type="date" aria-label="시작 날짜" value=${f.start} onInput=${e => put('start', e.target.value)} /><span>~</span><input type="date" aria-label="끝 날짜" value=${f.end} onInput=${e => put('end', e.target.value)} /></span></div>
           <label class="att-fld">종류<select value=${f.kind} onChange=${e => put('kind', e.target.value)}>${KINDS.map(k => html`<option value=${k} selected=${f.kind === k}>${kindWord(k)}</option>`)}</select></label>
@@ -3576,205 +3634,11 @@
           <label class="att-fld att-rl-wide">사유<input type="text" maxlength="200" value=${f.reason} onInput=${e => put('reason', e.target.value)} /></label>
           ${f.kind !== '결석함' ? html`<div class="att-fld att-rl-wide" role="group" aria-label="교시">교시<span class="att-chips">${PERIODS.filter(Boolean).map(v => html`<label class="att-ckl" key=${v}><input type=${plan.one ? 'radio' : 'checkbox'} name=${'rep-period-' + rep.id} checked=${plan.periods.indexOf(v) >= 0} onChange=${() => togglePeriod(v)} />${v}</label>`)}</span></div>` : null}
         </div>
-        ${!dr.cat ? html`<p class="att-rl-warn">${(rep.cat ? '' : REP_CAT + '을 고르지 않고 온 신고예요. ') + '골라야 입력할 수 있어요.'}</p>` : dr.why ? html`<p class="att-rl-warn">${dr.why}</p>` : null}
+        ${rep.memo ? html`<div class="att-rl-memo"><b>학부모 전달사항</b><p>${rep.memo}</p></div>` : null}
+        ${dr.cat && dr.why ? html`<p class="att-rl-warn">${dr.why}</p>` : null}
         ${plan.menses ? html`<p class="att-rl-note">생리 사유는 출석인정으로 기록돼요.</p>` : null}
         ${dr.changed ? html`<p class="att-rl-note">고친 내용은 [월별 출결현황에 입력하기]를 누를 때 함께 들어가요. · <button type="button" class="att-link" onClick=${reset}>원래대로</button></p>` : null}</div>
-      <div class="att-rl-sec"><h4>${'월별 출결현황에 들어갈 줄 · ' + lines.length + '줄'}</h4>
-        <div class="att-rl-rows">${lines.map((x, i) => html`<div class="att-rl-line" key=${i}><span>${mdw(x[0])}</span><span>${rep.label}</span>
-          <span class=${dr.cat ? null : 'att-rl-diff'}>${dr.cat || '고르기 전'}</span><span>${kindWord(f.kind)}</span><span class="att-rl-why" title=${reason}>${reason}</span><span>${x[1] || '—'}</span><span class="att-faint">${who}</span></div>`)}</div></div>
     </section>`;
-  }
-
-  /* REPORT-CARD-01 (owner 2026-12-08): why a student note was not entered by itself, and what the teacher can do.
-     The owner's sentence is for the codes that say the note's own words were unclear or lacking. A code whose cause
-     is something else keeps that cause (C11). INTAKE_DO follows where a better sentence and [AI로 입력] is a real way
-     forward; it is left out where AI input would be refused for the same reason (a past school year, a row already there). */
-  const INTAKE_DO = '문장을 고치거나 빠진 정보를 더 적고 [AI로 입력]을 눌러 주세요.';
-  const INTAKE_UNCLEAR = '내용이 정확하지 않거나 정보가 부족해 그대로 입력하지 못했어요. ' + INTAKE_DO;
-  const INTAKE_WHY = {
-    AMBIGUOUS_EDITED_OR_CORRECTED: INTAKE_UNCLEAR,
-    CORRECTION_REQUIRES_REVIEW: '취소하거나 고치는 쪽지라 그대로 입력하지 못했어요. ' + INTAKE_DO,
-    OTHER_YEAR: '지난 학년도 날짜라 입력하지 못했어요.',
-    ATTENDANCE_DUPLICATE: '그날 이미 출결 줄이 있어 입력하지 못했어요.',
-    MESSAGE_CHANGED: '쪽지가 바뀌었거나 지워져 입력하지 못했어요. ' + INTAKE_DO,
-    ROSTER_CHANGED: '학생·학부모 명단이 바뀌어 입력하지 못했어요. ' + INTAKE_DO,
-    GEMINI_FAILED: 'AI가 답하지 않아 입력하지 못했어요. ' + INTAKE_DO,
-    INTAKE_OFF: '쪽지 자동 읽기를 끄기 전에 받은 쪽지라 입력하지 않았어요. ' + INTAKE_DO };
-  const INTAKE_UNKNOWN = '그대로 입력하지 못했어요. 원인은 확인하지 못했어요. ' + INTAKE_DO;
-  // The sentence a teacher is editing in a note row, kept while the account generation lasts (a tab change keeps it).
-  const noteDrafts = { gen: 0, by: {} };
-  const noteDraftsNow = () => { if (noteDrafts.gen !== memo.gen) { noteDrafts.gen = memo.gen; noteDrafts.by = {}; } return noteDrafts.by; };
-  // One student note: the sentence in a box the teacher can edit, [AI로 입력] (the entry bar's queue and answer
-  // handling, no microphone) and a bare ✕ that takes the note off the list without recording (resolve `dismissed`).
-  function NoteRow(p) {
-    const ctx = p.ctx, it = p.it, drafts = noteDraftsNow(), [, bump] = useState(0), [leaving, setLeaving] = useState(false);
-    const text = it.id in drafts ? drafts[it.id] : it.text, boxRef = useRef(null);
-    useLayoutEffect(() => { const t = boxRef.current; if (!t) return; t.style.height = '34px'; t.style.height = Math.min(78, Math.max(34, t.scrollHeight + 2)) + 'px'; });
-    const mine = ctx.S.aiq.filter(e => e.intakeItemId === it.id && !e.hidden);
-    const open = mine.some(e => ['waiting', 'running', 'completed', 'settling'].indexOf(e.state) >= 0), unsure = mine.some(e => e.state === 'uncertain');
-    // The note's words do not name the student, so the sentence goes to the AI input with the student's label in front
-    // (the line under the box shows exactly what was sent). An empty box sends nothing.
-    const full = v => (String(v || '').trim() ? it.label + ' ' + String(v).trim() : '');
-    const blockOf = v => (open ? { text: '처리하는 중이에요.', tone: 'muted' } : unsure ? { text: T.AI_LOCKED } : ctx.aiNoteBlock(full(v)));
-    const why = blockOf(text);
-    const send = () => { if (boxRef.current) drafts[it.id] = boxRef.current.value; ctx.queueAiNote(full(drafts[it.id] === undefined ? it.text : drafts[it.id]), it); };
-    const drop = async () => {
-      if (leaving) return;
-      if (open || unsure) { ctx.explain(open ? { text: '처리하는 중이에요.', tone: 'muted' } : { text: T.AI_LOCKED }); return; }
-      setLeaving(true);
-      try { await intakeResolve(ctx, it); } finally { setLeaving(false); }
-    };
-    const onKey = ev => {
-      if (ev.isComposing || ev.keyCode === 229 || ev.key !== 'Enter' || ev.shiftKey || ev.altKey) return;
-      ev.preventDefault();
-      if (ev.repeat) return;
-      drafts[it.id] = ev.currentTarget.value;
-      const block = blockOf(drafts[it.id]);
-      if (block) ctx.explain(block); else send();
-    };
-    const sent = it.sentAt ? md(kst(it.sentAt).slice(0, 10)) + '에 보낸 쪽지' : '';
-    return html`<div class="att-note">
-      <div class="att-note-h"><b class="att-rname">${it.label}</b>${sent ? html`<span>${sent}</span>` : null}
-        <button type="button" class="att-note-x" title="기록하지 않고 목록에서 빼기" aria-label=${it.label + ' 쪽지를 기록하지 않고 목록에서 빼기'} aria-disabled=${leaving ? 'true' : null} onClick=${drop}>
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
-        <span class="att-why-note">${INTAKE_WHY[it.code] || (it.code ? INTAKE_UNKNOWN : INTAKE_UNCLEAR)}</span></div>
-      <div class="att-note-e"><textarea class="att-entry-box" ref=${boxRef} rows="1" aria-label=${it.label + '의 쪽지. 고치거나 더 적을 수 있어요.'} value=${text}
-          onInput=${ev => { drafts[it.id] = ev.target.value; bump(v => v + 1); }} onKeyDown=${onKey}></textarea>
-        <${Btn} ctx=${ctx} cls="att-btn-tonal att-btn-ai-tonal" title="Enter" why=${why} onClick=${send}>AI로 입력</${Btn}></div>
-      <p class="att-note-tip">예: 12/6 병원 진료로 1교시 지각</p>
-      ${mine.length ? html`<div class="att-note-q" role="status">${mine.map(e => (e.state === 'waiting' ? html`<div class="att-resl" key=${e.id}><${Chip} tone="muted">대기</${Chip}></div>` : html`<${AiLine} key=${e.id} ctx=${ctx} e=${e} />`))}</div>` : null}
-    </div>`;
-  }
-  // MAIN §8: an old send of the workbook whose result nobody knows. This only records that the teacher looked.
-  async function legacyResolve(ctx, it) {
-    const out = await ctx.call('/v1/data/import-checks/resolve', { checkId: it.checkId });
-    if (out.status === 200) { ctx.toast('예전 발송을 확인했어요.'); ctx.read(); }
-    else ctx.toast(out.unknown ? '응답을 받지 못했어요. 잠시 뒤 다시 눌러 주세요.' : ctx.whyOf({ kind: 'refused', status: out.status, code: out.body && out.body.error }).text);
-  }
-  async function intakeResolve(ctx, it) {
-    const out = await ctx.call('/v1/data/intake/resolve', { itemId: it.id, action: 'dismissed' });
-    if (out.status === 200) { ctx.toast('처리했어요.'); ctx.read(); }
-    else ctx.toast(out.unknown ? '응답을 받지 못했어요. 잠시 뒤 다시 눌러 주세요.' : ctx.whyOf({ kind: 'refused', status: out.status, code: out.body && out.body.error }).text);
-  }
-
-  /* REMIND-LOG-ROW-01 (owner 2026-12-04): the reminders of a row are one chip on that row, one line: green
-     「독려 2회 · 12/4 10:55」 (how many reached the student and when last), orange 「보내지 못함 · 12/4 10:55」 when the
-     last send failed, gray while it is sent or its result is unknown, gray 「보낸 적 없음」. The failure reason and
-     every send are in the dialog the chip opens. No chip next to the student's name. */
-  const remCount = r => { const rem = r.reminder || {}; return Number(rem.sentCount) || (rem.state === '보냄' ? 1 : 0); };
-  const remLast = r => { const rem = r.reminder || {}; return rem.lastSentAt || (rem.state === '보냄' ? rem.sentAt || '' : ''); };
-  function remChip(ctx, r) {
-    const rem = r.reminder, n = remCount(r), last = remLast(r);
-    if (r.remUnknown) return { tone: 'muted', text: '결과 확인 필요' };
-    if (rem && rem.state === '발송중') return { tone: 'muted', text: '보내는 중' };
-    if (rem && rem.state === '실패') {
-      const x = rem.effectId ? (ctx.D.raw.sendLog || []).find(v => v.effectId === rem.effectId) : null, at = (x && x.at) || rem.claimedAt || '';
-      return { tone: 'warn', text: '보내지 못함' + (at ? ' · ' + atLong(at) : '') };
-    }
-    if (rem && rem.state === '대기' && !rem.effectId && !n) return { tone: 'muted', text: '받지 못했어요' };
-    if (n) return { tone: ctx.S.net === 'ok' ? 'ok' : 'muted', text: '독려 ' + n + '회' + (last ? ' · ' + atLong(last) : '') };
-    return { tone: 'muted', text: '보낸 적 없음', none: true };
-  }
-
-  // One card per student, oldest missing date first; the heading spans the grid.
-  // 2026-11-17 (owner): the rows are ticked (per row, per student, 모두 선택) and one bar acts on them; no buttons per card.
-  const missPickable = r => !r.deletedAt && E.missing(r);
-  function MissingSection(p) {
-    const ctx = p.ctx, S = ctx.S, D = ctx.D, W = ctx.W;
-    const groups = ctx.s4Groups(W, D);
-    if (!W.s4.length && !groups.length) return null;
-    const tick = (ids, on) => ctx.set(prev => { const sel = new Set(prev.sel); ids.forEach(id => { if (on) sel.add(id); else sel.delete(id); }); return { sel, anchor: null }; });
-    return html`
-      <${MissBar} ctx=${ctx} groups=${groups} tick=${tick} />
-      ${groups.map(g => {
-        const miss = g.rows.filter(E.missing), rows = g.rows, pick = rows.filter(missPickable);
-        const all = pick.length > 0 && pick.every(r => S.sel.has(r.id)), some = pick.some(r => S.sel.has(r.id));
-        // A reminder whose delivery is unknown is decided here (C7): one button per send, since the rows of one message share it.
-        const undecided = Array.from(new Set(miss.filter(r => r.remUnknown && r.reminder && r.reminder.effectId && D.effects.some(x => x.id === r.reminder.effectId)).map(r => r.reminder.effectId)));
-        // MORE-MENU-01 (owner 2026-12-08): 확인하기 is in this student's own [더보기] (one item per undecided send); a card
-        // with nothing to decide has no menu. A failed send is sent again from the bar's [더보기] → 다시 보내기.
-        const decide = undecided.length ? html`<${MoreMenu} ctx=${ctx} label=${g.label + ' 더보기'} at=${'missd:' + g.id} items=${undecided.map(id => ({ label: '확인하기', run: () => ctx.openDialog({ kind: 'chat-decide', effectId: id }) }))} />` : null;
-        // RIGHT-CLICK-01: a row opens the bar's [더보기]; the head of a card with a send to decide opens its own.
-        return html`<div class="att-card att-scard" key=${g.id} data-ctx-more="miss">
-          <div class="att-scard-h" data-ctx-more=${decide ? 'missd:' + g.id : null}>${pick.length ? html`<label class="att-ckl att-scard-ck"><input type="checkbox" checked=${all} ref=${el => { if (el) el.indeterminate = !all && some; }} aria-label=${g.label + ' 미제출 줄 모두 선택'} onChange=${ev => tick(pick.map(r => r.id), ev.target.checked)} /></label>` : null}<b class="att-nm">${g.label}</b>
-            ${miss.length ? html`<span class="att-subtle">${'미제출 ' + miss.length + '줄'}</span>${decide}` : html`<${Chip} tone=${S.net === 'ok' ? 'ok' : 'muted'}>처리함</${Chip}>`}</div>
-          <${MiniTable} ctx=${ctx} rows=${rows} tick=${tick} />
-        </div>`;
-      })}
-`;
-  }
-  // Why a ticked row gets no reminder now. A student with a 발송중 or unknown-result reminder is left out whole (C7).
-  function remSkip(r, held) {
-    if (held) return held;
-    if (r.reminder && r.reminder.state === '실패') return '보내지 못한 독려가 있어요. [더보기]의 [다시 보내기]로 보내 주세요';
-    if (!r.date) return '날짜가 없어요';
-    if (!E.inRoster(r)) return '학생·학부모 명단에 없는 학생이에요';
-    if (r.st && !r.st.hasEmail) return '학생·학부모 명단에 이메일이 없어요';
-    return '지금은 보낼 수 없어요';
-  }
-  // The one action bar of 신고서·첨부서류 미제출 (owner 2026-11-17): always shown, sticky, buttons disabled with nothing ticked.
-  function MissBar(p) {
-    const ctx = p.ctx, S = ctx.S, groups = p.groups;
-    const pickable = groups.flatMap(g => g.rows.filter(missPickable));
-    const rows = pickable.filter(r => S.sel.has(r.id)), n = rows.length, people = new Set(rows.map(r => r.studentId)).size;
-    const all = pickable.length > 0 && n === pickable.length;
-    const send = [], skipped = [];
-    groups.forEach(g => {
-      const mine = rows.filter(r => g.rows.indexOf(r) >= 0);
-      if (!mine.length) return;
-      const live = g.rows.filter(r => !r.deletedAt);
-      const held = live.some(r => r.remUnknown) ? '보낸 결과를 확인하지 못한 독려가 있어 빼요. 그 학생 칸 [더보기]의 [확인하기]로 먼저 확인해 주세요'
-        : live.some(r => r.reminder && r.reminder.state === '발송중') ? '독려를 보내는 중이라 빼요' : '';
-      mine.forEach(r => { if (!held && E.remSendable(r)) send.push(r); else skipped.push({ target: r.label + ' ' + (r.date ? mdw(r.date) : ''), why: remSkip(r, held) }); });
-    });
-    const remSel = !n ? hint(T.PICK_ABOVE) : !send.length ? (remWhy(rows) || { text: '보낼 독려가 없어요.', tone: 'muted' }) : null;
-    // MORE-MENU-01 (owner 2026-12-08): 다시 보내기 is on only when a chosen row's last reminder failed. It opens the same
-    // resend dialog the button by the student's name opened (resendOf: that failed send, with the chosen dates). A resend
-    // is one failed send a time, so rows of two failed sends are told to be chosen one message at a time.
-    const failed = (ctx.W ? ctx.W.s3r : []).filter(it => it.effectId && (it.ids || [it.id]).some(id => S.sel.has(id)));
-    const againWhy = ctx.roWhy() || (!n ? hint(T.PICK_ABOVE) : !failed.length ? hint('고른 줄 가운데 독려를 보내지 못한 줄이 없어요.')
-      : failed.length > 1 ? hint('보내지 못한 독려 문자 한 건에 해당하는 날짜만 골라 주세요.') : null);
-    return html`<div class="att-missbar">
-      <span class="att-tl"><label class="att-ckl att-lck"><input type="checkbox" checked=${all} disabled=${!pickable.length} ref=${el => { if (el) el.indeterminate = !all && n > 0; }} onChange=${ev => p.tick(pickable.map(r => r.id), ev.target.checked)} /><span>모두 선택</span></label>
-        <b>${n + '줄 선택' + (n ? ' (학생 ' + people + '명)' : '')}</b></span>
-      <span class="att-ta"><${Btn} ctx=${ctx} cls="att-btn att-btn-sm" why=${ctx.roWhy() || remSel} onClick=${() => ctx.openDialog({ kind: 'chat-send', mode: 'reminders', ids: send.map(r => r.id), skipped, fromSel: true })}><span class="att-wide-label"><span class="att-wide-ghost" aria-hidden="true">모든 학생에게 독려문자 보내기</span><span>${all ? '모든 학생에게 독려문자 보내기' : '독려문자 보내기'}</span></span></${Btn}>
-        <${MoreMenu} ctx=${ctx} at="miss" onAt=${t => pickOnRight(ctx, t, id => { const r = ctx.D.rowById.get(id); return !!r && missPickable(r); })} items=${[{ label: '다시 보내기', why: againWhy, run: () => ctx.openDialog({ kind: 'chat-send', mode: 'reminders', resendOf: failed[0].effectId, ids: (failed[0].ids || [failed[0].id]).filter(id => S.sel.has(id)) }) },
-          { label: '신고서 및 첨부서류 제출상태 한 번에 변경', why: barCheck(ctx, 'docs', rows, T.PICK_ABOVE), run: () => ctx.openDialog({ kind: 'docs', ids: rows.map(r => r.id), from: 'missing' }) }]} /></span>
-    </div>`;
-  }
-
-  // No horizontal scroll (owner 2026-11-17). REMIND-LOG-ROW-01 (owner 2026-12-04): 사유 has a modest share of the
-  // width and wraps inside its cell (nothing hidden, no ellipsis); 독려 기록 is the last column, one chip on one line.
-  // 2026-11-27 (owner, MISS-TABLE-01): no AI column and no 수정 link here; a row is edited in the 출결 window.
-  function MiniTable(p) {
-    const ctx = p.ctx, S = ctx.S, rows = p.rows, box = useRef(null);
-    useSweep(S.flash, box);
-    let shade = false, prev = null;
-    const firstId = rows.length ? rows[0].id : null;
-    const bad = raw => html`<span class="att-why att-vtx att-warn" title=${raw}>값 확인 필요</span>`;
-    return html`<div class="att-mini" ref=${box}><div class="att-sweeps" aria-hidden="true"></div><table class="att-rt" aria-label="출결 기록">
-      <colgroup>${['28px', '10%', '8%', '7%', '24%', '6%', '10%', '10%', ''].map(w => (w ? html`<col style=${'width:' + w} />` : html`<col />`))}</colgroup>
-      <thead><tr><th class="att-ck"><span class="att-sr">선택</span></th><th>날짜</th><th>구분</th><th>종류</th><th>사유</th><th>교시</th><th>신고서</th><th>첨부</th><th>독려 기록</th></tr></thead>
-      <tbody onKeyDown=${ev => tableKey(ev, ctx)}>${rows.map((r, i) => {
-        const start = r.date !== prev;
-        if (start && i > 0) shade = !shade;
-        prev = r.date;
-        const cls = ['att-r'];
-        if (shade) cls.push('att-sh');
-        if (start && i > 0) cls.push('att-rs');
-        if (S.sel.has(r.id) && missPickable(r)) cls.push('att-sel');
-        const chip = remChip(ctx, r);
-        return html`<tr key=${r.id} class=${cls.join(' ')} data-rid=${r.id} tabindex=${r.id === firstId ? 0 : -1}>
-          <td class="att-ck">${missPickable(r) ? html`<label class="att-ckl"><input type="checkbox" tabindex="-1" checked=${S.sel.has(r.id)} aria-label=${r.label + ' ' + mdw(r.date) + ' 선택'} onChange=${ev => p.tick([r.id], ev.target.checked)} /></label>` : null}</td>
-          <td><span class="att-dt">${mdw(r.date)}</span></td>
-          <td>${E.catBad(r) ? bad(rawOf(r, 'category') || r.cat) : r.cat}</td>
-          <td>${E.kindBad(r) ? bad(rawOf(r, 'kind') || r.kind) : r.kind}</td>
-          <td class="att-whyc"><span class="att-why" title=${r.reason}>${r.reason || '—'}</span></td>
-          <td>${E.periodBad(r) ? bad(rawOf(r, 'period') || r.period) : r.period || '—'}</td>
-          <td>${valueCell(ctx, r, 'g')}</td><td>${valueCell(ctx, r, 'h')}</td>
-          <td class="att-remc"><button type="button" class=${'att-chip att-rem att-' + chip.tone} tabindex="-1" disabled=${chip.none ? true : null}
-            aria-label=${r.label + ' ' + mdw(r.date) + ' 독려 기록: ' + chip.text + (chip.none ? '' : ' · 눌러서 보기')} onClick=${() => ctx.openDialog({ kind: 'rem-log', rowId: r.id })}>${chip.text}</button></td></tr>`;
-      })}</tbody></table></div>`;
   }
 
   /* ---------- 종합 ---------- */
@@ -3782,7 +3646,8 @@
   // MORE-MENU-01 (owner 2026-12-08): the export is the one item of the filter row's [더보기].
   function exportItem(ctx) {
     const S = ctx.S;
-    const why = !ctx.opts.exportAll ? { text: '이 화면에서는 내보낼 수 없어요.', tone: 'muted' } : S.setBusy ? { text: '저장하는 중이에요.', tone: 'muted' } : null;
+    // PHONE-SETTINGS-01 (owner 2026-12-18): a tablet exports too; its page gives exportAll (tablet.js, xlsx-export.js).
+    const why = !ctx.opts.exportAll ? (pcWhy() || { text: '이 화면에서는 내보낼 수 없어요.', tone: 'muted' }) : S.setBusy ? { text: '저장하는 중이에요.', tone: 'muted' } : null;
     return { label: '엑셀로 내보내기', why, run: async () => {
       ctx.set({ setBusy: true });
       try { const result = await ctx.opts.exportAll(); if (result?.saved) ctx.toast('전체 자료를 저장했어요.'); }
@@ -3821,7 +3686,7 @@
           <div class="att-kpi-top"><span class="att-kpi-l">신고서·첨부 미제출</span>${!D.complete ? unread : miss.length ? html`<${Chip} tone="warn">조치 필요</${Chip}>` : blank.length ? html`<${Chip} tone="muted">${'빈 칸 ' + blank.length + '줄'}</${Chip}>` : okChip('모두 제출')}</div>
           <div class="att-kpi-v">${D.complete ? miss.length : '—'}<small>건</small></div>
           <div class="att-kpi-s">${D.complete ? '신고서 ' + miss.filter(r => r.g === '미제출').length + ' · 첨부 ' + miss.filter(r => r.h === '미제출').length + (blank.length ? ' · 빈 칸 ' + blank.length + '줄' : '') : ''}</div>
-          <div class="att-kpi-a"><button type="button" class="att-link" onClick=${() => ctx.setTab('miss')}>미제출 보기</button></div>
+          <div class="att-kpi-a"><button type="button" class="att-link" onClick=${() => ctx.setTab('make')}>미제출 보기</button></div>
         </div>
         <div class="att-kpi">
           <div class="att-kpi-top"><span class="att-kpi-l">출결 변동</span></div>
@@ -3965,8 +3830,13 @@
   }
 
   /* ---------- 휴일·학사일정 ---------- */
+  const HOL_COLS = { d: { type: 'date', get: x => x.d }, name: { type: 'text', get: x => x.name }, type: { type: 'order', order: HOL_KINDS, get: x => x.type },
+    status: { type: 'text', get: x => x.status }, note: { type: 'text', get: x => x.note }, source: { type: 'text', get: x => x.source } };
   function HolidaysTab(p) {
     const ctx = p.ctx, S = ctx.S, D = ctx.D;
+    const [order, setOrder] = useState(null);   // TABLE-SORT-01: null is the calendar's own order (by date, the earliest first)
+    // LIST-PAGE-02: ten days a page; the page is kept for the year, the 구분 and the search it was turned in.
+    const [turned, setTurned] = useState(null);
     if (!D) return html`<p class="att-faint fill-center">읽는 중…</p>`;
     const hs = S.holiday, ro = ctx.roWhy();
     // SETUP-WIN-01 (owner 2026-12-08 「휴일 학사 일정 2026~2030 미리 … 세그먼트 버튼으로 해」): the year buttons show
@@ -3975,8 +3845,10 @@
     const years = Array.from(new Set(holidayYears(D).concat(HOLIDAY_SHOWN_YEARS))).sort((a, b) => a - b);
     const year = hs.year && years.indexOf(Number(hs.year)) >= 0 ? Number(hs.year) : (D.cal.inYear ? Number(D.today.slice(0, 4)) : D.cal.sy);
     const q = hs.q.trim();
-    const list = D.holidays.filter(x => x.d.slice(0, 4) === String(year) && (!hs.kind || x.type === hs.kind) && (!q || (x.name + x.d + md(x.d)).indexOf(q) >= 0));
+    const list = TSort.rows(D.holidays.filter(x => x.d.slice(0, 4) === String(year) && (!hs.kind || x.type === hs.kind) && (!q || (x.name + x.d + md(x.d)).indexOf(q) >= 0)), HOL_COLS, order);
     const need = holidaysMissing(D);
+    const pageKey = year + '|' + hs.kind + '|' + q, pages = Math.ceil(list.length / PAGE_ROWS);
+    const page = Math.min(turned && turned.key === pageKey ? turned.page : 0, Math.max(0, pages - 1));
     return html`
       <${NoticeSlot} ctx=${ctx} />
       <div class="att-pbar" style="margin-top:0">
@@ -3989,13 +3861,14 @@
       ${need.map(y => html`<div class="att-notice att-warn att-nrow att-gap" key=${y}><span class="att-notice-tx">${y + '년 휴일이 없어 ' + y + '년 날짜의 AI 출결 입력이 멈춰요.'}</span><${Btn} ctx=${ctx} cls="att-btn-quiet att-btn-sm" why=${ro} onClick=${() => ctx.openHolidayAdd(y)}>${y + '년 휴일 추가'}</${Btn}></div>`)}
       <div class="att-tblock"><table class="att-rt" aria-label="휴일·학사일정">
         <colgroup><col style="width:96px" /><col /><col style="width:100px" /><col style="width:90px" /><col style="width:110px" /><col style="width:80px" /><col style="width:140px" /></colgroup>
-        <thead><tr><th>날짜(요일)</th><th>명칭</th><th>구분</th><th>상태</th><th>비고</th><th>출처</th><th><span class="att-sr">작업</span></th></tr></thead>
-        <tbody>${list.length ? list.map(x => html`<tr key=${x.d}><td><span class="att-dt">${mdw(x.d)}</span></td><td class="att-whyc"><b title=${x.name}>${x.name}</b></td><td>${x.type}</td><td class="att-whyc"><span class="att-why" title=${x.status}>${x.status || '—'}</span></td><td class="att-whyc"><span class="att-why" title=${x.note}>${x.note || '—'}</span></td>
+        <thead><tr>${[['d', '날짜(요일)'], ['name', '명칭'], ['type', '구분'], ['status', '상태'], ['note', '비고'], ['source', '출처']].map(c => html`<${TSort.Head} key=${c[0]} sort=${order} k=${c[0]} label=${c[1]} cols=${HOL_COLS} set=${next => { setOrder(next); setTurned(null); }} />`)}<th><span class="att-sr">작업</span></th></tr></thead>
+        <tbody>${list.length ? list.slice(page * PAGE_ROWS, (page + 1) * PAGE_ROWS).map(x => html`<tr key=${x.d}><td><span class="att-dt">${mdw(x.d)}</span></td><td class="att-whyc"><b title=${x.name}>${x.name}</b></td><td>${x.type}</td><td class="att-whyc"><span class="att-why" title=${x.status}>${x.status || '—'}</span></td><td class="att-whyc"><span class="att-why" title=${x.note}>${x.note || '—'}</span></td>
           <td>${SAFE_URL.test(x.source) ? html`<button type="button" class="att-link" onClick=${() => ctx.link({ kind: 'external', url: x.source })}>바로가기</button>` : html`<span class="att-why att-subtle" title=${x.source}>${x.source || '—'}</span>`}</td>
           <td class="att-acts"><span class="att-actions">
             <${Btn} ctx=${ctx} cls="att-btn-quiet att-btn-sm" why=${holidayWhy(ctx, x)} onClick=${() => ctx.openDialog({ kind: 'hol', orig: x.d, v: Object.assign({}, x) })}>수정</${Btn}>
             <${Btn} ctx=${ctx} cls="att-btn-quiet att-btn-sm att-btn-danger" why=${holidayWhy(ctx, x)} onClick=${() => ctx.openDialog({ kind: 'hdel', k: x.d })}>삭제</${Btn}></span></td></tr>`)
-          : html`<tr><td class="att-empty" colspan="7">${year + '년 휴일이 없어요.'}</td></tr>`}</tbody></table></div>`;
+          : html`<tr><td class="att-empty" colspan="7">${year + '년 휴일이 없어요.'}</td></tr>`}</tbody></table>
+        <${Pager} label="휴일·학사일정 쪽" arrows=${true} many=${true} page=${page} pages=${pages} set=${n => setTurned({ key: pageKey, page: n })} /></div>`;
   }
   function holidayWhy(ctx, x) {
     const ro = ctx.roWhy();
@@ -4014,10 +3887,10 @@
     }, [d.seq]);
     const onBackdrop = ev => { if (ev.target === ev.currentTarget) ctx.closeDialog(); };
     const Comp = { docs: DocsDialog, plus: PlusDialog, move: MoveDialog, aiedit: AiEditDialog, del: DeleteDialog, period: PeriodDialog, hol: HolidayDialog, hdel: HolidayDeleteDialog, tasklist: TaskListDialog, tasks: TasksDialog, reports: ReportsDialog, closeq: CloseQueueDialog,
-      'chat-send': ChatSendDialog, 'notice-send': NoticeSendDialog, 'notice-view': NoticeViewDialog, 'log-view': LogViewDialog, 'rem-log': RemLogDialog, 'notice-skip': NoticeSkipDialog, 'chat-decide': ChatDecisionDialog, welcome: WelcomeDialog, 'link-show': LinkShowDialog, 'link-renew': LinkRenewDialog, 'link-promo': LinkPromoDialog, 'report-edit': ReportEditDialog,
-      rollover: RolloverDialog, rostercopy: RosterCopyDialog, neis: NeisDialog }[d.kind];
+      'effect-decide': EffectDecisionDialog, 'link-show': LinkShowDialog, 'link-renew': LinkRenewDialog, 'report-edit': ReportEditDialog,
+      rollover: RolloverDialog, rostercopy: RosterCopyDialog, neis: NeisDialog, intro: IntroDialog, ...(FAMILY ? FAMILY.dialogs : {}) }[d.kind];
     return html`<div class="att-dlg-ov" onClick=${onBackdrop}>
-      <div class=${'att-dlg' + (d.kind === 'neis' ? ' att-dlg-wide' : d.kind === 'notice-view' || (d.kind === 'log-view' && d.rows && d.rows[0] && d.rows[0].notice) ? ' att-dlg-nc' : d.kind === 'notice-skip' || d.kind === 'move' ? ' att-dlg-sm' : d.kind === 'plus' ? ' att-dlg-plus' : '')} role="dialog" aria-modal="true" aria-labelledby="att-dlg-title" ref=${ctx.dialogBox} onInput=${ctx.markDirty} onChange=${ctx.markDirty}>
+      <div class=${'att-dlg' + (d.kind === 'neis' ? ' att-dlg-wide' : FAMILY && FAMILY.wide.has(d.kind) ? ' att-dlg-nc' : d.kind === 'move' ? ' att-dlg-sm' : d.kind === 'plus' ? ' att-dlg-plus' : '')} role="dialog" aria-modal="true" aria-labelledby="att-dlg-title" ref=${ctx.dialogBox} onInput=${ctx.markDirty} onChange=${ctx.markDirty}>
         <${Boundary}><${Comp} key=${d.seq} ctx=${ctx} d=${d} /></${Boundary}>
       </div></div>`;
   }
@@ -4418,9 +4291,8 @@
     ? { why: '독려 개인톡 결과 확인 필요', text: '독려 개인톡의 결과를 확인하지 못해 지금 삭제할 수 없어요.' }
     : { why: '독려 개인톡 보내는 중', text: '독려 개인톡을 보내는 중이라 지금 삭제할 수 없어요.' });
   function delFacts(r) {
-    const sent = r.reminder && r.reminder.state === '보냄';
-    const when = sent ? kst(r.reminder.sentAt).slice(0, 10) : '';
-    return [r.hasReport ? '신고서 문서 있음' : '', sent ? '독려 개인톡 ' + (when ? md(when) + ' ' : '') + '보냄' : ''].filter(Boolean).join(' · ');
+    const rem = r.reminder || {}, n = Number(rem.sentCount) || (rem.state === '보냄' ? 1 : 0), when = kst(rem.lastSentAt || rem.sentAt).slice(0, 10);
+    return [r.hasReport ? '신고서 문서 있음' : '', n ? '독려 ' + n + '회' + (when ? '(마지막 ' + md(when) + ')' : '') : ''].filter(Boolean).join(' · ');
   }
   const delLine = r => [dlab(r), r.label, r.cat, r.kind, r.reason, r.period].filter(Boolean).join(' · ');
   function DeleteDialog(p) {
@@ -4622,7 +4494,7 @@
 
         <label class="att-fld">담임 이름<input value=${v.teacherName} maxlength="100" onInput=${ev => up({ teacherName: ev.target.value })} /></label></div>
       <div class="att-ov-list">${fact('저장 폴더', doc.reportFolderId ? '출결 증빙' : '')}${fact('할 일 목록', doc.taskListTitle)}
-        <div><b>휴일</b> 올해 공휴일을 넣어 둬요.</div><div><b>학급 단체톡 · 학생 인사</b> 새 반에서 다시 시작해요.</div></div>
+        <div><b>휴일</b> 올해 공휴일을 넣어 둬요.</div></div>
       <p class="att-subtle">학생·학부모 명단은 따로 복사해요.</p>
       <${Foot}><${CancelBtn} ctx=${ctx} busy=${running} /><${Btn} ctx=${ctx} cls="att-btn" primary why=${running ? { text: '시작하는 중이에요.', tone: 'muted' } : null} onClick=${run}>${running ? '시작하는 중…' : '시작하기'}</${Btn}></${Foot}>`;
   }
@@ -4653,7 +4525,7 @@
       } finally { if (!closing) { ctx.set({ dialogBusy: false }); setRunning(false); } }
     };
     return html`<h4 id="att-dlg-title">${from + '학년도 학생·학부모 명단을 복사할까요?'}</h4><${DlgNotice} ctx=${ctx} />
-      <p>재적 학생의 번호·이름·이메일을 그대로 가져와요. 복사한 뒤 번호가 바뀐 학생은 학생·학부모 명단에서 고쳐 주세요.</p>
+      <p>재적 학생의 번호·이름을 그대로 가져와요. 복사한 뒤 번호가 바뀐 학생은 학생·학부모 명단에서 고쳐 주세요.</p>
       <${Foot}><${CancelBtn} ctx=${ctx} busy=${running} /><${Btn} ctx=${ctx} cls="att-btn" primary why=${running ? { text: '복사하는 중이에요.', tone: 'muted' } : null} onClick=${run}>${running ? '복사하는 중…' : '복사'}</${Btn}></${Foot}>`;
   }
 
@@ -4752,131 +4624,37 @@
       <${Foot}><${CancelBtn} ctx=${ctx} /><button type="button" class="att-btn" onClick=${() => { ctx.closeDialogNow(); d.then(); }}>창 닫기</button></${Foot}>`;
   }
 
-  /* ---------- Chat (P3): preview, named confirmation, one send ---------- */
-  function chatError(reply) {
+  // The words for a refused decision (effects decide).
+  function decideError(reply) {
     const code = String(reply?.body?.error || '');
-    if (code === 'CHAT_NOT_CONNECTED' || code === 'GOOGLE_PERMISSION_REQUIRED') return T.PERM;
-    if (code === 'TEACHER_RATE_LIMIT') return '오늘 Google Chat으로 보낼 수 있는 메시지 수를 넘었어요.';
-    if (code === 'CHAT_RATE_LIMITED') return 'Google Chat이 잠시 발송을 제한했어요.';
-    if (code === 'YEAR_READ_ONLY') return '지난 학년도라 보낼 수 없어요.';
-    if (['PREVIEW_CHANGED', 'PREVIEW_EXPIRED', 'RESEND_NOT_ALLOWED', 'STALE'].includes(code)) return '받는 사람이나 내용이 바뀌었어요. 창을 닫고 미리보기를 다시 확인해 주세요.';
+    if (code === 'GOOGLE_PERMISSION_REQUIRED') return T.PERM;
     return reply?.body?.message || (reply?.status === 401 ? T.SESSION : reply?.status === 409 ? T.STALE : T.NOT_READ);
   }
-  function useChatStatus(ctx) {
-    const [state, setState] = useState(null);
-    const value = state?.raw === ctx.D.raw ? state.value : undefined;
-    useEffect(() => {
-      let ended = false;
-      const raw = ctx.D.raw;
-      setState({ raw, value: undefined });
-      let observations = 0;
-      const unwatch = ctx.opts.watchChatStatus?.(ctx.D.year, value => {
-        observations++;
-        if (!ended && memo.gen === ctx.opts.generation) setState({raw, value});
-      });
-      const reading = ctx.opts.readChatStatus ? ctx.opts.readChatStatus(ctx.D.year) : ctx.call('/v1/data/chat/status', { year: ctx.D.year });
-      const atStart = observations;
-      reading.then(r => {
-        if (!ended && memo.gen === ctx.opts.generation && observations === atStart) setState({raw, value:r.status === 200 ? r.body : null});
-      }).catch(error => {
-        console.error(error);
-        if (!ended && memo.gen === ctx.opts.generation && observations === atStart) setState({raw, value:null});
-      });
-      return () => { ended = true; unwatch?.(); };
-    }, [ctx.D.raw]);
-    return value;
-  }
-  function ChatHealth(p) {
-    const ctx = p.ctx, value = useChatStatus(ctx);
-    const connected = value?.connected;
-    const space = value?.classSpace?.displayName, group = value?.groupState;
-    // In a send dialog only a problem shows, and the class room only for a class send (owner 2026-11-13).
-    if (p.problemsOnly) {
-      const classBad = p.classSend && group && group !== 'ready';
-      if (connected !== false && connected !== null && !classBad) return null;
-    }
-    return html`<div class="att-chat-health">
-      ${p.problemsOnly && connected === true ? null : html`<${Chip} tone=${connected === true ? 'ok' : connected === false ? 'warn' : 'muted'}>${value === undefined ? 'Google Chat 확인 중…' : connected === true ? 'Google Chat 연결됨' : connected === false ? 'Google Chat 연결 필요' : 'Google Chat 확인하지 못했어요'}</${Chip}>`}
-      ${connected === false ? html`<button class="att-link" onClick=${ctx.reapprove}>권한 다시 승인</button>` : null}
-      ${group === 'ready' && space && !p.problemsOnly ? html`<${Chip} tone="ok" title=${space}>${'학급 단체톡 · ' + space}</${Chip}>` : null}
-      ${(!p.problemsOnly || p.classSend) && (group === 'not-selected' || group === 'missing') ? html`<${Chip} tone="warn">학급 단체톡 연결 필요</${Chip}>${ctx.opts.card === 'connect' ? null : html`<button class="att-link" onClick=${() => { ctx.closeDialog(); ctx.link({ kind: 'attendance-connect' }); }}>기본 설정 → 출결 업무에 필요한 Google 항목 열기</button>`}` : null}
-      ${(!p.problemsOnly || p.classSend) && (group === 'denied' || group === 'unverified') ? html`<${Chip} tone="muted">학급 단체톡 확인하지 못했어요</${Chip}><button class="att-link" onClick=${ctx.read}>다시 확인</button>` : null}
-    </div>`;
-  }
-  // 연결 → 출결: one Google Chat row in the shape of app.js classTaskRowHtml, with the class room and the
-  // 1:1 greetings as two sub-rows under it (svc-subrow), one icon in all.
-  function ClassChatRow(p) {
-    const ctx = p.ctx, D = ctx.D, records = D.raw.greetings || [];
-    const value = useChatStatus(ctx), group = value?.groupState, connected = value?.connected;
-    const reading = value === undefined, ready = group === 'ready' && !!value?.classSpace?.name, none = ['not-selected', 'missing'].includes(group);
-    const active = D.students.filter(x => x.status === '재적' && x.hasEmail);
-    const sent = records.filter(x => String(x.id).startsWith('p_') && x.state === 'sent' && active.some(s => s.id === x.studentId)).length;
-    const rejected = records.filter(x => String(x.id).startsWith('p_') && x.state === 'rejected' && active.some(s => s.id === x.studentId));
-    // BTN-SURFACE-01 시안 F (owner 2026-12-01): the welcome send is the one blue main button of this card.
-    const btn = (label, run, send) => html`<${Btn} ctx=${ctx} cls=${send ? 'att-btn' : 'btn-tonal'} why=${ctx.roWhy()} onClick=${run}>${label}</${Btn}>`;
-    const welcome = () => ctx.openDialog({ kind: 'welcome' });
-    const chat = reading ? ['muted', '확인 중…'] : connected === true ? ['ok', '연결됨'] : connected === false ? ['warn', '연결 필요'] : ['muted', '확인하지 못했어요'];
-    const room = reading ? ['muted', '확인 중…'] : ready ? ['ok', '연결됨'] : none ? ['warn', '연결 필요'] : ['muted', '확인하지 못했어요'];
-    const allSent = active.length > 0 && sent === active.length;
-    const people = reading ? ['muted', '확인 중…'] : allSent ? ['ok', '연결됨'] : ['warn', sent + '/' + active.length + '명'];
-    return chatRows({ chat, chatAct: connected === false ? btn('권한 다시 승인', ctx.reapprove) : null,
-      room, roomSmall: ready ? value.classSpace.displayName : '', roomAct: none ? btn('환영 인사 보내면서 Google Chat 대화 상대로 연결하기', welcome, true) : !reading && !ready ? btn('다시 확인', ctx.read) : null,
-      people, peopleAct: !reading && ready && !allSent ? btn('환영 인사 보내기', welcome, true) : null,
-      note: rejected.length ? '받지 못한 학생: ' + rejected.map(x => D.byId.get(x.studentId)?.label || '').filter(Boolean).join(', ') + '. 학생·학부모 명단의 이메일을 확인해 주세요.' : '' });
-  }
-  // WORK-CONNECT-01 (owner 2026-11-27 「조치할일이 있다면 연결이나 설정에서 알려져야해」): what only the 조치할 일 tab listed,
-  // under the Google Chat rows of 연결 → 출결. A send whose delivery is unknown is decided here (C7); a student without a
-  // Google email is fixed in the roster. Nothing shows while the year is not read whole.
+  // WORK-CONNECT-01 (owner 2026-11-27 「조치할일이 있다면 연결이나 설정에서 알려져야해」): what only the 조치할 일 tab listed, in
+  // 연결 → 출결. A write to Google whose result is unknown is decided here (C7). Nothing shows while the year is not read whole.
   function ConnectWork(p) {
-    const ctx = p.ctx, D = ctx.D, W = ctx.W;
+    const ctx = p.ctx, W = ctx.W;
     if (!W || W.partial || !W.workCount) return null;
-    const btn = (label, run) => html`<button type="button" class="btn-tonal" onClick=${run}>${label}</button>`;
-    const row = (key, title, note, act) => html`<div class="svc-subrow" key=${key}>
-      <span class="nameblock"><b>${title}</b><small>${note}</small></span>
-      <span class="svc-acts">${act || null}</span><span class="svc-status warn">확인 필요</span></div>`;
     return html`<div class="svc-group att-connect-chat att-connect-work" data-service="attendance-work">
-      ${W.s1.map(it => row(it.k, '전달됐는지 모르는 메시지', unknownLine(it, D, true),
-        it.id ? btn('확인하기', () => ctx.openDialog({ kind: 'chat-decide', effectId: it.id })) : it.checkId ? btn('확인하기', () => legacyResolve(ctx, it)) : null))}
-      ${W.s5.map(it => row(it.k, 'Google 이메일 없는 학생', it.list.map(s => s.n + '번 ' + s.name).join(', '),
-        btn('학생·학부모 명단 고치기', () => ctx.link({ kind: 'roster', studentId: it.list[0].id, label: it.list[0].label, focusEmail: true }))))}
+      ${W.s1.map(it => html`<div class="svc-subrow" key=${it.k}>
+        <span class="nameblock"><b>결과를 확인하지 못한 작업</b><small>${unknownLine(it)}</small></span>
+        <span class="svc-acts"><button type="button" class="btn-tonal" onClick=${() => ctx.openDialog({ kind: 'effect-decide', effectId: it.id })}>확인하기</button></span><span class="svc-status warn">확인 필요</span></div>`)}
     </div>`;
   }
   /* ---------- 학생 결석 신고 링크 (2026-11-11 design §7.3, §13.1 Q-L3; guardian link 2026-11-16, owner) ---------- */
-  // One link state per student and role, from the read: 미발송, 보내는 중, 보냄, 결과 확인 필요 (C7: never resent by
-  // itself), 받지 못함. The guardian's link has its own row, token and send state; a guardian Google refuses by Chat
-  // (outside the teacher's Workspace, for one) is "Chat 불가" and gets the link by copy or QR instead.
+  // One link state per student and role, from the read (GCHAT-REMOVE-01, owner 2026-12-17 「A로 버튼도 삭제」): 링크 없음,
+  // 링크 만듦, 앱을 엶. The link is no longer sent through Google Chat; the teacher hands it over with 링크 복사 or QR 코드.
+  // What an old Chat send left on the row (sendState, effectId, sentAt) is not read. lastViewAt is kept per student and
+  // role across new links, so an open before the current link was made (issuedAt) was of an older link and does not count.
   const ROLE_WORD = { student: '학생', guardian: '학부모' };
   function linkStateOf(D, st, role) {
-    const guardian = role === 'guardian';
-    const link = (guardian ? D.glinks : D.links).get(st.id) || null, nowMs = Date.parse(String(D.raw.serverNow || ''));
-    const effect = link && link.effectId ? D.effects.find(x => x.id === link.effectId) : null;
-    const old = effect && effect.phase === 'DISPATCHED_OR_UNKNOWN' && !(nowMs - Date.parse(String(effect.admittedAt || effect.updatedAt || '')) < UNKNOWN_AFTER_MS);
-    const raw = String(link && link.sendState || '');
-    // sendState (§15.3): "not-sent" | "unknown" | "sent" | "rejected"; sendPending: a send not settled yet.
-    let state = 'none';
-    if (effect && (effect.phase === 'NEEDS_DECISION' || old)) state = 'unknown';
-    else if (effect && (effect.phase === 'CLAIMED' || effect.phase === 'DISPATCHED_OR_UNKNOWN')) state = 'sending';
-    else if (raw === 'unknown') state = 'unknown';
-    else if (link && link.sendPending === true) state = 'sending';
-    else if (raw === 'rejected') state = 'rejected';
-    // A link made after the last Chat send (링크만 새로 만들기 or 새 주소 만들기 end the sent one: a single active link
-    // issued later than sentAt) has not reached the student: 미발송, not 보냄 (owner 2026-12-01).
-    else if (raw === 'sent' && link.sentAt && link.issuedAt && Number(link.activeCount) === 1
-      && Date.parse(link.issuedAt) > Date.parse(link.sentAt)) state = 'copied';
-    else if (raw === 'sent') state = 'sent';
-    else if (Number(link && link.activeCount) > 0) state = 'copied';
-    // A student whose 1:1 greeting was rejected cannot get a link by Chat (design §7.1): copy or QR only.
-    if (!guardian) {
-      const greeting = (D.raw.greetings || []).find(x => String(x.id).startsWith('p_') && x.studentId === st.id);
-      if ((state === 'none' || state === 'rejected') && greeting && greeting.state === 'rejected') state = 'blocked';
-    }
-    const email = guardian ? !!(st.guardian && st.guardian.email) : st.hasEmail;
-    return { st, role, link, effect, state, email };
+    const link = (role === 'guardian' ? D.glinks : D.links).get(st.id) || null;
+    const has = !!link && (Number(link.activeCount) > 0 || link.stored === true);
+    const opened = has && !!link.lastViewAt && !(link.issuedAt && Date.parse(link.lastViewAt) < Date.parse(link.issuedAt));
+    return { st, role, link, state: !has ? 'none' : opened ? 'opened' : 'made' };
   }
-  // Links are made ahead (owner 2026-11-17): "copied" is a link that exists and never reached the student by Chat
-  // (미발송); "none" has no link yet (the card makes it at once).
-  const LINK_CHIP = { blocked: ['warn', '보낼 수 없음'], copied: ['muted', '미발송'], none: ['muted', '링크 없음'], sending: ['muted', '보내는 중'], sent: ['ok', '보냄'], unknown: ['warn', '결과 확인 필요'], rejected: ['warn', '받지 못함'] };
-  const chipOf = x => (x.role === 'guardian' && x.state === 'rejected' ? ['warn', 'Chat 불가 · 복사해서 보내기'] : LINK_CHIP[x.state]);
+  const LINK_CHIP = { none: ['muted', '링크 없음'], made: ['muted', '링크 만듦'], opened: ['ok', '앱을 엶'] };
+  const chipOf = x => LINK_CHIP[x.state];
   const linkTextOf = (role, st, url) => (role === 'guardian'
     ? '결석·지각·조퇴·결과는 아래 주소로 선생님께 알려 주세요. 이 주소는 ' + st.label + ' 학생의 학부모 전용이에요. 다른 사람에게 보내지 마세요.\n'
     : '결석·지각·조퇴·결과는 아래 주소로 선생님께 알려 주세요. 이 주소는 ' + st.label + ' 학생 전용이에요. 다른 사람에게 보내지 마세요.\n') + url;
@@ -4892,15 +4670,13 @@
     const active = D.students.filter(s => s.status === '재적');
     const rows = active.map(st => linkStateOf(D, st, 'student'));
     const grows = new Map(active.map(st => [st.id, linkStateOf(D, st, 'guardian')]));
-    const count = k => rows.filter(x => x.state === k).length;
-    const sent = count('sent'), sending = count('sending'), unknown = count('unknown'), rejected = count('rejected') + count('blocked');
-    const gsent = [...grows.values()].filter(x => x.state === 'sent').length;
-    const gknown = active.filter(st => st.guardian).length;
+    const opened = rows.filter(x => x.state === 'opened').length;
+    const gopened = [...grows.values()].filter(x => x.state === 'opened').length;
     const known = 'studentLinks' in D.raw;
     // Links made ahead (owner 2026-11-17): a roster saved before then has students without a stored link. The card
     // asks the server once to make what is missing (never a rotation, never a send), then reads again.
     const missingLinks = known && !ctx.roWhy() && active.some(st => [D.links.get(st.id), D.glinks.get(st.id)]
-      .some(l => !(l && l.stored) && !(l && l.sendPending)));
+      .some(l => !(l && l.stored)));
     useEffect(() => {
       if (!missingLinks) return undefined;
       const mark = D.year + '|' + ctx.opts.generation;
@@ -4912,10 +4688,8 @@
       });
       return undefined;
     }, [missingLinks]);
-    const all = active.length > 0 && sent === active.length;
-    // 2026-11-16 (owner): the count sits by the title and says what it counts (students whose link reached them by
-    // Chat, sendState "sent", of the enrolled students); 학생별 보기 is at the far right.
-    const tabStatus = !known ? ['muted', '확인하지 못했어요'] : [all ? 'ok' : 'warn', '링크 보낸 학생 ' + sent + '/' + active.length + '명'];
+    // The count by the title says what it counts: the enrolled students who opened the app with their link, and the parents.
+    const tabStatus = !known ? ['muted', '확인하지 못했어요'] : [active.length > 0 && opened === active.length ? 'ok' : 'muted', '앱을 연 학생 ' + opened + '/' + active.length + '명'];
     // 2026-11-16 (owner): in its tab each student row shows that student's current link, shortened, and a click copies
     // it. One read for the whole card (current-all); a student with no link that can be shown shows nothing. Read-only:
     // this never makes or ends a link. The plaintext stays in this component's state only (LINK-02).
@@ -4923,6 +4697,8 @@
     const linkSig = known ? D.year + '|' + rows.map(x => { const g = grows.get(x.st.id); return x.st.id + ':' + (x.link ? x.link.version || x.link.generation || '' : '') + ':' + (g && g.link ? g.link.version || g.link.generation || '' : ''); }).join(',') : '';
     useEffect(() => {
       if (!linkSig) return undefined;
+      // TABLET-PC-PAGES-01: a tablet is not given the addresses (the server refuses that read); the cells show their state only.
+      if (WEB) { setUrls(new Map()); return undefined; }
       let ended = false;
       ctx.call('/v1/data/student-links/current-all', { year: D.year }).then(out => {
         if (ended || memo.gen !== ctx.opts.generation) return;
@@ -4937,32 +4713,19 @@
     // 2026-11-17 (owner): each grid cell shows its own link (shortened) from the same read.
     const ro = ctx.roWhy();
     const show = x => ctx.openDialog({ kind: 'link-show', studentId: x.st.id, label: x.st.label, role: x.role, had: x.state !== 'none', version: x.link && x.link.version });
+    // Each time says what it is: when the link was made, or when the app was last opened with it.
     const when = x => {
-      // 2026-11-17 (owner): each time says what it is. lastViewAt is kept per student and role across new links, so an
-      // open before the current link was made (issuedAt) was of an older link and is left out. A link not sent by Chat may be
-      // made by 링크 복사·QR or made ahead (the row does not say which), so it reads 링크 만듦. PHONE-GONE-01
-      // (owner 2026-12-01): 휴대폰으로 보내기 is gone, so an earlier 문자 앱 열림 time is no longer shown.
-      const l = x.link || {}, parts = [], at = t => (kst(t).slice(0, 10) === D.today ? '오늘 ' : '') + atShort(t, D.today);
-      if (x.state === 'sent' && (l.sentAt || l.issuedAt)) parts.push('Chat으로 보냄 ' + atShort(l.sentAt || l.issuedAt, D.today));
-      else if (x.state === 'copied' && l.issuedAt) parts.push('링크 만듦 ' + atShort(l.issuedAt, D.today));
-      if (l.lastViewAt && !(l.issuedAt && Date.parse(l.lastViewAt) < Date.parse(l.issuedAt))) parts.push((x.role === 'guardian' ? '학부모가' : '학생이') + ' 열어 봄 ' + at(l.lastViewAt));
-      if (x.state === 'unknown') parts.push((x.role === 'guardian' ? '학부모가' : '학생이') + ' 받았는지 확인하지 못했어요');
-      if (x.role === 'student' && (x.state === 'rejected' || x.state === 'blocked')) parts.push(sendErrorText('STUDENT_CHAT_RECIPIENT_REJECTED'));
-      if (!x.email) parts.push('Google 이메일 없음');
-      return parts.join(' · ');
+      const l = x.link || {}, at = t => (kst(t).slice(0, 10) === D.today ? '오늘 ' : '') + atShort(t, D.today);
+      return x.state === 'opened' ? at(l.lastViewAt) : x.state === 'made' && l.issuedAt ? atShort(l.issuedAt, D.today) : '';
     };
-    /* LINK-CELL-01 (owner 2026-12-08). The card head has [링크 보내기] and [더보기] only; the grid is always open.
+    /* LINK-CELL-01 (owner 2026-12-08), GCHAT-REMOVE-01 (owner 2026-12-17). The card head has [더보기] only (링크 다시
+       만들기 · 링크 복사 · QR 코드); the grid is always open.
        Cells: rows are students, the 학생 and 학부모 columns hold each link (picked holds "role:studentId"). A cell with
        no link cannot be chosen. A press toggles a cell (Ctrl the same) and makes it the anchor; Shift chooses the block
        from the anchor to the pressed cell (its column, or both columns when the two cells are in different ones); a
        drag from a pressed cell chooses the block to the cell under the pointer. 전체, 학생, 학부모 and a name cell
        choose all of their cells, or clear them when all are chosen; each shows empty / dash / check, the first three
-       with a count. Every action acts on exactly the chosen cells.
-       [링크 보내기] sends the stored link to the chosen cells, including a cell already sent: this is the send the bar's
-       「링크 Google Chat으로 다시 보내기」 made (chat-send, mode links, rotate false). The server takes a link slot again
-       unless its last send is in progress or unknown (chat-routes.js `available`), gives the new send its own attempt,
-       effect and preview token, and the dialog asks once (C7). A cell without an email, a blocked cell and a link in
-       progress or unknown are left out of the request and listed with the reason; nothing is widened to other cells. */
+       with a count. Every action acts on exactly the chosen cells. */
     const keyOf = x => x.role + ':' + x.st.id;
     const grid = rows.map(x => [x, grows.get(x.st.id)]), cells = grid.flat();
     const can = x => x.state !== 'none';
@@ -5006,50 +4769,68 @@
     const box = g => html`<span class=${'att-cb' + (g.all ? ' att-cb-on' : g.hit ? ' att-cb-mid' : '')} aria-hidden="true"></span>`;
     const pressed = g => (g.all ? 'true' : g.hit ? 'mixed' : 'false');
 
-    const canChat = x => x.email && !['blocked', 'sending', 'unknown'].includes(x.state) && !(x.role === 'guardian' && x.state === 'rejected');
-    const skipWhy = x => (!x.email ? (x.role === 'guardian' ? '학생·학부모 명단에 학부모 Google 이메일이 없어 보내지 않아요' : '학생·학부모 명단에 이메일이 없어 보내지 않아요')
-      : ['sending', 'unknown'].includes(x.state) ? '보내는 중이거나 결과를 확인하지 못한 링크라 보내지 않아요'
-      : x.role === 'guardian' ? 'Google이 받지 않았던 학부모라 Chat으로 보내지 않아요. [더보기]의 [링크 복사]나 [QR 코드]로 보내 주세요'
-      : '첫 인사를 받지 못한 학생이라 Chat으로 보내지 않아요');
-    const sendable = chosen.filter(canChat);
-    const parts = ['student', 'guardian'].map(role => ({ role, studentIds: sendable.filter(x => x.role === role).map(x => x.st.id) })).filter(x => x.studentIds.length);
-    const skipped = chosen.filter(x => !canChat(x)).map(x => ({ target: x.st.label + ' ' + ROLE_WORD[x.role], why: skipWhy(x) }));
     const none = !known ? { text: '링크 상태를 읽는 중이에요.', tone: 'muted' } : n ? null : hint('학생이나 학부모 칸을 먼저 골라 주세요.');
-    const noSend = n && !sendable.length ? { text: chosen.some(x => ['sending', 'unknown'].includes(x.state)) ? '보내는 중이거나 결과를 확인하지 못한 링크는 먼저 그 결과를 정해 주세요.'
-      : '고른 칸에는 Google Chat으로 보낼 수 없어요. [더보기]의 [링크 복사]나 [QR 코드]로 보내 주세요.', tone: 'muted' } : null;
-    const toChat = () => ctx.openDialog(parts.length === 1
-      ? { kind: 'chat-send', mode: 'links', studentIds: parts[0].studentIds, rotate: false, label: sendable.length === 1 ? sendable[0].st.label : '', role: parts[0].role, skipped }
-      : { kind: 'chat-send', mode: 'links', parts, rotate: false, label: '', role: 'student', skipped });
-    // 링크 다시 만들기 (링크만 새로 만들기, owner 2026-12-01): ends the chosen cells' current links and makes new ones,
-    // sending nothing. A link being sent or not yet confirmed is skipped (the server refuses it, C7).
-    const renewable = chosen.filter(x => !['sending', 'unknown'].includes(x.state));
-    const renewWhy = n && !renewable.length ? { text: '보내는 중이거나 결과를 확인하지 못한 링크는 먼저 그 결과를 정해 주세요.', tone: 'muted' } : null;
-    const renew = () => ctx.openDialog({ kind: 'link-renew', cells: renewable.map(x => ({ studentId: x.st.id, role: x.role, label: x.st.label })),
-      skipped: chosen.filter(x => renewable.indexOf(x) < 0).map(x => ({ target: x.st.label + ' ' + ROLE_WORD[x.role], why: '보내는 중이거나 결과를 확인하지 못한 링크라 새로 만들지 않아요' })) });
+    // 링크 다시 만들기 (링크만 새로 만들기, owner 2026-12-01): ends the chosen cells' current links and makes new ones.
+    const renew = () => ctx.openDialog({ kind: 'link-renew', cells: chosen.map(x => ({ studentId: x.st.id, role: x.role, label: x.st.label })), skipped: [] });
     // 링크 복사: name, role and link of each chosen cell (all of them when all are chosen), from one read. An older
     // link that was never sealed cannot be shown; it is skipped and counted, never remade by itself (LINK-02).
+    // The chosen cells' links that can be shown, in roster order (학생 before 학부모), and how many were left out. null
+    // when the read failed or nothing can be shown (the reason is already on the screen).
+    const readPicked = async () => {
+      const out = await ctx.call('/v1/data/student-links/current-all', { year: D.year });
+      if (memo.gen !== ctx.opts.generation) return null;
+      if (out.status !== 200 || !out.body || !Array.isArray(out.body.links)) { ctx.explain(out.unknown ? { text: '링크를 읽지 못했어요. 잠시 뒤 다시 눌러 주세요.' } : ctx.whyOf({ kind: 'refused', status: out.status, code: out.body && out.body.error })); return null; }
+      const byId = new Map(active.map(st => [st.id, st])), want = new Set(chosen.map(keyOf));
+      const mine = out.body.links.filter(x => byId.has(x.studentId) && want.has((x.role === 'guardian' ? 'guardian' : 'student') + ':' + x.studentId));
+      const shown = mine.filter(x => SAFE_URL.test(String(x.url || '')))
+        .sort((a, b) => byId.get(a.studentId).n - byId.get(b.studentId).n || (a.role === 'student' ? -1 : 1));
+      if (!shown.length) { ctx.explain({ text: '고른 칸에는 볼 수 있는 링크가 없어요. 예전 링크는 다시 볼 수 없어요.', tone: 'muted' }); return null; }
+      return { shown, byId, left: want.size - shown.length };
+    };
+    const leftOut = left => (left > 0 ? ' 볼 수 없는 링크 ' + left + '개는 뺐어요.' : '');
     const copyPicked = async () => {
       if (working) return;
       setWorking('copy');
       try {
-        const out = await ctx.call('/v1/data/student-links/current-all', { year: D.year });
-        if (memo.gen !== ctx.opts.generation) return;
-        if (out.status !== 200 || !out.body || !Array.isArray(out.body.links)) { ctx.explain(out.unknown ? { text: '링크를 읽지 못했어요. 잠시 뒤 다시 눌러 주세요.' } : ctx.whyOf({ kind: 'refused', status: out.status, code: out.body && out.body.error })); return; }
-        const byId = new Map(active.map(st => [st.id, st])), want = new Set(chosen.map(keyOf));
-        const mine = out.body.links.filter(x => byId.has(x.studentId) && want.has((x.role === 'guardian' ? 'guardian' : 'student') + ':' + x.studentId));
-        const shown = mine.filter(x => SAFE_URL.test(String(x.url || '')))
-          .sort((a, b) => byId.get(a.studentId).n - byId.get(b.studentId).n || (a.role === 'student' ? -1 : 1));
-        const left = want.size - shown.length;
-        if (!shown.length) { ctx.explain({ text: '고른 칸에는 볼 수 있는 링크가 없어요. 예전 링크는 다시 볼 수 없어요.', tone: 'muted' }); return; }
-        const text = shown.map(x => byId.get(x.studentId).label + ' ' + ROLE_WORD[x.role === 'guardian' ? 'guardian' : 'student'] + ': ' + x.url).join('\n');
+        const got = await readPicked();
+        if (!got) return;
+        const text = got.shown.map(x => got.byId.get(x.studentId).label + ' ' + ROLE_WORD[x.role === 'guardian' ? 'guardian' : 'student'] + ': ' + x.url).join('\n');
         const ok = await copyText(text);
-        ctx.toast(ok ? '링크 ' + shown.length + '개를 복사했어요.' + (left > 0 ? ' 볼 수 없는 링크 ' + left + '개는 뺐어요.' : '') : '복사하지 못했어요. [QR 코드]에서 하나씩 복사해 주세요.');
+        ctx.toast(ok ? '링크 ' + got.shown.length + '개를 복사했어요.' + leftOut(got.left) : '복사하지 못했어요. [QR 코드]에서 하나씩 복사해 주세요.');
       } finally { if (memo.gen === ctx.opts.generation) setWorking(''); }
     };
+    // LINK-QR-ZIP-01 (owner 2026-12-18): QR 코드 내려받기. One PNG for each chosen cell's link (the same links, order and
+    // leaving out as 링크 복사), the line 「2학년 3반 1번 김민준 학부모」 over the code and as the file name, all in one ZIP
+    // saved where the teacher chooses. The pictures are drawn here; the program packs and writes them (link_qr_save).
+    // The links live in this press only: never logged, never stored (LINK-02).
+    const saveQr = async () => {
+      if (working) return;
+      setWorking('qr');
+      try {
+        const got = await readPicked();
+        if (!got) return;
+        const cls = classLabelOf(D.doc), font = getComputedStyle(document.querySelector('.att') || document.body).fontFamily;
+        const used = new Set(), files = [];
+        for (const x of got.shown) {
+          const line = [cls, got.byId.get(x.studentId).label, ROLE_WORD[x.role === 'guardian' ? 'guardian' : 'student']].filter(Boolean).join(' ');
+          const stem = fileSafe(line) || 'QR 코드';
+          let name = stem;
+          for (let k = 2; used.has(name.toLowerCase()); k++) name = stem + ' (' + k + ')';
+          used.add(name.toLowerCase());
+          files.push({ name: name + '.png', png: await qrPng(x.url, line, font) });
+        }
+        const out = await ctx.opts.linkQrSave(fileSafe((cls ? cls + ' ' : '') + '출결 신고 앱 QR 코드'), files);
+        if (memo.gen !== ctx.opts.generation) return;
+        if (out && out.saved) ctx.toast('QR 코드 ' + files.length + '개를 내려받았어요.' + leftOut(got.left));
+      } catch (e) { if (memo.gen === ctx.opts.generation) ctx.explain({ text: (e && e.message) || 'QR 코드를 내려받지 못했어요.' }); }
+      finally { if (memo.gen === ctx.opts.generation) setWorking(''); }
+    };
+    const busy = working ? { text: working === 'qr' ? 'QR 코드를 내려받는 중이에요.' : '복사하는 중이에요.', tone: 'muted' } : null;
     const menu = [
-      { label: '링크 다시 만들기', why: ro || none || renewWhy, run: renew },
-      { label: working === 'copy' ? '복사하는 중…' : '링크 복사', why: none || (working ? { text: '복사하는 중이에요.', tone: 'muted' } : null), run: copyPicked },
-      { label: 'QR 코드', why: none || (n === 1 ? null : hint('QR 코드는 칸을 하나만 골랐을 때 볼 수 있어요.')), run: () => show(chosen[0]) }];
+      { label: '링크 다시 만들기', why: pcWhy() || ro || none, run: renew },
+      { label: working === 'copy' ? '복사하는 중…' : '링크 복사', why: pcWhy() || none || busy, run: copyPicked },
+      { label: 'QR 코드', why: pcWhy() || none || (n === 1 ? null : hint('QR 코드는 칸을 하나만 골랐을 때 볼 수 있어요.')), run: () => show(chosen[0]) },
+      { label: working === 'qr' ? '내려받는 중…' : 'QR 코드 내려받기', why: pcWhy() || none || busy || (ctx.opts.linkQrSave ? null : { text: '이 화면에서는 내려받을 수 없어요.', tone: 'muted' }), run: saveQr }];
     const gAll = group(cells.map(keyOf)), gCol = role => group(rows.map(x => role + ':' + x.st.id));
     const head = (g, word, keys, cls) => html`<button type="button" class=${cls + (g.all ? ' att-on' : '')} aria-pressed=${pressed(g)}
       aria-label=${word + ' 칸 모두 ' + (g.all ? '선택 해제' : '선택')} onClick=${() => { if (!skipClick.current) toggle(keys); }}>${box(g)}<span>${word}</span><span class="att-hn">${g.hit + '/' + g.mine.length}</span></button>`;
@@ -5074,10 +4855,8 @@
     return html`<div class="att-links att-lcard" data-service="student-link" data-ctx-more="lnk">
       <div class="att-lhead">
         <div class="att-lrow">
-          <span class="att-ta"><${Btn} ctx=${ctx} cls="att-btn" title="고른 칸에 링크를 보내요. 이미 보낸 칸에도 다시 보내요." why=${ro || none || noSend} onClick=${toChat}>링크 보내기</${Btn}>
-            <${MoreMenu} ctx=${ctx} items=${menu} at="lnk" onAt=${pickAt} /></span></div>
-        <div class="att-lrow"><span class=${'svc-status ' + tabStatus[0]}>${tabStatus[1]}</span>${known && gknown ? html`<span class="svc-status muted">${'학부모 ' + gsent + '/' + gknown + '명'}</span>` : null}
-          ${known ? html`<span class="att-chips">${sending ? html`<${Chip} tone="muted">${'보내는 중 ' + sending + '명'}</${Chip}>` : null}${unknown ? html`<${Chip} tone="warn">${'결과 확인 필요 ' + unknown + '명'}</${Chip}>` : null}${rejected ? html`<${Chip} tone="warn">${'받지 못함 ' + rejected + '명'}</${Chip}>` : null}</span>` : null}
+          <span class="att-ta"><${MoreMenu} ctx=${ctx} items=${menu} at="lnk" onAt=${pickAt} /></span></div>
+        <div class="att-lrow"><span class=${'svc-status ' + tabStatus[0]}>${tabStatus[1]}</span>${known ? html`<span class="svc-status muted">${'학부모 ' + gopened + '/' + active.length + '명'}</span>` : null}
           <b class="att-lcnt">${'학생 ' + ns + '명 · 학부모 ' + ng + '명 선택'}</b></div>
       </div>
       ${known && active.length ? html`<div class="att-lgrid att-lfull" role="group" aria-label="학생 결석 신고 링크">
@@ -5087,43 +4866,33 @@
             aria-label=${pair[0].st.label + ' 학생·학부모 칸 ' + (g.all ? '선택 해제' : '선택')} onClick=${() => { if (!skipClick.current) toggle(keys); }}>${box(g)}<span>${pair[0].st.label}</span></button>`, cell(pair[0]), cell(pair[1])]; })}</div>` : null}
     </div>`;
   }
+  // INTRO-POPUP-01: a menu's introduction popup (see App). [닫기] only closes; [다시 보지 않기] also has this PC remember it.
+  // Nothing is sent.
+  // LINK-PROMO-GONE-01 (owner 2026-12-18 「그거 학부모 알림장에 링크보내는 페이지로 연결시켜줘」): 스마트폰 앱으로 출결 신고's popup has a
+  // third button, 「링크 보내러 가기」, on the right. It closes the popup and opens 학부모 알림장 › 학생·학부모 출결 신고 앱 링크 발송
+  // (setTab -> link: that screen is in the 학부모 알림장 window; on a tablet its page). It sends nothing.
+  // INTRO-VIDEO-01 (owner 2026-12-18): the owner's title, the popup's video (intro.js video: a file next to intro.js, silent,
+  // one loop played again and again) and the owner's sentences, one <p> a line, the owner's bold words as <strong> (intro.js
+  // lines: constants of the app). LinkPromoArt (LINK-PROMO-ART-01) and the CSS pictures are gone.
+  const introPlay = el => {
+    if (!el) return;
+    // muted as an attribute too, so every browser lets a silent video start by itself; a refused start leaves the box's colour
+    el.muted = true;
+    el.setAttribute('muted', '');
+    try { const run = el.play(); if (run && run.catch) run.catch(() => {}); } catch (err) { /* the box keeps its colour */ }
+  };
+  function IntroDialog(p) {
+    const ctx = p.ctx, d = p.d, I = window.TMIntro;
+    const never = () => { ctx.closeDialog(); if (typeof d.never === 'function') d.never(); };
+    const go = () => { ctx.closeDialog(); ctx.setTab('lnk'); };
+    return html`<h4 id="att-dlg-title">${I ? I.title(d.tab) : ''}</h4>
+      ${I ? html`<video key=${d.tab} class="tmi-video" src=${I.video(d.tab)} autoplay muted loop playsinline preload="auto" disablepictureinpicture aria-hidden="true" ref=${introPlay}></video>` : null}
+      ${((I && I.lines(d.tab)) || []).map((line, i) => html`<p class="tmi-say" key=${i}>${line.map((part, j) => (part.strong ? html`<strong key=${j}>${part.text}</strong>` : part.text))}</p>`)}
+      <${Foot}><button type="button" class="att-btn-quiet" onClick=${never}>${T.INTRO_NEVER}</button><${CancelBtn} ctx=${ctx} label=${T.INTRO_CLOSE} />${d.tab === 'rep' ? html`<button type="button" class="att-btn" onClick=${go}>${T.INTRO_LINKS}</button>` : null}</${Foot}>`;
+  }
   // 링크만 새로 만들기 (owner 2026-12-01): one `issue` per chosen cell, in order, each asked once. issue ends that cell's
   // current links at once and sends nothing; the new address is seen in 링크 복사·QR. A reply that did not come back is
   // 결과 확인 필요 and is never asked again by itself (C7). No address is shown or kept here (LINK-02).
-  // LINK-PROMO-01: the one-time offer of the report app links (see App). Its confirm opens the link screen; it sends nothing.
-  // LINK-PROMO-ART-01: the moving picture (attendance.css .att-promo-*). Decorative; the words are the report app's choices and
-  // the record sheet's columns, the students are made up. Both phones are on the left (the parent's in front), the sheet on the right.
-  function LinkPromoArt() {
-    const bars = html`<s></s><s></s><s></s><s></s><s></s><s></s>`;
-    return html`<div class="att-promo-art" aria-hidden="true"><div class="att-promo-stage">
-      <div class="att-promo-ph st"><span class="att-promo-tag">학생</span><div class="att-promo-scr"><b class="att-promo-ttl">출결 신고</b>
-        <span class="att-promo-grid"><i>결석</i><i class="s1">지각</i><i>조퇴</i><i>결과</i></span>
-        <span class="att-promo-grid"><i class="s2">질병</i><i>미인정</i><i>출석인정</i><i>기타</i></span>
-        <span class="att-promo-why"><s></s></span><span class="att-promo-send">보내기</span></div></div>
-      <div class="att-promo-ph pa"><span class="att-promo-tag">학부모</span><div class="att-promo-scr"><b class="att-promo-ttl">출결 신고</b>
-        <span class="att-promo-grid"><i class="p1">결석</i><i>지각</i><i>조퇴</i><i>결과</i></span>
-        <span class="att-promo-grid"><i>질병</i><i>미인정</i><i class="p2">출석인정</i><i>기타</i></span>
-        <span class="att-promo-why"><i class="p3">현장체험학습</i></span><span class="att-promo-send">보내기</span></div></div>
-      <div class="att-promo-sh"><b class="att-promo-sht">월별 출결 현황 기록 시트</b>
-        <span class="att-promo-row hd"><b>날짜</b><b>번호+이름</b><b>구분</b><b>종류</b><b>사유</b><b>등록</b></span>
-        <span class="att-promo-row">${bars}</span>
-        <span class="att-promo-row r1"><span>12/11</span><span>3번 김OO</span><span>질병</span><span>지각</span><span></span><em>학생</em></span>
-        <span class="att-promo-row r2"><span>12/11</span><span>8번 이OO</span><span>출석인정</span><span>결석</span><span>현장체험학습</span><em>학부모</em></span>
-        <span class="att-promo-row">${bars}</span></div>
-      <span class="att-promo-card c1"><span>질병 지각</span></span>
-      <span class="att-promo-card c2"><span>출석인정 결석<small>현장체험학습</small></span></span>
-    </div></div>`;
-  }
-  function LinkPromoDialog(p) {
-    const ctx = p.ctx;
-    const go = () => { ctx.closeDialog(); ctx.setTab('lnk'); };
-    return html`<h4 id="att-dlg-title">담임 선생님이신가요?</h4>
-      <${LinkPromoArt} />
-      <p>학생·학부모에게 출결 신고 앱 링크를 보내기를 추천해요.</p>
-      <p>학생·학부모가 휴대폰으로 신고하면 월별 출결 현황 시트에 자동으로 입력돼요.</p>
-      <p class="att-subtle">왼쪽 메뉴의 「학생·학부모 출결 신고 앱 링크 발송」에서 나중에 보낼 수도 있어요.</p>
-      <${Foot}><${CancelBtn} ctx=${ctx} label="나중에" noFocus=${true} /><button type="button" class="att-btn" data-autofocus="1" onClick=${go}>링크 보내러 가기</button></${Foot}>`;
-  }
   function LinkRenewDialog(p) {
     const ctx = p.ctx, d = p.d, cells = d.cells || [];
     const [running, setRunning] = useState(false), [done, setDone] = useState(0), [result, setResult] = useState(null);
@@ -5218,1304 +4987,16 @@
       <rect width=${size} height=${size} fill="#fff" /><path d=${d} fill="#000" /></svg>`;
   }
 
-  // The same three lines before the first read: the Google Chat row stays in place, grey 확인 중… (C6·C8).
-  function chatRows(v) {
-    const sub = (title, small, tone, status, acts, note) => html`<div class="svc-subrow">
-      <span class="nameblock"><b>${title}</b><small>${small}</small></span>
-      <span class="svc-acts">${acts || null}</span><span class=${'svc-status ' + tone}>${status}</span>
-      ${note ? html`<p class="hint attendance-chat-action-hint att-connect-note">${note}</p>` : null}</div>`;
-    return html`<div class="svc-group att-connect-chat" data-service="chat"><div class="attendance-service">
-        <img class="service-logo" src="assets/google-chat.svg" alt="" />
-        <span class="nameblock"><b>Google Chat</b><small>학생에게 메시지를 보낼 때 쓰는 계정 권한</small></span>
-        <span class="svc-acts">${v.chatAct || null}</span>
-        <span class=${'svc-status ' + v.chat[0]}>${v.chat[1]}</span></div>
-      ${sub('학급 단체톡', v.roomSmall || '학생들과 함께 쓰는 그룹 채팅', v.room[0], v.room[1], v.roomAct)}
-      ${sub('학생 1:1 대화', '학생마다 처음 한 번 인사를 보내 대화를 열어요', v.people[0], v.people[1], v.peopleAct, v.note)}
-    </div>`;
-  }
-  const CHAT_ROWS_READING = { chat: ['muted', '확인 중…'], room: ['muted', '확인 중…'], people: ['muted', '확인 중…'] };
-  /* ---------- NOTICE-TAB-01 (owner 2026-11-27): Brity Messenger 내용 학생·학부모에게 발송하기 ----------
-     What this tab sends is the 학생·학부모 안내 of a note's 내용정리, as pictures, and nothing else: no line is typed
-     here (a teacher who wants to write something writes it in Google Chat). 학생에게 has two places, 개인톡 (a notice
-     the note names students for, 1:1 to those students) and 학급 단체톡 (the class group chat); 학부모에게 is always 1:1 to
-     each guardian and has one button of its own. No student button ever sends to a guardian. A row is one note for one
-     audience: one Chat message. [삭제] takes the ticked rows off today's list (this PC's record); the note stays. */
-  function MessagesTab(p) {
-    const ctx = p.ctx, D = ctx.D, W = ctx.W;
-    if (!D || !W) return null;
-    const daily = useDaily(ctx), chat = useChatStatus(ctx), B = ncBoard(D, daily), G = ncGates(ctx, daily, B, chat);
-    const cards = [...B.personal, ...B.cls, ...B.parents].filter(r => !r.empty).map(r => { const card = ncCard(D, r); return { id: r.id, key: ncCardKey(card), card }; });
-    const pagesOf = useNcPages(cards), pageOf = row => { const c = cards.find(x => x.id === row.id); return c ? pagesOf(c.key) : undefined; };
-    const unread = !daily ? '확인 중…' : W.partial ? '확인하지 못했어요' : '';
-    const heads = new Set(B.personal.filter(ncReady).flatMap(r => r.students.map(s => s.id))).size;
-    const summary = unread || '개인톡 ' + heads + '명 · 학급 단체톡 ' + B.cls.filter(ncReady).length + '건';
-    const parentSummary = unread || '학부모 ' + B.people.count + '명 · 안내 ' + B.parents.filter(ncReady).length + '건';
-    return html`<${NoticeSlot} ctx=${ctx} /><div class="att-mtab att-nt">
-      <div class="att-nt-group">
-        <section class="att-card att-mhero">
-          <div class="att-mhero-r"><div class="att-mhero-t"><h3>학생에게</h3><span>${summary}</span></div>
-            <${Btn} ctx=${ctx} cls="att-btn" why=${G.both} onClick=${() => ctx.openDialog({ kind: 'notice-send', what: 'both' })}>개인톡+학급 단체톡 한 번에 모두 보내기</${Btn}></div>
-          <${ChatHealth} ctx=${ctx} />
-          <div class="att-nt-split">
-            <${NoticeCard} ctx=${ctx} kind="personal" title="개인톡" send="개인톡만 보내기" rows=${B.personal} why=${G.why.personal} line=${G.line.personal} again=${G.again.personal} empty=${G.empty.personal} pageOf=${pageOf} />
-            <${NoticeCard} ctx=${ctx} kind="class" title="학급 단체톡" send="학급 단체톡만 보내기" rows=${B.cls} why=${G.why.cls} line=${G.line.cls} again=${G.again.cls} empty=${G.empty.cls} pageOf=${pageOf} />
-          </div>
-        </section>
-      </div>
-      <div class="att-nt-group">
-        <${NoticeCard} ctx=${ctx} kind="parents" title="학부모에게" send="학부모에게 모두 보내기" summary=${parentSummary} rows=${B.parents} why=${G.why.parents} line=${G.line.parents} again=${G.again.parents} empty=${G.empty.parents} pageOf=${pageOf}
-          warn=${daily && daily.homeroom && daily.switches['학부모'] && B.people.none ? '학부모 이메일이 없는 학생 ' + B.people.none + '명은 받지 못해요.' : ''} />
-      </div>
-      <div class="att-nt-group"><${SendLogCard} ctx=${ctx} scope="note" title="지금까지 보낸 알림장" /></div>
-    </div>`;
-  }
-  // The checked rows of one list. Checks on rows that left the list are ignored.
-  function usePicked(rows) {
-    const [ids, setIds] = useState(() => new Set());
-    const picked = rows.filter(x => ids.has(x.id));
-    const toggle = id => setIds(old => { const next = new Set(old); if (next.has(id)) next.delete(id); else next.add(id); return next; });
-    const all = rows.length > 0 && picked.length === rows.length;
-    return { picked, has: id => ids.has(id), toggle, only: id => setIds(new Set([id])), clear: () => setIds(new Set()), all, some: picked.length > 0 && !all,
-      setAll: on => setIds(on ? new Set(rows.map(x => x.id)) : new Set()) };
-  }
-  const NC_WORD = { class: '학급 단체톡', personal: '개인톡', parents: '학부모' };
-  // OUTLINE-WRITE-01: a row whose lines still hold something the 요약정리's review did not clear (a 「쪽지 원문」 line or a
-  // line that may not be in the note). The row says so in amber; sending is not blocked (the owner has not decided that).
-  const NC_UNCHECKED = '검수에서 확인할 내용이 있어요', NC_UNCHECKED_TIP = '이 안내에는 AI 검수가 「온전히」라고 확인하지 못한 줄이 있어요. [보기]에서 「쪽지 원문」이 붙은 줄을 확인해 주세요.';
-  const ncUnchecked = row => (row.parts || []).some(part => (part.items || []).some(x => x.k === 'line' && (x.line.q || x.line.inv || (x.line.notes || []).some(n => n.q || n.inv))));
-  // The small grey words after a row's title: who gets it (개인톡), or how far an earlier send came (학부모).
-  function ncRowMeta(row) {
-    if (row.sending) return '보내는 중';
-    const lost = row.lost ? '명단에 없는 이름 ' + row.lost + '개' : '', labels = list => list.map(s => s.label).join(', ');
-    if (row.kind === 'personal') return [labels(row.unread ? row.held : row.students), row.noMail.length ? '이메일 없는 학생 ' + labels(row.noMail) : '', row.unsure.length ? '결과 확인 못 함 ' + labels(row.unsure) : '', lost].filter(Boolean).join(' · ');
-    return row.unknown ? '결과 확인 못 함' : row.unread ? '' : row.resume ? '아직 받지 못한 학부모 ' + row.left + '명' : '';
-  }
-  // The row's one line (ROW-ONE-LINE-01, owner 2026-11-30): a 개인톡 row names its first student and counts the rest
-  // (「3번 ○○○ 외 2명」), so the row never grows. Every label is in 보기, in the confirmation and in the row's tooltip.
-  function ncRowShort(row) {
-    if (row.sending || row.kind !== 'personal') return ['', ncRowMeta(row)];
-    const one = list => (list.length ? list[0].label + (list.length > 1 ? ' 외 ' + (list.length - 1) + '명' : '') : '');
-    // [never cut, may be cut with an ellipsis]
-    // 「명단에 없는 이름 n개」 is not on the row: the row says who gets it, and 보기, the confirmation and the tooltip
-    // say the names that matched no student (owner 2026-11-30: a warning cut to nothing is worse than none here).
-    return [one(row.unread ? row.held : row.students), [row.noMail.length ? '이메일 없는 학생 ' + row.noMail.length + '명' : '', row.unsure.length ? '결과 확인 못 함 ' + row.unsure.length + '명' : '']
-      .filter(Boolean).join(' · ')];
-  }
-  // One card of the tab: its rows and exactly two buttons, [삭제] and the card's own send. Both are always there; a
-  // button that cannot work now is grey and tells why when pressed. A row opens what will go out; its checkbox only
-  // picks it for [삭제].
-  function NoticeCard(p) {
-    const ctx = p.ctx, rows = p.rows, wide = p.kind === 'parents', pick = usePicked(rows.filter(ncPickable)), n = pick.picked.length;
-    const delWhy = ctx.roWhy() || (typeof ctx.opts.noticeSkip !== 'function' ? { text: '이 화면에서는 안내를 뺄 수 없어요.', tone: 'muted' } : n ? null : hint('목록에서 뺄 안내를 먼저 골라 주세요.'));
-    // PICK-SEND-01 (owner 2026-11-30): ticked rows that can go now. A column's own send takes them when there are
-    // any, else every row; 학부모에게 has [고른 것만 보내기] for them and its main button always sends every row.
-    const only = pick.picked.filter(ncReady).map(row => row.id);
-    const send = ids => ctx.openDialog({ kind: 'notice-send', what: p.kind, only: ids && ids.length ? ids : null });
-    const pickWhy = p.why || (only.length ? null : hint('보낼 안내를 먼저 골라 주세요.'));
-    // RIGHT-CLICK-01: a row that is not ticked is ticked alone; a row that cannot be ticked opens nothing.
-    const pickAt = t => {
-      const el = t.closest('[data-nid]'), row = el && rows.find(x => String(x.id) === el.getAttribute('data-nid'));
-      if (!row || !ncPickable(row)) return false;
-      if (!pick.has(row.id)) pick.only(row.id);
-      return true;
-    };
-    // MORE-MENU-01 (stage 3): [삭제] does not send, so it is the item of the card's [더보기]; the sends stay on screen.
-    const acts = html`${wide ? html`<${Btn} ctx=${ctx} cls="att-btn-tonal" why=${pickWhy} onClick=${() => send(only)}>고른 것만 보내기</${Btn}>` : null}
-      <${Btn} ctx=${ctx} cls=${wide ? 'att-btn' : 'att-btn-tonal att-btn-sm'} why=${p.why} onClick=${() => send(wide ? null : only)}>${p.send}</${Btn}>
-      <${MoreMenu} ctx=${ctx} label=${p.title + ' 더보기'} at=${'nt:' + p.kind} onAt=${pickAt} items=${[{ label: '삭제', danger: true, why: delWhy,
-        run: () => ctx.openDialog({ kind: 'notice-skip', rows: pick.picked.map(row => ({ row, pages: p.pageOf(row) })), done: pick.clear }) }]} />`;
-    // One checkbox at the left of the title ticks every row or none. It is always there, so the title does not move.
-    const pickable = rows.filter(ncPickable).length, box = useRef(null);
-    useEffect(() => { if (box.current) box.current.indeterminate = pick.some; }, [pick.some]);
-    const allBox = html`<input type="checkbox" ref=${box} class="att-nt-all" checked=${pick.all} disabled=${pickable ? null : true} aria-label=${p.title + ' 모두 고르기'} onChange=${() => pick.setAll(!pick.all)} />`;
-    const list = html`<div class=${'att-nt-rows' + (wide ? '' : ' att-mcol-b')}>${rows.length ? rows.map(row => { const [lead, rest] = ncRowShort(row); return html`<div class=${'att-nt-row' + (row.unknown || row.unread ? ' att-nt-dim' : '')} key=${row.id} data-nid=${row.id} title=${row.unknown && row.elsewhere ? NC_UNKNOWN_ELSEWHERE : row.unread ? NC_STATE_UNREAD : null}>
-          <input type="checkbox" checked=${pick.has(row.id)} disabled=${ncPickable(row) ? null : true} aria-label=${row.title + ' 고르기'} onChange=${() => pick.toggle(row.id)} />
-          <button type="button" class="att-nt-open" disabled=${row.empty ? true : null} aria-label=${row.title + ' 보낼 내용 보기'} onClick=${() => ctx.openDialog({ kind: 'notice-view', row })}>
-            <span class="att-nt-t" title=${row.title}>${row.title}</span>${ncUnchecked(row) ? html`<span class="att-nt-ck" title=${NC_UNCHECKED_TIP}>${NC_UNCHECKED}</span>` : null}${lead ? html`<span class="att-nt-ml" title=${ncRowMeta(row) || null}>${lead}</span>` : null}<span class="att-nt-m" title=${ncRowMeta(row) || null}>${lead && rest ? '· ' + rest : rest}</span>
-            <span class="att-nt-v">${row.empty ? '' : '보기'}</span></button></div>`; })
-        : html`<p class="att-mempty">${p.empty}</p>`}</div>`;
-    // A line about what the server holds (not read, or unknown from another PC) ends with the window's own 새로 읽기:
-    // the state is read again only when the teacher asks (no timer).
-    const line = p.again && p.line ? html`<div class="att-nt-x att-nt-xr"><span class="att-nt-xt" title=${p.line}>${p.line}</span>
-        <${Btn} ctx=${ctx} cls="att-link att-nt-re" why=${ctx.S.reading ? { text: T.REFRESHING, tone: 'muted' } : null} onClick=${ctx.manualRefresh}>↻ 새로 읽기</${Btn}></div>`
-      : html`<div class="att-nt-x">${p.line || ''}</div>`;
-    if (wide) return html`<section class="att-card att-nt-parent" data-ctx-more=${'nt:' + p.kind}>
-      <div class="att-mhero-r"><div class="att-mhero-t">${allBox}<h3>${p.title}</h3><span>${p.summary}</span></div><span class="att-nt-pa">${acts}</span></div>
-      ${line}${list}${p.warn ? html`<div class="att-notice att-warn att-nt-warn">${p.warn}</div>` : null}</section>`;
-    // STUDENT-CARD-T-01: 개인톡 and 학급 단체톡 are the two columns of the one 학생에게 card, not cards of their own.
-    return html`<div class="att-mcol" data-ctx-more=${'nt:' + p.kind}><div class="att-mcol-h"><span class="att-mcol-t">${allBox}<h3>${p.title}</h3></span><span class="att-mcol-a">${acts}</span></div>${line}${list}</div>`;
-  }
-  const SEND_ERROR_TEXT = { STUDENT_CHAT_RECIPIENT_REJECTED: '학생의 Google Chat 계정으로 보낼 수 없어요. 학생·학부모 명단의 이메일을 확인해 주세요.', CHAT_MESSAGE_REJECTED: 'Google Chat이 이 메시지를 받지 않았어요.', CHAT_NOT_CONNECTED: 'Google Chat 연결이 필요해요.',
-    PARTLY_DELIVERED: '이미지 일부만 보냈어요. 다시 보내지 않아요.' };
-  const sendErrorText = (code, guardian) => (!code ? '' : guardian && code === 'STUDENT_CHAT_RECIPIENT_REJECTED' ? '학부모의 Google Chat 계정으로 보낼 수 없어요. 학생·학부모 명단의 학부모 이메일을 확인해 주세요.' : SEND_ERROR_TEXT[code] || (/^[A-Z0-9_]+$/.test(code) ? '보내지 못했어요.' : code));
-  // The word for a send-log row's kind (LOG-KIND-01). Rows brought in from the old workbook carry the sheet's own words:
-  // 「단체방」 went to the class room, 「개인DM」·「출결 개인톡」 to one student. A kind this table does not know is 개인톡
-  // only when it is a server kind; an unknown word from the sheet is shown as it is.
-  const LOG_KIND = { 'chat-class': '학급 단체톡', 'chat-greeting': '인사', 'chat-guardian-notice': '학부모', 'chat-guardian-link': '학부모',
-    'chat-student-notice': '개인톡', '단체방': '학급 단체톡', '개인DM': '개인톡', '출결 개인톡': '개인톡' };
-  const logKind = x => { const k = String(x.kind || '').trim(); return LOG_KIND[k] || (!k || /^chat-/.test(k) ? '개인톡' : k); };
-  /* SENT-LOG-GROUP-01 (owner 2026-12-04): one send, one row. The server writes a row a recipient; rows that share
-     notice.requestId and notice.audience are one send and are drawn as one row with the recipients bundled and the
-     results counted. A row without `notice` (before 2026-11-30, or not a notice) stays a row of its own and is never
-     matched by its time. The row is named after what was sent: the note's 두괄식 kind and its title as saved with the
-     pictures on this PC, else as the note this PC still has says, else the first line of the text that went. */
-  const logWord = x => LOG_RESULT[x.result] || x.result || '';
-  const logGuardian = x => /^chat-guardian/.test(String(x.kind || ''));
-  const logText = x => (typeof x.text === 'string' && x.text.length > 0 ? x.text : String(x.preview || ''));
-  const logPic = x => /^\[이미지 (\d+)장\]\s?([\s\S]*)$/.exec(logText(x));
-  // A failed paper reminder can be sent again from the log (its rows are still unsubmitted): the ids of its rows, or null.
-  function logResendIds(D, x) {
-    if (x.result !== '실패' || !x.effectId) return null;
-    if (!D.rows.some(r => r.reminder?.effectId === x.effectId && r.reminder.state === '실패')) return null;
-    return D.rows.filter(r => r.reminder?.effectId === x.effectId).map(r => r.id);
-  }
-  // 「학생 22명」 for the class room, 「○○○ 외 21명」 for 1:1 sends, the one label for one recipient.
-  function logWho(g) {
-    const first = g.rows[0], label = spaceLabel(first.targetLabel) || '—';
-    if (g.rows.length === 1) { const m = /\((학생\s*\d+명)\)\s*$/.exec(label); return m && String(first.kind || '') === 'chat-class' ? m[1] : label; }
-    return label.replace(/^\d{1,3}번\s+/, '') + ' 외 ' + (g.rows.length - 1) + '명';
-  }
-  // The chips of a send's result: the word alone when every recipient has the same result, else a count of each.
-  const logChips = g => g.counts.map(c => html`<${Chip} key=${c.tone} tone=${c.tone}>${(c.tone === 'ok' ? '보냄' : c.tone === 'warn' ? '보내지 못함' : LOG_RESULT[c.word] || c.word || '보내는 중') + (g.counts.length > 1 || (g.rows.length > 1 && c.tone !== 'ok') ? ' ' + c.n : '')}</${Chip}>`);
-  // What this PC knows of the sends in the log: the pictures' meta (saved at send time) and the notes it still has.
-  // Kept while the window is open; a new account starts empty (memo.gen).
-  const logKnown = { gen: 0, sends: new Map(), notes: new Map() };
-  const logKnownNow = () => { if (logKnown.gen !== memo.gen) { logKnown.gen = memo.gen; logKnown.sends = new Map(); logKnown.notes = new Map(); } return logKnown; };
-  const logNameOf = v => { const kind = String((v && v.kind) || '').trim(), title = String((v && v.title) || '').trim(); return kind || title ? { kind, title } : null; };
-  // { kind, title, more } of a send: kind may be '' (no headline); more: how many other notes went in the same picture.
-  function logName(g) {
-    if (g.batchName) return { kind: '', title: g.batchName, more: 0, all: [] };
-    const known = logKnownNow(), x = g.head, saved = g.requestId ? known.sends.get(g.requestId) : null;
-    const keys = x.notice && Array.isArray(x.notice.noteKeys) ? x.notice.noteKeys.filter(k => typeof k === 'string') : [];
-    const names = (saved && saved.names.length ? saved.names : keys.map(k => known.notes.get(k))).map(logNameOf).filter(Boolean);
-    if (names.length) return { kind: names[0].kind, title: names[0].title, more: Math.max(0, Math.max(names.length, keys.length) - 1), all: names };
-    const pic = logPic(x), line = String(pic ? pic[2] : logText(x)).split('\n')[0].replace(/예요\.$/, '').trim();
-    return { kind: '', title: line || (pic ? '안내' : '—'), more: 0, all: [] };
-  }
-  // WIN-TOOL-01 (owner 2026-12-08): the log is drawn in two places and a row is in exactly one of them. A row of a
-  // Brity notice (the 안내 tab sent it: it carries `notice`, or its kind is the class room's or a notice's) is in the
-  // 안내 tab's card; every other row (a link, a greeting, a reminder, an older 개인톡 without a mark) is 출결관리's
-  // Google Chat 발송기록. A row is never told apart by its time or text.
-  const logOfNotice = x => !!x.notice || ['chat-class', 'chat-guardian-notice', 'chat-student-notice', '단체방'].indexOf(String(x.kind || '').trim()) >= 0;
-  function SendLogTab(p) {
-    const ctx = p.ctx;
-    if (!ctx.D || !ctx.W) return null;
-    return html`<${NoticeSlot} ctx=${ctx} /><div class="att-mtab"><${SendLogCard} ctx=${ctx} scope=${winOf(ctx.opts) === 'note' ? 'note' : 'tool'} /></div>`;
-  }
-  function SendLogCard(p) {
-    // scope "tool": 출결관리's own screen (no card title: the screen's title says it); "note": the 도우미 window's own
-    // screen, the notices only (stage 3). `full` is the whole log, for the pictures' clean-up below.
-    const tool = p.scope === 'tool', own = tool || p.scope === 'note';
-    const ctx = p.ctx, D = ctx.D, full = D.raw.sendLog || [], log = full.filter(x => logOfNotice(x) !== tool), groups = sendLogGroups(log), [, bump] = useState(0), [pageAt, setPageAt] = useState(0);
-    const cut = Number(D.raw.sendLogCount) > full.length ? '최근 ' + full.length + '건 가운데 ' : '';
-    const ids = [...new Set(groups.map(g => g.requestId).filter(Boolean))], want = ids.join('\n');
-    useEffect(() => {
-      let ended = false;
-      const known = logKnownNow(), gen = memo.gen, live = () => !ended && gen === memo.gen;
-      (async () => {
-        if (ids.length && typeof ctx.opts.noticeImagesList === 'function') {
-          const out = await ctx.opts.noticeImagesList(ids), sends = out && out.sends && typeof out.sends === 'object' ? out.sends : {};
-          if (!live()) return;
-          ids.forEach(id => { const v = sends[id]; if (v && Array.isArray(v.names)) known.sends.set(id, { count: Number(v.count) || 0, names: v.names }); else known.sends.delete(id); });
-          bump(n => n + 1);
-        }
-        // A send without saved pictures (an older send, or one from another PC): the notes this PC still has name it.
-        const keys = [...new Set(groups.filter(g => g.requestId && !known.sends.has(g.requestId)).flatMap(g => (Array.isArray(g.head.notice.noteKeys) ? g.head.notice.noteKeys : [])).filter(k => typeof k === 'string' && !known.notes.has(k)))];
-        if (typeof ctx.opts.noticeNotes === 'function') for (let at = 0; at < keys.length; at += 20) {
-          const part = keys.slice(at, at + 20), out = await ctx.opts.noticeNotes(part);
-          if (!live()) return;
-          part.forEach(k => known.notes.set(k, null));
-          ((out && out.notes) || []).forEach(n => { if (n && typeof n.server_key === 'string') known.notes.set(n.server_key, { kind: n.headline && typeof n.headline.kind === 'string' ? n.headline.kind.slice(0, 24) : '', title: typeof n.title === 'string' ? n.title : '' }); });
-          bump(n => n + 1);
-        }
-        // The pictures of a send that fell out of the 300 rows are removed: only when the log is full, and only those saved before its oldest row.
-        if (full.length && Number(D.raw.sendLogCount) > full.length && typeof ctx.opts.noticeImagesPrune === 'function') {
-          const times = full.map(x => Date.parse(x.at));
-          if (times.every(t => Number.isFinite(t))) await ctx.opts.noticeImagesPrune(ids, Number(D.year) || 0, Math.floor(Math.min(...times) / 1000));
-        }
-      })().catch(error => console.error(error));
-      return () => { ended = true; };
-    }, [want, memo.gen]);
-    // A failed paper reminder can be sent again from here (its rows are still unsubmitted). A notice is never sent
-    // again from the log (NOTICE-TAB-01): what did not go is still a row of the cards above.
-    // In a press of several recipients the button is on that recipient's line of 보낸 내용 보기 (SENT-LOG-BATCH-01).
-    const acts = x => {
-      const ids = logResendIds(D, x);
-      if (!ids) return null;
-      return html`<${Btn} ctx=${ctx} cls="att-link" why=${ctx.roWhy()} onClick=${() => ctx.openDialog({ kind: 'chat-send', mode: 'reminders', resendOf: x.effectId, ids })}>다시 보내기</${Btn}>`;
-    };
-    // LOG-VIEW-01 (owner 2026-11-30): a row opens what was sent. The cell that holds [다시 보내기] does not.
-    const view = g => ctx.openDialog({ kind: 'log-view', rows: g.rows, requestId: g.requestId, batchName: g.batchName });
-    // LIST-PAGE-01 (owner 2026-12-08): 출결관리's log is not a low scrolling box; over ten rows it is paged.
-    const pages = own ? Math.max(1, Math.ceil(groups.length / PAGE_ROWS)) : 1, page = Math.min(pageAt, pages - 1);
-    const shown = own ? groups.slice(page * PAGE_ROWS, (page + 1) * PAGE_ROWS) : groups;
-    return html`<section class=${'att-card' + (own ? ' att-slog-own' : '')}><div class="att-card-h">${p.title ? html`<h3>${p.title}</h3>` : own ? null : html`<h3>Google Chat 발송기록</h3>`}<span class="att-faint">${cut + (tool ? '출결관리에서 보낸 것 ' + groups.length : own ? '도우미에서 보낸 것 ' + groups.length : 'Brity Messenger 안내 ' + log.length) + '건'}</span></div>
-      ${groups.length ? html`<div class="att-slog">${shown.map(g => {
-        const x = g.head, name = logName(g), pic = logPic(x), who = logWho(g), act = g.rows.length === 1 ? acts(x) : null;
-        const errs = [...new Set(g.rows.map(r => sendErrorText(r.error, logGuardian(r))).filter(Boolean))];
-        return html`<div key=${g.key} class="att-slog-row" role="button" tabindex="0" aria-label=${[name.kind, name.title].filter(Boolean).join(' ') + ' · ' + who + ' 보낸 내용 보기'} onClick=${() => view(g)} onKeyDown=${ev => { if (ev.target === ev.currentTarget && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); view(g); } }}>
-          <span class="att-slog-when" title=${x.updatedBy?.deviceLabel || null}>${atLong(x.at)}</span>
-          <div class="att-slog-main">
-            <div class="att-slog-t" title=${[name.kind, name.title + (name.more ? ' 외 ' + name.more + '건' : '')].filter(Boolean).join(' ') + (errs.length ? ' · ' + errs.join(' · ') : '')}>${name.kind ? html`<b>${name.kind}</b>` : null}<span class=${name.kind ? '' : 'att-slog-only'}>${name.title + (name.more ? ' 외 ' + name.more + '건' : '')}</span></div>
-            <div class="att-slog-m"><${Chip} tone="muted">${logKind(x)}</${Chip}><span>${who}</span><span>${pic ? '· 그림 ' + pic[1] + '장' : '· 글'}</span></div>
-          </div>
-          <div class="att-slog-res">${logChips(g)}${act ? html`<span class="att-slog-a" onClick=${ev => ev.stopPropagation()} onKeyDown=${ev => ev.stopPropagation()}>${act}</span>` : null}</div>
-        </div>`; })}</div>`
-        : html`<p class="att-mempty">발송기록이 없어요.</p>`}
-      ${own ? html`<${Pager} page=${page} pages=${pages} set=${setPageAt} label="발송기록 쪽" />` : null}
-    </section>`;
-  }
-  // What one row of the send log sent, as far as the record says. The server never keeps a picture (R17); a notice's row is
-  // "[이미지 n장] " and the text that went with it. That text always goes with a picture and is the same every time, so
-  // the view of a picture send shows the picture only (owner 2026-11-30); a text send shows its 「보낸 글」. A row without the whole text has only its first letters: 120 from
-  // the server, 200 from the old workbook (import). The view says so only when the preview is as long as its own limit.
-  const logPreviewMax = x => (/^chat-/.test(String(x.kind || '')) ? 120 : 200);
-  // The card of a notice in the send log, drawn again from the notes this PC still has (LOG-VIEW-01). `ref` is what the
-  // server's row says of the send: the note keys the app sent, the audience and, for 개인톡, the student. Every note must
-  // be here with something for that reader; else null and the view says no picture is saved on this PC.
-  async function ncLogCard(ctx, x, caption) {
-    const D = ctx.D, ref = x.notice, keys = ref && Array.isArray(ref.noteKeys) ? ref.noteKeys.filter(k => typeof k === 'string') : [];
-    if (!keys.length || typeof ctx.opts.noticeNotes !== 'function') return null;
-    const out = await ctx.opts.noticeNotes(keys), found = ncNotes({ notes: out && out.notes }, D).notes;
-    const notes = keys.map(k => found.find(n => n.serverKey === k)), id = String(ref.studentId || '');
-    if (notes.some(n => !n)) return null;
-    const own = n => (ref.audience === 'student' ? n.items.filter(it => it.nm && it.nm.named && it.to !== '학부모' && it.nm.ids.has(id))
-      : ncOwn(n, ref.audience === 'guardian' ? '학부모' : '학생'));
-    const parts = notes.map(n => ncItems(n, own(n)));
-    if (parts.some(list => !list.length)) return null;
-    const title = String(caption || '').split('\n')[0].replace(/예요\.$/, '').trim();
-    return { cls: classLabelOf(D.doc), title: title || '안내', items: parts.flat(), caption };
-  }
-  // The view of one send (SENT-LOG-GROUP-01): what it was, when, the result, the pictures and every recipient with
-  // that recipient's own result. The pictures are the PNGs this PC saved when it sent (never uploaded); a send without
-  // them (before 2026-12-04, or from another PC) is drawn again from the notes this PC still has, or says there is none.
-  function LogViewDialog(p) {
-    const ctx = p.ctx, rows = Array.isArray(p.d.rows) && p.d.rows.length ? p.d.rows : [p.d.row], x = rows[0], many = rows.length > 1;
-    const g = { requestId: String(p.d.requestId || ''), batchName: String(p.d.batchName || ''), head: x, rows, all: rows };
-    // SENT-LOG-BATCH-01: when the recipients of one press got different words (a link names its student, a reminder its
-    // dates), each recipient's line carries that recipient's own text; the same words for all are shown once below.
-    const own = many && !logPic(x) && new Set(rows.map(logText)).size > 1;
-    const again = r => { const ids = many ? logResendIds(ctx.D, r) : null; return ids ? html`<${Btn} ctx=${ctx} cls="att-link" why=${ctx.roWhy()} onClick=${() => ctx.openDialog({ kind: 'chat-send', mode: 'reminders', resendOf: r.effectId, ids })}>다시 보내기</${Btn}>` : null; };
-    g.counts = ['ok', 'warn', 'muted'].map(tone => ({ tone, n: rows.filter(r => logTone(r) === tone).length, word: (rows.find(r => logTone(r) === tone) || {}).result })).filter(c => c.n);
-    // A server that keeps the whole text says so in `text`; an older row has only the first letters (`preview`).
-    const whole = typeof x.text === 'string' && x.text.length > 0, text = logText(x), pic = logPic(x), name = logName(g);
-    const failed = rows.map(r => ({ r, err: sendErrorText(r.error, logGuardian(r)) })).filter(e => e.err);
-    // saved: undefined while it is read, null when this PC has none, else the pictures. card: the same for the redraw.
-    // far: this PC has no picture of the send and its records show the send was not made here (another computer).
-    const [saved, setSaved] = useState(undefined), [card, setCard] = useState(undefined), [big, setBig] = useState(-1), [far, setFar] = useState(false);
-    useEffect(() => {
-      let ended = false;
-      if (!pic) { setSaved(null); setCard(null); return undefined; }
-      (async () => {
-        let out = null;
-        if (g.requestId && typeof ctx.opts.noticeImagesRead === 'function') { try { out = await ctx.opts.noticeImagesRead(g.requestId); } catch (error) { console.error(error); } }
-        const images = out && Array.isArray(out.images) ? out.images.filter(b => typeof b === 'string' && /^[A-Za-z0-9+/=]+$/.test(b)) : [];
-        if (ended) return;
-        // REMIND-LOG-ROW-01 (owner 2026-12-04): the first picture is shown large as the view opens, so it can be read at once.
-        if (images.length) { setSaved({ images }); setCard(null); setBig(0); return; }
-        if (out && out.origin === 'elsewhere' && rows.some(r => logTone(r) === 'ok')) setFar(true);
-        setSaved(null);
-        const made = await ncLogCard(ctx, x, pic[2]).catch(error => { console.error(error); return null; });
-        if (!ended) setCard(made);
-      })();
-      return () => { ended = true; };
-    }, []);
-    const titles = name.all.map(n => n.title).filter(Boolean);
-    return html`<h4 id="att-dlg-title">${'보낸 내용 보기 · ' + logKind(x) + (name.all.length ? ' · ' + (name.kind || name.title) : g.batchName ? ' · ' + g.batchName : '')}</h4>
-      <dl class="att-lv">
-        ${titles.length ? html`<dt>쪽지</dt><dd>${titles.map((t, i) => html`<div key=${i}>${t}</div>`)}</dd>` : null}
-        ${many ? null : html`<dt>받는 사람</dt><dd>${spaceLabel(x.targetLabel) || '—'}</dd>`}
-        <dt>보낸 때</dt><dd>${atLong(x.at)}</dd>
-        <dt>결과</dt><dd><span class="att-slog-res att-slog-res-l">${logChips(g)}</span>${!many && failed.length ? html`<span class="att-lv-e">${failed[0].err}</span>` : null}</dd>
-      </dl>
-      ${pic ? html`<div class="att-nc-colh att-nv-h"><b>보낸 그림</b>${saved ? html`<span class="att-faint">· 누르면 크게 보여요</span>` : null}</div>` : null}
-      ${pic && saved ? html`<div class="att-slog-thumbs">${saved.images.map((b64, n) => html`<button type="button" key=${n} class=${'att-slog-thumb' + (big === n ? ' att-slog-big' : '')} aria-pressed=${big === n ? 'true' : 'false'}
-          aria-label=${'보낸 그림 ' + (n + 1) + '/' + saved.images.length + (big === n ? ' 작게 보기' : ' 크게 보기')} onClick=${() => setBig(big === n ? -1 : n)}><img alt="" src=${'data:image/png;base64,' + b64} /></button>`)}</div>
-        <p class="att-faint att-nc-warn">보낸 그림은 이 PC에만 저장돼요.</p>` : null}
-      ${pic && saved === null && card ? html`<p class="att-faint att-nc-warn att-lv-again">${(far ? NC_SENT_ELSEWHERE : '이 PC에 저장된 그림이 없어요.') + ' 이 PC에 남은 쪽지로 지금 다시 그린 그림이에요. 보낸 뒤 내용 요약정리를 다시 만들었다면 보낸 그림과 다를 수 있어요.'}</p>
-        <${NcPagesView} card=${card} />` : null}
-      ${pic && saved === null && card === null ? html`<p class="att-faint att-nc-warn att-lv-again">${'이미지 ' + pic[1] + '장 · ' + (far ? NC_SENT_ELSEWHERE : '이 PC에 저장된 그림이 없어요.')}</p>` : null}
-      ${pic && (saved === undefined || (saved === null && card === undefined)) ? html`<p class="att-faint att-nc-warn att-lv-again">그림을 확인하는 중이에요.</p>` : null}
-      ${many ? html`<div class="att-nc-colh att-nv-h"><b>${'받는 사람 ' + rows.length + '명'}</b></div>
-        ${own ? html`<ul class="att-slog-people att-slog-own">${rows.map((r, i) => html`<li key=${r.effectId || r.id || i}><div class="att-slog-pl"><span>${spaceLabel(r.targetLabel) || '—'}</span>${again(r)}<${Chip} tone=${logTone(r)}>${logWord(r)}</${Chip}></div>
-            <pre class="att-nv-cap">${logText(r) || '—'}</pre>
-            ${!(typeof r.text === 'string' && r.text.length > 0) && logText(r).length >= logPreviewMax(r) ? html`<p class="att-faint att-nc-warn">이 기록에는 글의 앞부분만 남아 있어요.</p>` : null}</li>`)}</ul>`
-          : html`<ul class="att-slog-people">${rows.map((r, i) => html`<li key=${r.effectId || r.id || i}><span>${spaceLabel(r.targetLabel) || '—'}</span>${again(r)}<${Chip} tone=${logTone(r)}>${logWord(r)}</${Chip}></li>`)}</ul>`}
-        ${failed.map((e, i) => html`<p class="att-faint att-nc-warn" key=${i}>${(spaceLabel(e.r.targetLabel) || '—') + ': ' + e.err}</p>`)}` : null}
-      ${pic || own ? null : html`<div class="att-nc-colh att-nv-h"><b>보낸 글</b></div>
-      <pre class="att-nv-cap">${text || '—'}</pre>
-      ${!whole && text.length >= logPreviewMax(x) ? html`<p class="att-faint att-nc-warn">이 기록에는 글의 앞부분만 남아 있어요.</p>` : null}`}
-      <${Foot}><${CancelBtn} ctx=${ctx} label="닫기" /></${Foot}>`;
-  }
-  // REMIND-LOG-ROW-01 (owner 2026-12-04): every reminder sent about one attendance row, newest first: when, the
-  // result, why it failed, and the whole text that went. A reminder goes to the student only. A send made before the
-  // server kept the row ids is listed only when it is the row's latest one; when more reached the student than are
-  // listed, the view says so.
-  function RemLogDialog(p) {
-    const ctx = p.ctx, D = ctx.D, r = D.rowById.get(p.d.rowId);
-    if (!r) return html`<h4 id="att-dlg-title">독려 기록</h4><p class="att-subtle">이 출결 줄을 찾을 수 없어요.</p><${Foot}><${CancelBtn} ctx=${ctx} label="닫기" /></${Foot}>`;
-    const rem = r.reminder || {}, n = remCount(r), sends = remSends(D, r);
-    let ord = n;
-    const list = sends.map(x => {
-      const unknown = !!rem.effectId && x.effectId === rem.effectId && r.remUnknown, ok = !unknown && logTone(x) === 'ok';
-      return { x, tone: unknown ? 'muted' : logTone(x), word: unknown ? '결과 확인 필요' : logWord(x), nth: ok && ord > 0 ? ord-- : 0,
-        err: unknown ? '' : sendErrorText(x.error), text: logText(x), cut: !(typeof x.text === 'string' && x.text.length > 0) && logText(x).length >= logPreviewMax(x) };
-    });
-    const listed = list.filter(e => e.nth).length;
-    const day = r.date ? Number(r.date.slice(5, 7)) + '월 ' + Number(r.date.slice(8, 10)) + '일 출결 서류' : '';
-    const state = r.remUnknown ? '마지막은 결과 확인 필요' : rem.state === '발송중' ? '지금 보내는 중' : rem.state === '실패' ? '마지막은 보내지 못함' : '';
-    const ids = rem.state === '실패' && rem.effectId ? D.rows.filter(v => v.reminder && v.reminder.effectId === rem.effectId).map(v => v.id) : null;
-    return html`<h4 id="att-dlg-title">${'독려 기록 · ' + r.label}</h4>
-      <p class="att-subtle att-rem-sub">${[day, n ? '지금까지 ' + n + '번 보냄' : rem.state === '대기' ? '받지 못했어요' : '', state].filter(Boolean).join(' · ')}</p>
-      ${list.map((e, i) => html`<div class="att-rem-send" key=${e.x.effectId || e.x.id || i}>
-        <div class="att-rem-h">${e.nth ? html`<b>${e.nth + '번째'}</b>` : null}<span>${atLong(e.x.at)}</span><${Chip} tone=${e.tone}>${e.word}</${Chip}></div>
-        ${e.err ? html`<span class="att-rem-why">${e.err}</span>` : null}
-        <pre class="att-nv-cap att-rem-text">${e.text || '—'}</pre>
-        ${e.cut ? html`<p class="att-faint att-nc-warn">이 기록에는 글의 앞부분만 남아 있어요.</p>` : null}
-      </div>`)}
-      ${!list.length ? html`<p class="att-faint att-rem-more">보낸 내용이 기록에 남아 있지 않아요.</p>` : null}
-      ${n > listed ? html`<p class="att-faint att-rem-more">이전에 보낸 기록은 여기서 볼 수 없어요.</p>` : null}
-      <${Foot}>${ids ? html`<${Btn} ctx=${ctx} cls="att-btn-quiet" why=${ctx.roWhy()} onClick=${() => ctx.openDialog({ kind: 'chat-send', mode: 'reminders', resendOf: rem.effectId, ids })}>다시 보내기</${Btn}>` : null}<${CancelBtn} ctx=${ctx} label="닫기" /></${Foot}>`;
-  }
-  const EXCLUDED_WHY = { 'email-missing': '학생·학부모 명단에 이메일이 없어 보내지 않아요', 'class-missing': '학급 단체톡이 없어 보내지 않아요',
-    'greeting-rejected': '첫 인사를 받지 못한 학생이라 보내지 않아요', 'link-send-pending': '링크를 보내는 중이라 보내지 않아요',
-    'guardian-email-missing': '학생·학부모 명단에 학부모 Google 이메일이 없어 보내지 않아요',
-    'guardian-chat-rejected': 'Google이 받지 않았던 학부모라 Chat으로 보내지 않아요. [링크 복사·QR 코드]로 보내 주세요' };
-  // What already went to this student about these dates, in one line (owner 2026-11-13: no repeats).
-  function remHistory(ctx, ids) {
-    const rows = (ids || []).map(id => ctx.D.rows.find(x => x.id === id)).filter(Boolean).sort((a, b) => String(a.date).localeCompare(String(b.date)));
-    const day = r => r.date ? Number(r.date.slice(5, 7)) + '월 ' + Number(r.date.slice(8, 10)) + '일' : '';
-    const md = t => { const k = t ? kst(t) : ''; return k ? Number(k.slice(5, 7)) + '/' + Number(k.slice(8, 10)) : ''; };
-    const info = rows.map(r => { const rem = r.reminder || {}, n = Number(rem.sentCount) || (rem.state === '보냄' ? 1 : 0);
-      return { day: day(r), n, last: md(rem.lastSentAt || (rem.state === '보냄' ? rem.sentAt : '')) }; });
-    const sent = info.filter(x => x.n);
-    if (!sent.length && rows.some(r => r.reminder && ['대기', '실패'].includes(r.reminder.state))) return info.map(x => x.day).join('·') + ' 출결 서류 독려';
-    if (!sent.length) return info.map(x => x.day).join('·') + ' 출결 서류 독려 · 이번이 첫 독려예요';
-    const lasts = [...new Set(sent.map(x => x.last).filter(Boolean))].join(', ');
-    if (sent.length === info.length && sent.every(x => x.n === sent[0].n)) {
-      const n = sent[0].n;
-      return info.map(x => x.day).join('·') + ' · 지금까지 ' + n + '번 보냄' + (lasts ? ' (마지막 ' + lasts + ')' : '') + ' · 아직 미제출이라 ' + (n + 1) + '번째로 보내요';
-    }
-    return info.map(x => x.day + (x.n ? ' ' + x.n + '번 보냄' + (x.last ? '(마지막 ' + x.last + ')' : '') : ' 아직 안 보냄')).join(' · ') + ' · 아직 미제출이라 다시 보내요';
-  }
-  /* ---------- CHAT-IMAGE-01 (owner 2026-11-25): a notice as pictures, out of the 종합 정리 ----------
-     The official notice is the 학생·학부모 안내 part of the saved 종합 정리 of a note read today (the note's own
-     sentences, no new wording). NOTICE-TAB-01 (owner 2026-11-27): one note is one card and one Chat message for one
-     audience. 학급 단체톡: the lines for the class, to the class group chat. 개인톡: the lines the note names students
-     for, 1:1 to those students only (they are in no other picture). 학부모: the lines for parents, to each guardian
-     1:1. The card is drawn here, captured on this PC and sent with a fixed short text. What was sent is recorded on
-     this PC before the request leaves, so nothing is sent again by itself (C7). The picture lives in memory only. */
-  const NC_ROUTE = '/v1/data/chat/send-notice-image', NC_GUARD_ROUTE = '/v1/data/chat/send-guardian-image';
-  // 개인톡 (NOTICE-TAB-01): the twin of the guardians' route with studentKeys. The app sends there only when the server
-  // lists NC_PERSON_FLAG in the features of /v1/data/read; until then [개인톡만 보내기] is off.
-  const NC_PERSON_ROUTE = '/v1/data/chat/send-student-image', NC_FLAG = 'chat-notice-image', NC_PERSON_FLAG = 'chat-notice-student-image';
-  // PHONE-NOTICE-01: the notice card (its style, pictures, PNGs and name check) lives in shared/notice-card.js, so
-  // the teacher phone app draws the same card.
-  const { NC_W, NC_MAX_PAGES, NC_VIEW_FIT, NC_THUMB_FIT, NC_THUMBS, ncDay, ncTableOk, NcPage, NC_SIDE, ncOwn, ncFor, ncWith, ncMail, ncGuardians, ncLeft, ncItems, ncHolder, ncLayout, ncPictures, ncMarkNames, ncCard, ncCardKey, ncItemOf, ncHeadlineOf } = window.TMNoticeCard.make({ html, render });
-  const NC_SETTLE_S = 360;  // a send older than this has ended on the server (its own limit is 300 s)
-  const NC_NO_SERVER = '이미지로 보내는 기능은 서버 준비가 끝난 뒤에 쓸 수 있어요.';
-  const NC_NO_SERVER_PERSON = '개인톡으로 보내는 기능은 서버 준비가 끝난 뒤에 쓸 수 있어요.';
-  const NC_NOTHING = '보내지 못했어요. 아무것도 보내지 않았어요.';
-  const NC_UNKNOWN = '보냈는지 확인하지 못했어요. 다시 보내지 말고 학급 단체톡을 확인해 주세요.';
-  const NC_GUARD_UNKNOWN = '보냈는지 확인하지 못했어요. 다시 보내지 않았어요.';
-  // CHAT-IMAGE-01 review (2026-11-26): the server already has one of these notes going to this reader under another
-  // request (another PC, or an earlier press). Nothing went; the note is recorded here as sent and is never sent again.
-  const NC_ALREADY = '이 안내는 이미 보냈어요 (다른 컴퓨터 포함).';
-  /* Notices from any PC (owner 2026-12-06, D6: 「어느 PC에서나 보내기」). The server refuses a second send of a note to
-     a reader whatever PC asks; what was missing is that another PC could not see that before pressing, and [삭제] stayed
-     on one PC. When the server lists NC_NOTE_FLAG, the tab reads NC_NOTE_ROUTE for the notes it lists (once when it
-     opens, on ↻, after a send and when a send confirmation opens; never on a timer) and merges the answer with this
-     PC's own record, the stricter of the two winning:
-       this PC's entry has a result (sending, unknown, sent, skip)  -> as this PC says, whatever the server says
-       this PC's entry is open, the server says sent or partly      -> sent: this PC's record takes it over (noticeFinish
-                                                                       "server"), the row leaves the list as on the PC
-                                                                       that sent it; 학부모 go on under that send's id
-       open here, unknown on the server                             -> unknown, never sent from here; NC_UNKNOWN_ELSEWHERE
-       open here, [삭제] on the server                               -> taken off this PC's list too (noticeSkip)
-       open here, the read failed or its answer cannot be read      -> "unread": listed, not sendable; NC_STATE_UNREAD
-       open here, the server has nothing, not-sent or rejected      -> open
-     A [삭제] of this PC the server does not have yet is sent again under the same request id (NC_SKIP_ROUTE).
-     Without the flag nothing is read and everything is as before. */
-  const NC_NOTE_ROUTE = '/v1/data/chat/notice-note-status', NC_SKIP_ROUTE = '/v1/data/chat/notice-skip', NC_NOTE_FLAG = 'chat-notice-note-status';
-  const NC_UNKNOWN_ELSEWHERE = '다른 컴퓨터에서 이 안내를 보내기 시작했는데 결과를 확인하지 못했어요. 보내기 전에 먼저 확인해 주세요.';
-  const NC_STATE_UNREAD = '이 안내를 이미 보냈는지 읽지 못했어요. 읽은 뒤에 보낼 수 있어요.';
-  // The result line of a press the server answered with already-sent, when the send that holds the note is one this
-  // PC's records show it did not make. When that is not known, NC_ALREADY stays (one of the two, never both).
-  const NC_ALREADY_ELSEWHERE = '이 안내는 다른 컴퓨터에서 이미 보냈어요. 이 컴퓨터에서는 아무것도 보내지 않았어요.';
-  const NC_SENT_ELSEWHERE = '다른 컴퓨터에서 보냈어요. 그림은 그 컴퓨터에만 저장돼 있어요.';
-  const NC_CHANGED = '보낼 안내가 그사이 바뀌었어요. 아무것도 보내지 않았어요. 창을 닫고 다시 열어 주세요.';
-  // One sentence a card: shown only where that card has nothing to send.
-  const NC_EMPTY = { personal: '오늘 보낼 개인톡이 없어요.', class: '오늘 보낼 학급 단체톡이 없어요.', parents: '오늘 학부모에게 보낼 안내가 없어요.', both: '오늘 보낼 개인톡·학급 단체톡이 없어요.' };
-  const NC_OFF = 'Google Chat 안내를 꺼 두었어요 (기본 설정 → 메신저 내 단축키 입력 후 생성)';
-  // What the bridge found (daily_notices), kept only in the shape the screen uses: a value it cannot read is left out,
-  // and a send state it cannot read counts as blocked (never as "not sent yet").
-  function ncNotes(out, D) {
-    const list = v => (Array.isArray(v) ? v : []), str = v => (typeof v === 'string' ? v.trim() : ''), num = v => Number(v) || 0;
-    const side = v => {
-      const state = v && ['open', 'sending', 'sent', 'unknown', 'skip', 'blocked'].indexOf(v.state) >= 0 ? v.state : 'blocked', c = v && v.counts && typeof v.counts === 'object' ? v.counts : null;
-      return { state, at: str(v && v.at), requestId: str(v && v.request_id), age: num(v && v.age),
-        counts: c ? { recipients: num(c.recipients), sent: num(c.sent), partly: num(c.partly), rejected: num(c.rejected), unknown: num(c.unknown), notAttempted: num(c.notAttempted), noEmail: num(c.noEmail) } : null };
-    };
-    // 개인톡: one state a student this PC has an entry for (a student without one is open). A value that cannot be read
-    // blocks the note's 개인톡, like a record that cannot be read.
-    const each = v => {
-      const all = v && v.students && typeof v.students === 'object' ? Object.keys(v.students) : null, by = new Map();
-      (all || []).forEach(id => { if (/^[A-Za-z0-9_-]{1,64}$/.test(id)) by.set(id, side(v.students[id])); });
-      return { blocked: !v || v.blocked !== false || !all || by.size !== all.length, by };
-    };
-    const sw = out && out.switches;
-    const made = { notes: list(out && out.notes).map(n => ({ key: str(n && n.key), serverKey: /^[A-Za-z0-9_-]{8,64}$/.test(str(n && n.server_key)) ? str(n.server_key) : str(n && n.key).slice(0, 32), title: str(n && n.title) || '제목 없는 쪽지', headline: ncHeadlineOf(n && n.headline), items: list(n && n.items).map(ncItemOf).filter(Boolean), students: side(n && n.students), parents: side(n && n.parents), personal: each(n && n.personal) }))
-        .filter(n => /^[0-9a-f]{64}$/.test(n.key) && n.items.length),
-      making: num(out && out.making), missing: num(out && out.missing), busy: num(out && out.busy), failed: !out || out.failed === true,
-      switches: { '학생': !sw || sw.students !== false, '학부모': !sw || sw.parents !== false }, homeroom: !out || out.homeroom !== false, autoOutline: !out || out.auto_outline !== false };
-    return D ? ncMarkNames(made, D) : made;
-  }
-  /* ---------- NOTICE-TAB-01: the rows of the tab, and what each of them sends ---------- */
-  const ncHas = (D, flag) => Array.isArray(D.raw.features) && D.raw.features.indexOf(flag) >= 0;
-  const NC_OPEN = { state: 'open' };
-  // 개인톡 rows: (note, the students who get exactly the same named lines of it). One row, one picture, one request.
-  // A student gets only the lines that name that student. Students whose own entry is open can be sent; one whose
-  // result is unknown keeps the row on the screen, greyed, until it is settled; one who was sent it or was taken off
-  // the list never comes back.
-  function ncPersonalRows(D, daily) {
-    if (!daily || !daily.switches['학생']) return [];
-    const rows = [];
-    daily.notes.forEach(note => {
-      const named = note.items.map((x, i) => ({ x, i })).filter(e => e.x.nm && e.x.nm.named && e.x.to !== '학부모');
-      if (!named.length || note.personal.blocked) return;
-      const per = new Map(), lost = new Set();
-      named.forEach(e => { e.x.nm.odd.forEach(n => lost.add(n)); e.x.nm.ids.forEach((s, id) => { if (!per.has(id)) per.set(id, { s, at: [] }); per.get(id).at.push(e.i); }); });
-      const groups = new Map();
-      per.forEach(v => { const sig = v.at.join('.'); if (!groups.has(sig)) groups.set(sig, { at: v.at, all: [] }); groups.get(sig).all.push(v.s); });
-      const made = [];
-      groups.forEach((g, sig) => {
-        // A student this PC holds as open is "unread" while the server's state of the note is not read (ncOverlay).
-        const state = s => { const st = (note.personal.by.get(s.id) || NC_OPEN).state; return st === 'open' && note.unread ? 'unread' : st; }, by = st => g.all.filter(s => state(s) === st).sort((a, b) => a.n - b.n);
-        const open = by('open'), unsure = by('unknown'), held = by('unread'), sending = by('sending').length > 0;
-        if (!open.length && !unsure.length && !held.length && !sending) return;
-        made.push({ id: 'p:' + note.key + ':' + sig, kind: 'personal', note, title: note.title, sig, parts: [{ note, items: g.at.map(i => note.items[i]) }], open, unsure, held, sending,
-          unknown: !open.length && !sending && unsure.length > 0, unread: !open.length && !sending && !unsure.length && held.length > 0,
-          elsewhere: unsure.some(s => (note.personal.by.get(s.id) || NC_OPEN).elsewhere === true), students: open.filter(s => s.hasEmail), noMail: open.filter(s => !s.hasEmail),
-          lost: new Set(g.at.flatMap(i => [...note.items[i].nm.odd])).size });
-      });
-      made.sort((a, b) => (([...a.open, ...a.unsure, ...a.held][0] || {}).n || 0) - (([...b.open, ...b.unsure, ...b.held][0] || {}).n || 0));
-      // Names that mean nobody in this class and nobody else to send to (a school-wide note): one grey row that says so.
-      if (!per.size && lost.size) made.push({ id: 'p:' + note.key + ':-', kind: 'personal', note, title: note.title, sig: '', parts: [], open: [], unsure: [], held: [], students: [], noMail: [], sending: false, lost: lost.size, empty: true });
-      rows.push(...made);
-    });
-    return rows;
-  }
-  // The three lists of the tab. A reader the teacher switched off (연결 → Brity 메신저) has no rows. A notice whose
-  // result is unknown stays in its list, greyed, until the server's record settles it (ncLoad). 학부모: when nothing
-  // new is left, the notes of an earlier send that did not reach every guardian (resume).
-  function ncBoard(D, daily) {
-    const people = ncGuardians(D);
-    if (!daily) return { cls: [], personal: [], parents: [], people, resume: false };
-    const rowsOf = (kind, who) => (daily.switches[who] ? daily.notes.filter(n => ['open', 'sending', 'unknown', 'unread'].indexOf(n[NC_SIDE[who]].state) >= 0 && ncFor(n, who))
-      .map(n => ({ id: kind[0] + ':' + n.key, kind, note: n, title: n.title, parts: [{ note: n, items: ncOwn(n, who) }], sending: n[NC_SIDE[who]].state === 'sending', unknown: n[NC_SIDE[who]].state === 'unknown',
-        unread: n[NC_SIDE[who]].state === 'unread', elsewhere: n[NC_SIDE[who]].elsewhere === true })) : []);
-    let parents = rowsOf('parents', '학부모'), resume = false;
-    if (!parents.some(ncReady)) {
-      // An earlier send goes on under its own request, with exactly its notes (a send made before 2026-11-27 may hold
-      // several notes in one message: they stay together).
-      const sends = new Map();
-      ncWith(daily, '학부모', 'sent').filter(n => ncLeft(n.parents, people.count) > 0).forEach(n => { if (!sends.has(n.parents.requestId)) sends.set(n.parents.requestId, []); sends.get(n.parents.requestId).push(n); });
-      const more = [...sends.values()].map(list => ({ id: 'g:' + list[0].key, kind: 'parents', note: list[0], title: list[0].title + (list.length > 1 ? ' 외 ' + (list.length - 1) + '건' : ''),
-        parts: list.map(n => ({ note: n, items: ncOwn(n, '학부모') })), sending: false, resume: true, left: ncLeft(list[0].parents, people.count),
-        unread: list.some(n => n.unread === true) }));
-      resume = more.length > 0;
-      parents = parents.concat(more);
-    }
-    return { cls: rowsOf('class', '학생'), personal: ncPersonalRows(D, daily), parents, people, resume };
-  }
-  // A row that can go out now, and a row [삭제] can take off the list.
-  const ncReady = row => !row.sending && !row.unknown && !row.unread && !row.empty && (row.kind !== 'personal' || row.students.length > 0);
-  const ncPickable = row => !row.sending && !row.unknown && !row.unread && !row.empty && !row.resume;
-  // The tab's count: the notices the teacher can send now. A 개인톡 row counts only when the
-  // server can send it, a 학부모 row only when a guardian has an address, and a resume row never (nothing is asked).
-  function ncOpenCount(D, daily) {
-    if (!daily || daily.failed) return 0;
-    const B = ncBoard(D, daily);
-    return B.cls.filter(ncReady).length + (ncHas(D, NC_PERSON_FLAG) ? B.personal.filter(ncReady).length : 0) + (B.people.count ? B.parents.filter(r => ncReady(r) && !r.resume).length : 0);
-  }
-  // How many pictures a card comes to. There is one layout holder: a card is measured there one at a time, never while
-  // a dialog is drawing or capturing with it (ncHold), and each card once.
-  const ncPageCount = new Map();
-  let ncHold = 0;
-  function useNcPages(cards) {
-    const [, bump] = useState(0), want = cards.map(c => c.key).join('\n');
-    useEffect(() => {
-      let ended = false, timer = 0;
-      const step = () => {
-        if (ended) return;
-        const next = cards.find(c => !ncPageCount.has(c.key));
-        if (!next) return;
-        if (ncHold) { timer = setTimeout(step, 500); return; }
-        if (ncPageCount.size > 300) ncPageCount.clear();
-        try { ncPageCount.set(next.key, ncLayout(next.card).groups.length); render(null, ncHolder().firstChild); }
-        catch (error) { console.error(error); ncPageCount.set(next.key, 0); }
-        bump(x => x + 1);
-        timer = setTimeout(step, 0);
-      };
-      Promise.resolve(document.fonts && document.fonts.ready).then(() => { if (!ended) timer = setTimeout(step, 0); });
-      return () => { ended = true; clearTimeout(timer); };
-    }, [want]);
-    return key => ncPageCount.get(key);
-  }
-  // Why each send button is off (or null), the grey line of a card that has rows it cannot send, and the one sentence
-  // of a card without rows. A card without rows always has its button off, so a "없어요" sentence never stands beside
-  // a button that works.
-  function ncGates(ctx, daily, B, chat) {
-    const D = ctx.D, ro = ctx.roWhy(), no = (text, empty) => ({ text, tone: 'muted', empty: empty === true });
-    const record = typeof ctx.opts.noticeBegin === 'function' && typeof ctx.opts.noticeFinish === 'function';
-    const state = (who, rows, none) => {
-      if (!daily) return no('오늘 안내를 확인하는 중이에요.');
-      if (!daily.homeroom) return no('담임 학급이 없어 보낼 안내가 없어요.');
-      if (!daily.switches[who]) return no(NC_OFF);
-      if (ctx.W.partial) return { text: '오늘 보낼 안내를 확인하지 못했어요. 창 위쪽 [새로 읽기] 버튼(↻)을 눌러 주세요.' };
-      if (rows.some(r => r.sending)) return no('안내를 보내는 중이에요.');
-      if (rows.some(ncReady)) return null;
-      // Rows that cannot go out now say why in plain words: never the "없어요" sentence of an empty card.
-      if (rows.some(r => r.unread)) return no(NC_STATE_UNREAD);
-      if (rows.some(r => r.unknown)) return no(rows.some(r => r.unknown && r.elsewhere) ? NC_UNKNOWN_ELSEWHERE : '보냈는지 확인하지 못한 안내가 있어요. 확인될 때까지 다시 보내지 않아요.');
-      if (rows.some(r => r.noMail && r.noMail.length)) return { text: '받을 학생의 이메일이 학생·학부모 명단에 없어 보낼 수 없어요.' };
-      if (rows.some(r => r.empty)) return no('안내에 적힌 이름을 이 반 명단에서 찾지 못해 보낼 학생이 없어요.');
-      if (daily.failed) return { text: '이 PC의 안내 기록을 읽지 못했어요.' };
-      if (daily.making) return no('내용 요약정리를 만드는 중이에요.');
-      if (!daily.autoOutline && !daily.notes.length) return no('내용 요약정리를 꺼 두어 안내가 만들어지지 않아요 (기본 설정 → 메신저 내 단축키 입력 후 생성)');
-      return no(none, true);
-    };
-    const st = { personal: state('학생', B.personal, NC_EMPTY.personal), cls: state('학생', B.cls, NC_EMPTY.class), parents: state('학부모', B.parents, NC_EMPTY.parents) };
-    const perm = chat?.connected === false ? { text: T.PERM } : null, room = ncRoomWhy(chat);
-    const why = {
-      personal: ro || st.personal || (ncHas(D, NC_PERSON_FLAG) && record ? null : no(NC_NO_SERVER_PERSON)) || perm,
-      cls: ro || st.cls || (ncHas(D, NC_FLAG) && record ? null : no(NC_NO_SERVER)) || room || perm,
-      // 학부모: the dialog also saves the pictures, so it opens whenever there is a notice.
-      parents: ro || st.parents };
-    // The line of a card whose button works for other rows still says what the server holds of a row that cannot go.
-    const held = k => (B[k].some(r => r.unread) ? NC_STATE_UNREAD : B[k].some(r => r.unknown && r.elsewhere) ? NC_UNKNOWN_ELSEWHERE : '');
-    const line = k => (B[k].length && why[k] && !why[k].empty ? why[k].text : held(k));
-    const again = k => { const text = line(k); return text === NC_STATE_UNREAD || text === NC_UNKNOWN_ELSEWHERE; };
-    const empty = k => (B[k].length ? '' : (st[k] || why[k] || { text: '' }).text);
-    return { why, line: { personal: line('personal'), cls: line('cls'), parents: line('parents') }, again: { personal: again('personal'), cls: again('cls'), parents: again('parents') }, empty: { personal: empty('personal'), cls: empty('cls'), parents: empty('parents') },
-      both: ro || (!why.cls || !why.personal ? null : st.cls && st.cls.empty && st.personal && st.personal.empty ? no(NC_EMPTY.both, true) : st.cls && st.cls.empty ? why.personal : why.cls) };
-  }
-  const ncRoomWhy = chat => (chat !== undefined && chat?.groupState !== 'ready'
-    ? { text: ['not-selected', 'missing'].indexOf(chat?.groupState) >= 0 ? '학급 단체톡이 연결되지 않았어요. 기본 설정 → 출결 업무에 필요한 Google 항목에서 연결해 주세요.' : '학급 단체톡을 확인하지 못했어요. 창 위쪽 [새로 읽기] 버튼(↻)을 눌러 주세요.' } : null);
-  // This PC's notices of today, read again whenever the server data was read again, whenever a dialog changed this
-  // PC's record (ncTouch), and every few seconds while a 내용정리 is being made or a notice is being sent.
-  const ncWatch = new Set();
-  const ncTouch = () => ncWatch.forEach(fn => { try { fn(); } catch (error) { console.error(error); } });
-  const ncStates = n => [n.students.state, n.parents.state, ...[...n.personal.by.values()].map(s => s.state)];
-  const ncMoving = daily => !!daily && (daily.making > 0 || daily.busy > 0 || daily.notes.some(n => ncStates(n).indexOf('sending') >= 0));
-  // An unknown this PC only knows from the server's answer (elsewhere) is not asked about on a timer: ↻ reads it again.
-  const ncUnsure = daily => !!daily && daily.notes.some(n => [n.students, n.parents, ...n.personal.by.values()].some(s => s.state === 'unknown' && s.elsewhere !== true));
-  // The tab reads through ncLoad too, so a send this PC only knows as unknown is settled from the server's record
-  // without any dialog (a card with only such a notice has no button that opens one). While one is unknown the
-  // record is read again every NC_UNSURE_MS; the server is asked about one request at most once in NC_ASK_MS.
-  const NC_UNSURE_MS = 30000, NC_ASK_MS = 60000;
-  function useDaily(ctx, on) {
-    const [daily, setDaily] = useState(null), [tick, setTick] = useState(0), D = ctx.D, live = on !== false && !!D, stamp = D && D.raw, opened = useRef(false);
-    useEffect(() => {
-      if (!live) return undefined;
-      let ended = false;
-      const again = () => setTick(x => x + 1);
-      ncWatch.add(again);
-      const record = typeof ctx.opts.noticeBegin === 'function' && typeof ctx.opts.noticeFinish === 'function';
-      // The server's state of the notes is read when the tab opens and whenever the window's data was read again
-      // (↻, after a send); the timers below read this PC's files only.
-      const fresh = opened.current !== true;
-      opened.current = true;
-      ncLoad(ctx, { cls: ncHas(D, NC_FLAG) && record, personal: ncHas(D, NC_PERSON_FLAG) && record, note: ncHas(D, NC_NOTE_FLAG) && record, fresh, paced: true })
-        .then(found => { if (!ended) setDaily(found); }).catch(error => { console.error(error); if (!ended) setDaily(ncNotes(null)); });
-      return () => { ended = true; ncWatch.delete(again); };
-    }, [stamp, tick, live]);
-    useEffect(() => {
-      if (!live || !(ncMoving(daily) || ncUnsure(daily))) return undefined;
-      const timer = setTimeout(() => setTick(x => x + 1), ncMoving(daily) ? 5000 : NC_UNSURE_MS);
-      return () => clearTimeout(timer);
-    }, [daily, live]);
-    return live ? daily : null;
-  }
-  // The notices as this PC knows them, after asking the server about every send this PC only knows as unknown (once it
-  // is old enough to have ended) and about a guardians' send with unknown results (the teacher may have decided them in
-  // 연결 → 출결). The question sends nothing; what the server still calls unknown stays unknown and is not sent again (C7).
-  const ncAsked = new Map();   // request -> when the server was last asked about it from the tab
-  async function ncLoad(ctx, can) {
-    const D = ctx.D, read = async () => ncNotes(typeof ctx.opts.dailyNotices === 'function' ? await ctx.opts.dailyNotices(D.today) : { notes: [] }, D);
-    let found = await read();
-    // Notices from any PC: what the server holds of these notes. Its sends and [삭제] are written into this PC's
-    // record once an answer, and the answer is laid over what this PC knows (ncOverlay) on every read of the files.
-    const srv = can.note ? await ncServer(ctx, found.notes, can.fresh === true) : null;
-    if (srv && srv.ok && !srv.applied) { srv.applied = true; if (await ncAdopt(ctx, found, srv.by)) found = await read(); }
-    const asks = new Map(), nowMs = Date.now();
-    const ask = (who, id, key, undecided, student) => {
-      const k = who + '|' + id;
-      if (can.paced && nowMs - (ncAsked.get(k) || 0) < NC_ASK_MS && !asks.has(k)) return;
-      ncAsked.set(k, nowMs);
-      if (!asks.has(k)) asks.set(k, { who, id, keys: [], undecided, students: [] });
-      if (asks.get(k).keys.indexOf(key) < 0) asks.get(k).keys.push(key);
-      if (student) asks.get(k).students.push(student);
-    };
-    found.notes.forEach(n => {
-      if (can.cls) ['학생', '학부모'].forEach(who => {
-        const s = n[NC_SIDE[who]], undecided = who === '학부모' && s.state === 'sent' && !!s.counts && s.counts.unknown > 0;
-        if (s.requestId && (undecided || (s.state === 'unknown' && s.age >= NC_SETTLE_S))) ask(who, s.requestId, n.key, undecided);
-      });
-      if (can.personal) n.personal.by.forEach((s, id) => { if (s.state === 'unknown' && s.requestId && s.age >= NC_SETTLE_S) ask('개인', s.requestId, n.key, false, id); });
-    });
-    for (const one of asks.values()) {
-      const reply = await ctx.call('/v1/data/chat/notice-status', { year: D.year, requestId: one.id });
-      if (reply.status !== 200 || !Array.isArray(reply.body?.rows)) continue;
-      if (one.who === '개인') {
-        // A student the server holds no row for under this request was never reached by it: nothing went to that student.
-        const rows = reply.body.rows.filter(r => r && r.audience === 'student' && typeof r.studentId === 'string'), told = {};
-        one.students.forEach(id => { const row = rows.find(r => r.studentId === id); if (!row) told[id] = 'none'; else if (row.state === 'sent' || row.state === 'partly') told[id] = 'sent'; else if (row.state !== 'unknown') told[id] = 'none'; });
-        // No record of the request at all: nothing was sent, and the next press is a new send (a new request id).
-        await ctx.opts.noticeFinish(one.keys, 'personal', one.id, rows.length ? 'sent' : 'none', null, rows.length ? told : null);
-        continue;
-      }
-      const list = reply.body.rows.filter(r => r && (r.audience === 'guardian') === (one.who === '학부모') && r.audience !== 'student'), n = st => list.filter(r => r.state === st).length;
-      let outcome = null, counts = null;
-      if (!list.length) outcome = one.undecided ? null : 'none';   // the request never reached the server's records: nothing was sent
-      else if (one.who === '학생') outcome = list[0].state === 'sent' || list[0].state === 'partly' ? 'sent' : list[0].state === 'unknown' ? null : 'none';
-      else { outcome = 'sent'; counts = { recipients: list.length, sent: n('sent'), partly: n('partly'), rejected: n('rejected'), unknown: n('unknown'), notAttempted: n('not-sent'), noEmail: 0 }; }
-      if (outcome) await ctx.opts.noticeFinish(one.keys, NC_SIDE[one.who], one.id, outcome, counts);
-    }
-    return ncOverlay(asks.size ? await read() : found, srv);
-  }
-  // One read of NC_NOTE_ROUTE for the notes listed (50 keys a request). The answer is kept for the data it was read
-  // with (D.raw: a new one comes with ↻ and after a send) and for these notes; `fresh` (the tab or a confirmation
-  // opened) reads again unless an answer just came. { ok: false } for a failed read or an answer that cannot be read
-  // whole: never an empty answer (C6). null: the server does not have the route.
-  const NC_FRESH_MS = 3000;
-  const ncSrv = { gen: -1, stamp: null, want: '', at: 0, job: null };
-  const ncSrvId = v => (typeof v === 'string' && /^[A-Za-z0-9_-]{8,100}$/.test(v) ? v : ''), NC_SRV_STATES = ['sent', 'partly', 'unknown', 'rejected', 'not-sent'];
-  function ncSrvNote(x) {
-    if (!x || typeof x !== 'object' || typeof x.noteKey !== 'string' || !x.skip || typeof x.skip !== 'object') return null;
-    const whole = v => v === null || v === undefined || typeof v === 'string', student = v => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v);
-    if (!whole(x.skip.student) || !whole(x.skip.guardian)) return null;
-    const out = { key: x.noteKey, cls: null, guardian: null, students: new Map(), skip: { student: !!x.skip.student, guardian: !!x.skip.guardian, students: new Set() } };
-    if (x.class !== undefined) {
-      if (!x.class || NC_SRV_STATES.indexOf(x.class.state) < 0) return null;
-      out.cls = { state: x.class.state, requestId: ncSrvId(x.class.requestId) };
-    }
-    if (x.guardian !== undefined) {
-      const c = x.guardian && x.guardian.counts;
-      if (!c || ['sent', 'partly', 'unknown', 'rejected'].some(k => !Number.isInteger(c[k]) || c[k] < 0 || c[k] > 500)) return null;
-      const recipients = x.guardian.recipients;
-      if (recipients !== undefined && (!Number.isInteger(recipients) || recipients < c.sent + c.partly + c.unknown + c.rejected || recipients > 500)) return null;
-      out.guardian = { recipients, sent: c.sent, partly: c.partly, unknown: c.unknown, rejected: c.rejected, requestId: ncSrvId(x.guardian.requestId) };
-    }
-    if (x.student !== undefined) {
-      if (!Array.isArray(x.student) || x.student.some(v => !v || !student(v.studentId) || NC_SRV_STATES.indexOf(v.state) < 0)) return null;
-      x.student.forEach(v => out.students.set(v.studentId, { state: v.state, requestId: ncSrvId(v.requestId) }));
-    }
-    if (x.skip.students !== undefined) {
-      if (!Array.isArray(x.skip.students) || x.skip.students.some(v => !v || !student(v.studentId))) return null;
-      x.skip.students.forEach(v => out.skip.students.add(v.studentId));
-    }
-    return out;
-  }
-  function ncServer(ctx, notes, fresh) {
-    const D = ctx.D, keys = [...new Set(notes.map(n => n.serverKey))].sort(), want = keys.join('\n'), nowMs = Date.now();
-    if (!keys.length) return Promise.resolve({ ok: true, by: new Map(), applied: true });
-    const kept = ncSrv.job && ncSrv.gen === memo.gen && ncSrv.stamp === D.raw && ncSrv.want === want;
-    if (kept && !(fresh && nowMs - ncSrv.at > NC_FRESH_MS)) return ncSrv.job;
-    const job = (async () => {
-      const by = new Map();
-      for (let at = 0; at < keys.length; at += 50) {
-        const part = keys.slice(at, at + 50), reply = await ctx.call(NC_NOTE_ROUTE, { year: D.year, noteKeys: part });
-        const list = reply && reply.status === 200 && reply.body && Number(reply.body.year) === Number(D.year) && Array.isArray(reply.body.notes) ? reply.body.notes.map(ncSrvNote) : null;
-        if (!list || list.some(x => !x)) return { ok: false };
-        list.forEach(x => by.set(x.key, x));
-        if (part.some(k => !by.has(k))) return { ok: false };
-      }
-      return { ok: true, by, applied: false };
-    })().catch(error => { console.error(error); return { ok: false }; });
-    Object.assign(ncSrv, { gen: memo.gen, stamp: D.raw, want, at: nowMs, job });
-    return job;
-  }
-  // What the server's answer changes in this PC's record, once an answer: a [삭제] made on another PC, a send made on
-  // another PC, and this PC's own [삭제] that the server does not have yet. Only an entry that is open here is written
-  // (the bridge refuses the rest). True when something may have been written (the files are then read again).
-  async function ncAdopt(ctx, found, by) {
-    const skip = ctx.opts.noticeSkip, finish = ctx.opts.noticeFinish, D = ctx.D, went = st => st === 'sent' || st === 'partly';
-    if (typeof skip !== 'function' || typeof finish !== 'function') return false;
-    let wrote = false;
-    // This PC's [삭제] again, to learn its request (the same id for the same skip), then to the server. A post that
-    // fails is tried at the next read of the server's state; nothing else waits for it.
-    const tell = async (key, side, ids) => {
-      if (ctx.roWhy()) return;
-      const out = await skip(key, side, ids);
-      if (out && out.send) await ncSkipPost(ctx, out.send, key, side, ids);
-    };
-    for (const n of found.notes) {
-      const s = by.get(n.serverKey);
-      if (!s) continue;
-      try {
-        const mine = id => (n.personal.by.get(id) || NC_OPEN).state, people = !n.personal.blocked;
-        if (s.skip.student && n.students.state === 'open') { await skip(n.key, 'students', null); wrote = true; }
-        if (s.skip.guardian && n.parents.state === 'open') { await skip(n.key, 'parents', null); wrote = true; }
-        const off = people ? [...s.skip.students].filter(id => mine(id) === 'open') : [];
-        if (off.length) { await skip(n.key, 'personal', off); wrote = true; }
-        if (n.students.state === 'skip' && !s.skip.student) await tell(n.key, 'students', null);
-        if (n.parents.state === 'skip' && !s.skip.guardian) await tell(n.key, 'parents', null);
-        const untold = people ? [...n.personal.by.keys()].filter(id => mine(id) === 'skip' && !s.skip.students.has(id)) : [];
-        if (untold.length) await tell(n.key, 'personal', untold);
-        if (s.cls && went(s.cls.state) && s.cls.requestId && n.students.state === 'open' && !s.skip.student) { await finish([n.key], 'students', s.cls.requestId, 'server', null, null); wrote = true; }
-        const g = s.guardian;
-        if (g && !g.unknown && g.sent + g.partly > 0 && g.requestId && n.parents.state === 'open' && !s.skip.guardian) { await finish([n.key], 'parents', g.requestId, 'server', ncSrvCounts(g), null); wrote = true; }
-        const sends = new Map();
-        if (people) s.students.forEach((v, id) => { if (went(v.state) && v.requestId && mine(id) === 'open' && !s.skip.students.has(id)) { if (!sends.has(v.requestId)) sends.set(v.requestId, {}); sends.get(v.requestId)[id] = 'sent'; } });
-        for (const [id, told] of sends) { await finish([n.key], 'personal', id, 'server', null, told); wrote = true; }
-      } catch (error) { console.error(error); }
-    }
-    return wrote;
-  }
-  // Only guardian addresses on the current roster count toward this send. Keep support for older servers.
-  function ncSrvCounts(g) {
-    const known = g.sent + g.partly + g.unknown + g.rejected;
-    const recipients = g.recipients === undefined ? known : g.recipients;
-    return { recipients, sent: g.sent, partly: g.partly, rejected: g.rejected, unknown: g.unknown, notAttempted: recipients - known, noEmail: 0 };
-  }
-  // No answer, 5xx or 401: the result is unknown and the same request is posted again at the next read. 400 or 409 is
-  // a refusal that will not change: this PC's skip stays, is marked closed and is not posted again (code in the log only).
-  const ncSkipPost = async (ctx, send, key, side, ids) => {
-    try {
-      const reply = await ctx.call(NC_SKIP_ROUTE, { year: ctx.D.year, requestId: send.requestId, noteKey: send.noteKey, audience: send.audience, ...(Array.isArray(send.studentIds) && send.studentIds.length ? { studentIds: send.studentIds } : {}) });
-      if (reply && (reply.status === 400 || reply.status === 409)) {
-        const code = /^[A-Z_]{1,40}$/.test(String((reply.body && reply.body.error) || '')) ? reply.body.error : 'REFUSED';
-        uiEvent(ctx.opts, 'notice-skip-refused', { status: reply.status, code });
-        if (typeof ctx.opts.noticeFinish === 'function') await ctx.opts.noticeFinish([key], side, send.requestId, 'skip-closed', { code }, ids || null);
-      }
-    } catch (error) { console.error(error); }
-  };
-  // What the tab shows: this PC's record with the server's answer laid over every entry that is open here. Nothing
-  // is written. srv null (a server without the route): as this PC knows it.
-  function ncOverlay(found, srv) {
-    if (!srv) return found;
-    const went = st => st === 'sent' || st === 'partly';
-    const notes = found.notes.map(n => {
-      const s = srv.ok ? srv.by.get(n.serverKey) : null;
-      if (!s) {
-        // Not read: an entry that is open here cannot be offered (C6), and an earlier guardians' send does not go on.
-        const hold = side => (side.state === 'open' ? { ...side, state: 'unread' } : side);
-        return { ...n, unread: true, students: hold(n.students), parents: hold(n.parents) };
-      }
-      const out = { ...n, personal: { blocked: n.personal.blocked, by: new Map(n.personal.by) } };
-      if (n.students.state === 'open') {
-        if (s.skip.student) out.students = { ...n.students, state: 'skip' };
-        else if (s.cls && went(s.cls.state)) out.students = { ...n.students, state: 'sent', requestId: s.cls.requestId };
-        else if (s.cls && s.cls.state === 'unknown') out.students = { ...n.students, state: 'unknown', requestId: s.cls.requestId, age: 0, elsewhere: true };
-      }
-      if (n.parents.state === 'open' || n.parents.state === 'sent') {
-        const g = s.guardian;
-        if (s.skip.guardian) out.parents = { ...n.parents, state: 'skip' };
-        else if (g && g.unknown > 0) out.parents = { ...n.parents, state: 'unknown', requestId: g.requestId, age: 0, elsewhere: true };
-        // A completed local send can now have different recipients. Refresh even a zero count. Resume
-        // under this PC's original request, as required by noticeBegin, without rewriting its history.
-        else if (g && (n.parents.state === 'sent' || g.sent + g.partly > 0)) out.parents = {
-          ...n.parents, state: 'sent', requestId: n.parents.requestId || g.requestId, counts: ncSrvCounts(g)
-        };
-      }
-      const open = id => (n.personal.by.get(id) || NC_OPEN).state === 'open';
-      s.skip.students.forEach(id => { if (open(id)) out.personal.by.set(id, { ...NC_SIDE_NONE, state: 'skip' }); });
-      s.students.forEach((v, id) => {
-        if (!open(id) || s.skip.students.has(id)) return;
-        if (went(v.state)) out.personal.by.set(id, { ...NC_SIDE_NONE, state: 'sent', requestId: v.requestId });
-        else if (v.state === 'unknown') out.personal.by.set(id, { ...NC_SIDE_NONE, state: 'unknown', requestId: v.requestId, elsewhere: true });
-      });
-      return out;
-    });
-    return { ...found, notes };
-  }
-  const NC_SIDE_NONE = { state: 'open', at: '', requestId: '', age: 0, counts: null };
-  const NcFit = p => html`<div class="att-nc-fit" style=${'width:' + Math.round(NC_W * p.k) + 'px;height:' + Math.round(p.h * p.k) + 'px'}><div class="att-nc-fitin" style=${'transform:scale(' + p.k + ')'}>${p.children}</div></div>`;
-  const ncClear = () => { const holder = document.getElementById('att-nc-holder'); if (holder) render(null, holder.firstChild); };
-  // A row was pressed: exactly the pictures that will go out for it, and the text that goes with them. Nothing is sent
-  // or changed from here.
-  function NoticeViewDialog(p) { return html`<${NoticeViewBody} ctx=${p.ctx} row=${p.d.row} />`; }
-  // What one row sends, at reading size: the pages, every recipient, the caption. `onClose`: the view was opened from a
-  // send confirmation (CONFIRM-PLAIN-01) and [닫기] goes back to it; without it [닫기] closes the dialog.
-  // The pages of one card at reading size. The page label (1/2) shows only when there is more than one page.
-  function NcPagesView(p) {
-    const card = p.card, [lay, setLay] = useState(null), [fonts, setFonts] = useState(0);
-    useEffect(() => {
-      let ended = false;
-      ncHold += 1;
-      // The card is measured again once the fonts are in: a line may break elsewhere.
-      Promise.resolve(document.fonts && document.fonts.ready).then(() => { if (!ended) setFonts(1); });
-      return () => { ended = true; ncHold -= 1; ncClear(); };
-    }, []);
-    useLayoutEffect(() => { try { setLay(ncLayout(card)); } catch (error) { console.error(error); setLay({ groups: [], sizes: [], fonts: {} }); } ncClear(); }, [fonts]);
-    const pages = lay ? lay.groups.length : 0;
-    return html`<div class="att-nc-prev att-nv-pages">${pages ? lay.groups.map((g, n) => html`<div class="att-nv-page" key=${n}>${pages > 1 ? html`<small>${(n + 1) + '/' + pages}</small>` : null}
-        <${NcFit} k=${NC_VIEW_FIT} h=${lay.sizes[n] ? lay.sizes[n].h : 0}><${NcPage} cls=${card.cls} title=${card.title} items=${g} fonts=${lay.fonts} no=${n + 1} total=${pages} /></${NcFit}></div>`)
-      : html`<p class="att-mempty">${lay ? '보낼 이미지가 없어요.' : '이미지를 준비하는 중이에요.'}</p>`}</div>`;
-  }
-  function NoticeViewBody(p) {
-    const ctx = p.ctx, D = ctx.D, row = p.row, card = ncCard(D, row), back = useRef(null);
-    useEffect(() => { if (p.onClose && back.current) back.current.focus(); }, []);
-    const who = row.kind === 'personal' ? ncRowMeta(row) : row.kind === 'parents' ? '학부모에게 각각 1:1로' : '학급 단체톡에';
-    return html`<h4 id="att-dlg-title">${'보낼 내용 보기 · ' + NC_WORD[row.kind] + ' · ' + row.title}</h4>
-      <p class="att-faint att-nc-warn">${'받는 사람 · ' + who}</p>
-      <div class="att-nc-colh att-nv-h"><b>보낼 이미지</b></div>
-      <${NcPagesView} card=${card} />
-      <${Foot}>${p.onClose ? html`<button type="button" class="att-btn-quiet" ref=${back} onClick=${p.onClose}>닫기</button>` : html`<${CancelBtn} ctx=${ctx} label="닫기" />`}</${Foot}>`;
-  }
-  // [삭제]: the ticked rows leave today's list for their audience. This PC's record changes first; the server is then
-  // told, so the row leaves the list on the teacher's other PCs too (D6). The note and its 내용정리 stay, and nothing
-  // brings a row back.
-  function NoticeSkipDialog(p) {
-    const ctx = p.ctx, list = p.d.rows || [], [running, setRunning] = useState(false), executing = useRef(false);
-    const run = async () => {
-      if (executing.current || running) return;
-      executing.current = true; setRunning(true);
-      try {
-        ctx.set({ dialogBusy: true, dlgNotice: null });
-        let bad = '';
-        for (const one of list) {
-          const row = one.row, out = await ctx.opts.noticeSkip(row.note.key, NC_ROW_SIDE[row.kind], row.kind === 'personal' ? row.open.map(s => s.id) : null);
-          if (!out || !out.saved) { bad = String((out && out.refused) || 'failed'); break; }
-          // [삭제] follows the account (D6): this PC's record is written; the server is told now, and when that does
-          // not arrive it is told again at the next read of the server's state (ncAdopt), under the same request id.
-          if (out.send && ncHas(ctx.D, NC_NOTE_FLAG)) await ncSkipPost(ctx, out.send, row.note.key, NC_ROW_SIDE[row.kind], row.kind === 'personal' ? row.open.map(s => s.id) : null);
-        }
-        ncTouch();
-        if (memo.gen !== ctx.opts.generation) return;
-        if (bad) ctx.set({ dlgNotice: { text: bad === 'sent' ? '이미 보낸 안내는 목록에서 뺄 수 없어요.' : bad === 'unknown' ? '보내는 중이거나 보낸 결과를 확인하지 못한 안내는 목록에서 뺄 수 없어요.' : '안내를 목록에서 빼지 못했어요. 창 위쪽 [새로 읽기] 버튼(↻)을 누른 뒤 다시 해 주세요.' } });
-        else { if (typeof p.d.done === 'function') p.d.done(); ctx.closeDialogNow(); }
-      } catch (error) { console.error(error); if (memo.gen === ctx.opts.generation) ctx.set({ dlgNotice: { text: '안내를 목록에서 빼지 못했어요.' } }); }
-      finally { executing.current = false; if (memo.gen === ctx.opts.generation) { ctx.set({ dialogBusy: false }); setRunning(false); } }
-    };
-    return html`<h4 id="att-dlg-title">${'고른 안내 ' + list.length + '건을 오늘 보낼 목록에서 뺄까요?'}</h4><${DlgNotice} ctx=${ctx} />
-      <div class="att-nk-list">${list.map(one => html`<p key=${one.row.id}><b>${one.row.title}</b><span class="att-faint">${' · ' + NC_WORD[one.row.kind] + (one.row.kind === 'personal' ? ' · ' + one.row.open.map(s => s.label).join(', ') : '')}</span></p>`)}</div>
-      <p class="att-faint att-nc-warn">쪽지와 내용 요약정리는 그대로 있어요. 뺀 안내는 이 목록에 다시 넣을 수 없어요.</p>
-      <${Foot}><${CancelBtn} ctx=${ctx} busy=${running} /><${Btn} ctx=${ctx} cls="att-btn-quiet att-btn-danger" why=${ctx.roWhy() || (running ? { text: '목록에서 빼는 중이에요.', tone: 'muted' } : null)} onClick=${run}>${running ? '빼는 중' : '삭제'}</${Btn}></${Foot}>`;
-  }
-  // What one send came to: { tone, text, more: [sentence], rows: [{label, chip: [tone, word]}], outcome, counts?, students? }.
-  // Green only for a confirmed send; grey when nothing went; amber for the rest. outcome is what this PC records of the
-  // note: sent, unknown, or none (it is known that this press delivered nothing).
-  const NC_STALE_CODES = ['STALE', 'PREVIEW_CHANGED', 'YEAR_READ_ONLY'];
-  const NC_OWN_CODES = ['CHAT_NOT_CONNECTED', 'GOOGLE_PERMISSION_REQUIRED', 'TEACHER_RATE_LIMIT', 'CHAT_RATE_LIMITED'];  // the teacher's own connection or limit
-  const ncOwnWhy = reply => (String(reply.body?.error || '') === 'CHAT_RATE_LIMITED' ? 'Google Chat이 잠시 발송을 제한했어요.' : chatError(reply));
-  function ncRefused(reply) {
-    const code = String(reply.body?.error || ''), none = (tone, text) => ({ tone, text, more: [], rows: [], outcome: 'none' });
-    if (reply.status === 0) return none('muted', NC_NOTHING);
-    if (reply.status === 401 || NC_OWN_CODES.indexOf(code) >= 0) return none('warn', ncOwnWhy(reply) + ' 아무것도 보내지 않았어요.');
-    if (code === 'CLASS_CHAT_MISSING') return none('warn', '학급 단체톡이 연결되지 않았어요. 아무것도 보내지 않았어요.');
-    if (code === 'PREVIEW_CHANGED') return none('warn', '받는 사람이 그사이 바뀌었어요. 아무것도 보내지 않았어요. 창을 닫고 다시 열어 주세요.');
-    if (NC_STALE_CODES.includes(code)) return none('warn', chatError(reply));
-    if (/^CHAT_IMAGE_/.test(code) || code === 'CHAT_TEXT_INVALID') return none('warn', '이미지나 글을 서버가 받지 않았어요. 아무것도 보내지 않았어요.');
-    if (reply.status === 404 || reply.status === 405 || reply.status === 413) return none('muted', NC_NO_SERVER + ' 아무것도 보내지 않았어요.');
-    return none('warn', NC_CHANGED);
-  }
-  // C7 (review 2026-11-27): an answer that does not prove nothing was posted is an unknown result. Only a 4xx other
-  // than 408 (the server or the gateway refused the request before any recipient) and a request that never left this
-  // PC (status 0 without `unknown`) are "nothing sent". A 5xx, a 408 and a lost reply are unknown on all three routes:
-  // on the routes that go to one recipient after another some may already have it. The server's record settles it later.
-  const ncLost = reply => reply.unknown === true || reply.status >= 500 || reply.status === 408;
-  function ncOutcome(reply, pictures, far) {
-    const made = (tone, text, outcome) => ({ tone, text, more: [], rows: [], outcome });
-    if (ncLost(reply)) return made('warn', NC_UNKNOWN, 'unknown');
-    if (reply.status !== 200) return ncRefused(reply);
-    const x = (reply.body?.results || [])[0];
-    if (!x) return made('warn', NC_UNKNOWN, 'unknown');
-    // A different request owns a pending delivery. Keep it undecided until a fresh server read.
-    if (x.code === 'NOTICE_PENDING') return made('warn', NC_UNKNOWN, 'unknown');
-    if (x.phase === 'released' && NC_STALE_CODES.includes(x.code)) return made('warn', chatError({ body: { error: x.code } }), 'none');
-    // NOTICE_ALREADY_SENT now denotes a confirmed or partial delivery under a different request.
-    // far: this PC's records show the send that holds the note was not made here (ncHeldElsewhere).
-    if (x.phase === 'already-sent') return made('muted', far ? NC_ALREADY_ELSEWHERE : NC_ALREADY + ' 아무것도 보내지 않았어요.', 'sent');
-    if (['released', 'CONFIRMED_REJECTED'].indexOf(x.phase) >= 0 && NC_OWN_CODES.indexOf(x.code) >= 0) return made('warn', ncOwnWhy({ body: { error: x.code } }) + ' 아무것도 보내지 않았어요.', 'none');
-    // Some of the pictures went and a later message did not: it is with the readers, and is not sent again (C7).
-    if (x.phase === 'CONFIRMED_RESULT' && x.code === 'PARTLY_DELIVERED') {
-      return made('warn', (Number(x.deliveredImages) ? '이미지 ' + pictures + '장 가운데 ' + Number(x.deliveredImages) + '장까지 보냈어요.' : '이미지 일부만 보냈어요.') + ' 나머지는 다시 보내지 않았어요. 학급 단체톡을 확인해 주세요.', 'sent');
-    }
-    if (x.phase === 'CONFIRMED_RESULT') return made('ok', reply.body.replayed ? '이미 보낸 안내예요. 다시 보내지 않았어요.' : '학급 단체톡에 안내 이미지 ' + (Number(x.images) || pictures) + '장을 보냈어요.', 'sent');
-    if (x.phase === 'CONFIRMED_REJECTED') return made('warn', (sendErrorText(x.code) || 'Google Chat이 이 메시지를 받지 않았어요.') + ' 아무것도 보내지 않았어요.', 'none');
-    if (x.phase === 'released') return made('muted', NC_NOTHING, 'none');
-    return made('warn', NC_UNKNOWN, 'unknown');
-  }
-  // After an already-sent answer for the class: the send that holds the note, as the server names it now, and whether
-  // this PC's own records show that send was not made here (noticeImagesRead: origin "elsewhere"). Anything that
-  // cannot be read is "not known" (false): the sentence that names another computer is used only with that evidence.
-  async function ncHeldElsewhere(ctx, row) {
-    try {
-      if (!ncHas(ctx.D, NC_NOTE_FLAG) || typeof ctx.opts.noticeImagesRead !== 'function') return false;
-      const reply = await ctx.call(NC_NOTE_ROUTE, { year: ctx.D.year, noteKeys: row.parts.map(x => x.note.serverKey) });
-      const list = reply && reply.status === 200 && Array.isArray(reply.body?.notes) ? reply.body.notes.map(ncSrvNote) : null;
-      if (!list || !list.length || list.some(x => !x)) return false;
-      const ids = [...new Set(list.map(x => (x.cls && ['sent', 'partly', 'unknown'].indexOf(x.cls.state) >= 0 ? x.cls.requestId : '')))];
-      if (ids.some(id => !id)) return false;
-      for (const id of ids) { const out = await ctx.opts.noticeImagesRead(id); if (!out || out.origin !== 'elsewhere') return false; }
-      return true;
-    } catch (error) { console.error(error); return false; }
-  }
-  const NC_GUARD_ORDER = ['unknown', 'rejected', 'partly', 'not-attempted', 'no-email', 'already-sent', 'sent'];  // what the teacher has to look at comes first
-  const NC_GUARD_CHIP = { sent: ['ok', '보냄'], partly: ['warn', '이미지 일부만 보냄'], rejected: ['warn', '받지 않음'], unknown: ['warn', '확인 못 함'], 'not-attempted': ['muted', '아직 보내지 않음'], 'no-email': ['muted', '이메일 없음'], 'already-sent': ['muted', '이미 보냄'] };
-  // 학부모 (who: '학부모') and 개인톡 (who: '학생') answer in the same shape: counts, and one result a recipient.
-  function ncEachOutcome(reply, who, again, mail) {
-    const lost = () => ({ tone: 'warn', text: NC_GUARD_UNKNOWN, more: ['잠시 뒤 이 창을 다시 열면 서버에 남은 결과를 확인해요.'], rows: [], outcome: 'unknown' });
-    if (ncLost(reply)) return lost();
-    if (reply.status !== 200) return ncRefused(reply);
-    const body = reply.body || {}, c = body.counts && typeof body.counts === 'object' ? body.counts : null;
-    if (!c) return lost();
-    const n = k => Number(c[k]) || 0, reached = n('sent') + n('partly') + n('unknown') + n('alreadySent');
-    const text = who + ' ' + n('recipients') + '명 가운데 ' + [n('sent') + '명에게 보냈어요', n('alreadySent') ? '이미 보냄 ' + n('alreadySent') + '명' : '', n('partly') ? '일부만 보냄 ' + n('partly') + '명' : '', n('rejected') ? '받지 않음 ' + n('rejected') + '명' : '', n('unknown') ? '확인 못 함 ' + n('unknown') + '명' : '',
-      n('notAttempted') ? '아직 보내지 않음 ' + n('notAttempted') + '명' : ''].filter(Boolean).join(' · ');
-    const more = [];
-    if (NC_OWN_CODES.indexOf(body.stopped) >= 0) more.push(ncOwnWhy({ body: { error: body.stopped } }));
-    if (n('alreadySent')) more.push(NC_ALREADY + ' 그 ' + who + '에게는 다시 보내지 않았어요.');
-    const stale = NC_STALE_CODES.includes(body.stopped) ? chatError({ body: { error: body.stopped } }) : '';
-    if (stale) more.push(stale);
-    else if (n('notAttempted') || n('rejected')) more.push('[' + again + ']를 다시 누르면 아직 받지 못한 ' + who + '에게만 보내요.');
-    if (n('rejected')) more.push('받지 않은 ' + who + '는 Google Chat이 그 주소를 받지 않은 경우예요. 학생·학부모 명단의 ' + mail + '을 확인해 주세요.');
-    if (n('partly')) more.push('이미지 일부만 받은 ' + who + '에게는 다시 보내지 않아요. 나머지는 직접 전해 주세요.');
-    if (n('unknown')) more.push('확인 못 한 ' + who + '에게는 다시 보내지 않아요. 받았는지 홈의 [기본 설정 → 출결 업무에 필요한 Google 항목]에서 정해 주세요.');
-    const results = (Array.isArray(body.results) ? body.results : []).filter(x => x && NC_GUARD_CHIP[x.status]);
-    return { tone: n('recipients') && n('sent') === n('recipients') ? 'ok' : 'warn', text, more, outcome: reached ? 'sent' : 'none', results,
-      // One who already had it counts as reached in this PC's record: the next press does not go to them.
-      stale, counts: { recipients: n('recipients'), sent: n('sent') + n('alreadySent'), partly: n('partly'), rejected: n('rejected'), unknown: n('unknown'), notAttempted: n('notAttempted'), noEmail: n('noEmail') },
-      rows: results.slice().sort((a, b) => NC_GUARD_ORDER.indexOf(a.status) - NC_GUARD_ORDER.indexOf(b.status)).map(x => ({ label: spaceLabel(String(x.label || '')) || '—', chip: NC_GUARD_CHIP[x.status] })) };
-  }
-  const ncGuardOutcome = reply => ncEachOutcome(reply, '학부모', '학부모에게 모두 보내기', '학부모 이메일');
-  // 개인톡: also what this PC records of each student of the row. A student the answer does not name stays unknown.
-  function ncPersonOutcome(reply, row) {
-    const out = ncEachOutcome(reply, '학생', '개인톡만 보내기', '학생 이메일');
-    if (!out.results) return out;
-    const by = new Map(out.results.filter(x => typeof x.studentId === 'string').map(x => [x.studentId, x.status])), students = {};
-    row.students.forEach(s => { const st = by.get(s.id); students[s.id] = ['sent', 'partly', 'already-sent'].indexOf(st) >= 0 ? 'sent' : ['rejected', 'not-attempted', 'no-email'].indexOf(st) >= 0 ? 'none' : 'unknown'; });
-    const sure = row.students.some(s => students[s.id] !== 'none');
-    return { ...out, counts: null, students, outcome: sure ? 'sent' : 'none' };
-  }
-  // 보낸 결과 (RESULT-ONE-LINE-01, owner 2026-11-30): when everything went, one sentence. Otherwise the first line says
-  // how much went and below it are only the ones that did not go (주황) or whose result is unknown (회색), one line
-  // each with the plain reason. A sent one is never listed; an unknown one is never counted as sent; no resend here.
-  const NC_RES_EACH = { partly: ['warn', '일부만 보냄', '이미지 일부만 갔어요. 다시 보내지 않아요.'], rejected: ['warn', '받지 않음', 'Google Chat이 이 주소를 받지 않았어요. 학생·학부모 명단의 이메일을 확인해 주세요.'],
-    unknown: ['muted', '결과 확인 못 함', '받았는지 확인하지 못했어요. 다시 보내지 않아요.'], 'not-attempted': ['warn', '보내지 않음', '아직 보내지 않았어요. 다시 누르면 이 사람에게만 보내요.'],
-    'no-email': ['warn', '이메일 없음', '명단에 이메일이 없어 보내지 않았어요.'] };
-  const NC_RES_WENT = ['sent', 'already-sent'];
-  function ncResultView(result) {
-    const lines = [], seen = new Set(), people = new Map();
-    let settle = false, cls = 0, clsSent = 0, guard = 0, guardSent = 0, one = '', any = '';
-    const whole = (x, word) => {   // a request that did not answer for each recipient: one line for the row
-      const unknown = x.outcome === 'unknown' || x.text === NC_UNKNOWN || x.text === NC_GUARD_UNKNOWN || !x.row;
-      const chip = unknown ? ['muted', '결과 확인 못 함'] : x.outcome === 'sent' ? (x.tone === 'warn' ? ['warn', '일부만 보냄'] : ['muted', '이미 보냄']) : ['warn', '보내지 않음'];
-      lines.push({ who: [word, x.row ? x.row.title : ''].filter(Boolean).join(' · '), why: [x.text].concat(x.more || []).join(' '), chip });
-    };
-    const each = (x, word) => x.results.forEach(r => {
-      if (NC_RES_WENT.indexOf(r.status) >= 0) return;
-      const label = spaceLabel(String(r.label || '')) || '—', key = word + '|' + (r.studentId || label) + '|' + r.status, st = NC_RES_EACH[r.status];
-      if (st && !seen.has(key)) { seen.add(key); if (r.status === 'unknown') settle = true; lines.push({ who: label, why: x.stale && r.status === 'not-attempted' ? x.stale : st[2], chip: [st[0], st[1]] }); }
-    });
-    (result || []).forEach(x => {
-      const kind = x.row ? x.row.kind : '';
-      if (kind === 'class') { cls += 1; if (x.tone === 'ok' && x.outcome === 'sent') clsSent += 1; else whole(x, NC_WORD.class); return; }
-      if (kind === 'personal') {
-        if (!Array.isArray(x.results)) { x.row.students.forEach(s => { any = s.label; if (!people.has(s.id)) people.set(s.id, false); }); whole(x, NC_WORD.personal); return; }
-        x.results.forEach(r => { const id = r.studentId || String(r.label || ''), went = NC_RES_WENT.indexOf(r.status) >= 0; people.set(id, people.has(id) ? people.get(id) && went : went);
-          any = spaceLabel(String(r.label || '')); if (went) one = any; });
-        each(x, NC_WORD.personal); return;
-      }
-      if (kind === 'parents') {
-        if (!x.counts || !Array.isArray(x.results)) { whole(x, NC_WORD.parents); return; }
-        guard += x.counts.recipients; guardSent += x.counts.sent; each(x, NC_WORD.parents); return;
-      }
-      whole(x, '');
-    });
-    const stu = people.size, stuSent = Array.from(people.values()).filter(Boolean).length, kinds = (cls ? 1 : 0) + (stu ? 1 : 0) + (guard ? 1 : 0);
-    if (!lines.length && kinds) {
-      const head = kinds > 1 ? [cls ? '학급 단체톡 ' + cls + '건' : '', stu ? '개인톡 학생 ' + stu + '명' : '', guard ? '학부모 ' + guard + '명' : ''].filter(Boolean).join(', ') + '에게 보냈어요.'
-        : cls ? (cls > 1 ? '학급 단체톡에 ' + cls + '건 보냈어요.' : '학급 단체톡에 보냈어요.') : stu ? (stu === 1 && one ? one + '에게 보냈어요.' : '학생 ' + stu + '명에게 보냈어요.') : '학부모 ' + guard + '명에게 보냈어요.';
-      return { tone: 'ok', head, lines };
-    }
-    // Nobody is confirmed sent: still the count sentence, so a confirmed refusal is not hidden under "unknown". The
-    // unknown sentence is the whole headline only when every line below is unknown (owner's check 2026-11-30).
-    const allUnsure = lines.length > 0 && lines.every(l => l.chip[1] === '결과 확인 못 함');
-    const none = kinds === 1 && stu === 1 && any ? any + (allUnsure ? '에게 보낸 결과를 확인하지 못했어요.' : '에게 보내지 못했어요.')
-      : allUnsure || !kinds ? (allUnsure ? '보낸 결과를 확인하지 못했어요.' : '보낸 것이 없어요.')
-      : [cls ? '학급 단체톡 ' + cls + '건 가운데 보낸 것이 없어요.' : '', stu ? '학생 ' + stu + '명 가운데 보낸 사람이 없어요.' : '', guard ? '학부모 ' + guard + '명 가운데 보낸 사람이 없어요.' : ''].filter(Boolean).join(' ');
-    const parts = [cls ? '학급 단체톡 ' + cls + '건 가운데 ' + clsSent + '건' : '', stu ? (kinds > 1 ? '개인톡 ' : '') + '학생 ' + stu + '명 가운데 ' + stuSent + '명' : '', guard ? '학부모 ' + guard + '명 가운데 ' + guardSent + '명' : ''].filter(Boolean);
-    const head = !(clsSent + stuSent + guardSent) ? (lines.some(l => l.chip[1] === '결과 확인 못 함') ? '보낸 결과를 확인하지 못했어요.' : none)
-      : parts.length === 1 && cls ? parts[0] + '을 보냈어요.' : parts.join(', ') + '에게 보냈어요.';
-    return { tone: lines.every(l => l.chip[0] === 'muted') ? 'muted' : 'warn', head, lines, unsure: settle };
-  }
-  const NC_ROW_SIDE = { class: 'students', personal: 'personal', parents: 'parents' };
-  const NC_ROW_ROUTE = { class: NC_ROUTE, personal: NC_PERSON_ROUTE, parents: NC_GUARD_ROUTE };
-  const NC_SEND_TITLE = { both: '개인톡+학급 단체톡 한 번에 모두 보내기', class: '학급 단체톡만 보내기', personal: '개인톡만 보내기', parents: '학부모에게 모두 보내기' };
-  const ncRefusal = why => (why === 'sent' ? '이미 보낸 안내예요. 보내지 않았어요.' : why === 'unknown' ? '보낸 결과를 확인하지 못한 안내예요. 다시 보내지 않았어요.' : why === 'skip' ? '목록에서 뺀 안내예요. 보내지 않았어요.'
-    : why === 'blocked' ? '이 PC의 보낸 기록을 읽지 못했어요. 보내지 않았어요.' : '보낼 준비를 하지 못했어요. 보내지 않았어요.');
-  // The one confirmation before anything goes out, for all four buttons. It lists the rows that will go, each with
-  // small pictures of its pages and the fixed text that goes with them. 개인톡+학급 단체톡: 학급 단체톡 rows first, then 개인톡
-  // rows, and never the guardians' route. One row is one request. After a reply that is unknown, that did not come
-  // (0), a 401, a 5xx or a code of the teacher's own connection, the rows after it are not sent and are listed as
-  // 「보내지 않았어요」; a missing class room holds back only the 학급 단체톡 rows; a refusal for one recipient goes on.
-  function NoticeSendDialog(p) {
-    const ctx = p.ctx, D = ctx.D, what = NC_SEND_TITLE[p.d.what] ? p.d.what : 'both', parents = what === 'parents';
-    const record = typeof ctx.opts.noticeBegin === 'function' && typeof ctx.opts.noticeFinish === 'function';
-    // The server says what it can do (features of /v1/data/read); the record of a send is kept by the app itself.
-    // A confirmation reads the server's state of the notes again before it lists what will go (fresh).
-    const can = { cls: ncHas(D, NC_FLAG) && record, personal: ncHas(D, NC_PERSON_FLAG) && record, note: ncHas(D, NC_NOTE_FLAG) && record, fresh: true };
-    const [daily, setDaily] = useState(null), [step, setStep] = useState('compose'), [note, setNote] = useState(null), [result, setResult] = useState(null);
-    const [lays, setLays] = useState({}), [fonts, setFonts] = useState(0), [zoom, setZoom] = useState(null);
-    // The enlarged view of one row takes the dialog's place and its width; [닫기] comes back here. Nothing is sent by it.
-    useLayoutEffect(() => {
-      const box = ctx.dialogBox.current;
-      if (box) box.classList.toggle('att-dlg-nc', !!zoom);
-      return () => { if (box) box.classList.remove('att-dlg-nc'); };
-    }, [zoom]);
-    const zoomed = useRef(null);
-    useEffect(() => { if (!zoom && zoomed.current) { const el = ctx.dialogBox.current && ctx.dialogBox.current.querySelector('[data-row="' + zoomed.current + '"]'); zoomed.current = null; if (el) el.focus(); } }, [zoom]);
-    // compose -> sending (or saving) -> done. One send per screen: `attempted` never goes back.
-    const attempted = useRef(false), busy = useRef(false), chat = useChatStatus(ctx);
-    useEffect(() => {
-      let ended = false;
-      ncHold += 1;
-      Promise.resolve(document.fonts && document.fonts.ready).then(() => { if (!ended) setFonts(1); });
-      ncLoad(ctx, can).catch(error => { console.error(error); return ncNotes(null); }).then(found => { if (!ended && memo.gen === ctx.opts.generation) setDaily(found); });
-      return () => { ended = true; ncHold -= 1; ncClear(); };
-    }, []);
-    const ready = !!daily, B = ncBoard(D, daily), people = B.people, room = ncRoomWhy(chat), working = step === 'sending' || step === 'saving';
-    const heads = new Set(B.personal.filter(ncReady).flatMap(r => r.students.map(s => s.id))).size;
-    // off: why a whole block does not go this time (its rows are still shown).
-    const blocks = !ready ? [] : parents ? [{ kind: 'parents', head: B.resume ? '학부모 · 아직 받지 못한 학부모에게만 이어서' : '학부모 · 학부모 ' + people.count + '명에게 각각', rows: B.parents.filter(ncReady),
-        off: !can.cls ? NC_NO_SERVER : !people.count ? '학부모 Google 이메일이 있는 학생이 없어요.' : '' }]
-      : [what !== 'personal' ? { kind: 'class', head: '학급 단체톡', rows: B.cls.filter(ncReady), off: !can.cls ? NC_NO_SERVER : room ? room.text : '' } : null,
-        what !== 'class' ? { kind: 'personal', head: '개인톡 · 학생 ' + heads + '명', rows: B.personal.filter(ncReady), off: !can.personal ? NC_NO_SERVER_PERSON : '' } : null].filter(Boolean);
-    // PICK-SEND-01: a send of picked rows shows and sends those rows only. Each row is its own request, as always.
-    const only = Array.isArray(p.d.only) && p.d.only.length ? new Set(p.d.only) : null;
-    if (only) blocks.forEach(b => { b.rows = b.rows.filter(r => only.has(r.id)); if (b.kind === 'personal') b.head = '개인톡 · 학생 ' + new Set(b.rows.flatMap(r => r.students.map(s => s.id))).size + '명'; });
-    const all = blocks.flatMap(b => b.rows), goes = blocks.filter(b => !b.off).flatMap(b => b.rows);
-    const heading = only ? (parents ? '학부모에게' : NC_WORD[what]) + ' 고른 ' + all.length + '건 보내기' : NC_SEND_TITLE[what];
-    const drawing = step === 'compose' && ready, drawn = all.map(r => ncCardKey(ncCard(D, r))).join('\n');
-    useLayoutEffect(() => {
-      if (!drawing) return;
-      const made = {};
-      all.forEach(r => { try { made[r.id] = ncLayout(ncCard(D, r)); } catch (error) { console.error(error); } });
-      ncClear();
-      setLays(made);
-    }, [drawn, fonts, drawing]);
-    const live = () => memo.gen === ctx.opts.generation;
-    const back = (tone, words) => { setNote({ tone, text: words }); setStep('compose'); };
-    const noPicture = pic => (pic.tooTall ? '한 안내가 너무 길어 이미지 한 장에 담지 못했어요.' : pic.tooBig ? '이미지가 너무 커요.' : '이미지를 만들지 못했어요.') + ' 보내지 않았어요.';
-    const run = async (name, work) => {
-      if (attempted.current || busy.current || step !== 'compose') return;
-      busy.current = true; setNote(null); setStep(name);
-      try { ctx.set({ dialogBusy: true, dlgNotice: null }); await work(); }
-      catch (error) {
-        console.error(error);
-        if (!live()) return;
-        if (attempted.current) { setResult([{ row: null, tone: 'warn', text: '보낸 결과를 모두 확인하지 못했어요. 다시 보내지 말고 발송기록을 확인해 주세요.', more: [], rows: [] }]); setStep('done'); } else back('warn', NC_NOTHING);
-      } finally { busy.current = false; if (live()) ctx.set({ dialogBusy: false }); }
-    };
-    // One row, one request. This PC's record is written before the request leaves ("pending"), so a send whose answer
-    // never comes is known as unknown and is not sent again by itself (C7). The pictures are made right before, from
-    // this row's own card; a copy stays on this PC only (SENT-LOG-GROUP-01). No address is sent from here: the server finds each
-    // recipient in its own roster (개인톡: by the student ids of the row).
-    const sendRow = async row => {
-      const base = { row, more: [], rows: [] };
-      let asked = false;
-      try {
-        const card = ncCard(D, row), lay = ncLayout(card);
-        if (lay.groups.length > NC_MAX_PAGES) return { ...base, tone: 'warn', text: '이미지가 ' + lay.groups.length + '장이에요. 한 번에 ' + NC_MAX_PAGES + '장까지 보낼 수 있어요. 보내지 않았어요.' };
-        const pic = await ncPictures(ctx, lay.sizes);
-        if (!live()) return { ...base, tone: 'muted', text: NC_NOTHING, hold: 'all' };
-        if (!pic.images) return { ...base, tone: 'warn', text: noPicture(pic) };
-        const ids = row.kind === 'personal' ? row.students.map(s => s.id) : null, side = NC_ROW_SIDE[row.kind];
-        const keys = row.parts.map(x => x.note.key);
-        const begun = ids ? await ctx.opts.noticeBegin(keys, side, D.today, false, ids, row.sig) : await ctx.opts.noticeBegin(keys, side, D.today, row.resume === true);
-        if (!live()) return { ...base, tone: 'muted', text: NC_NOTHING, hold: 'all' };
-        if (!begun || !begun.request_id) return { ...base, tone: 'warn', text: ncRefusal(begun && begun.refused) };
-        attempted.current = true; asked = true;
-        // SENT-LOG-GROUP-01: the pictures of this request stay on this PC (once a request id; never uploaded, never
-        // logged), with the kind and title of each note, so the send log can show them after the note is gone.
-        // A picture that could not be saved never stops the send.
-        if (typeof ctx.opts.noticeImagesSave === 'function') {
-          try { await ctx.opts.noticeImagesSave(begun.request_id, pic.images, row.parts.map(x => ({ kind: x.note.headline ? x.note.headline.kind : '', title: x.note.title })), Number(D.year) || 0); }
-          catch (error) { console.error(error); }
-        }
-        const reply = await ctx.call(NC_ROW_ROUTE[row.kind], { year: D.year, requestId: begun.request_id, text: card.caption, images: pic.images, noteKeys: row.parts.map(x => x.note.serverKey),
-          expectedRoster: people.active.map(s => [s.id, s.version]), rosterScope: 'active',
-          ...(row.kind === 'parents' ? { expectedRecipients: people.count }
-            : ids ? { studentKeys: ids, expectedRecipients: ids.length } : { expectedClassSpace: D.doc.classSpace?.name || '' }) });
-        const far = row.kind === 'class' && reply.status === 200 && ((reply.body?.results || [])[0] || {}).phase === 'already-sent' ? await ncHeldElsewhere(ctx, row) : false;
-        const out = row.kind === 'class' ? ncOutcome(reply, pic.images.length, far) : row.kind === 'parents' ? ncGuardOutcome(reply) : ncPersonOutcome(reply, row);
-        // A record that could not be finished stays "pending" and is asked about later: what the teacher sees is the server's answer.
-        try { await ctx.opts.noticeFinish(keys, side, begun.request_id, out.outcome, out.counts || null, out.students || null); } catch (error) { console.error(error); }
-        const code = String(reply.body?.error || ''), first = (reply.body?.results || [])[0];
-        const hold = NC_STALE_CODES.includes(code) || NC_STALE_CODES.includes(reply.body?.stopped) || NC_STALE_CODES.includes(first?.code)
-          || ncLost(reply) || out.outcome === 'unknown' || reply.status === 0 || reply.status === 401 || NC_OWN_CODES.indexOf(code) >= 0
-          || NC_OWN_CODES.indexOf(String(reply.body?.stopped || '')) >= 0 || (row.kind === 'class' && first && NC_OWN_CODES.indexOf(first.code) >= 0) ? 'all' : code === 'CLASS_CHAT_MISSING' ? 'class' : '';
-        return { ...base, ...out, hold };
-      } catch (error) {
-        console.error(error);
-        return { ...base, tone: 'warn', text: asked ? (row.kind === 'class' ? NC_UNKNOWN : NC_GUARD_UNKNOWN) : NC_NOTHING, hold: 'all' };
-      }
-    };
-    const send = () => run('sending', async () => {
-      const results = [];
-      let hold = '';
-      for (const row of goes) {
-        if (hold === 'all' || (hold === 'class' && row.kind === 'class')) { results.push({ row, tone: 'muted', text: '보내지 않았어요.', more: [], rows: [], held: true }); continue; }
-        const one = await sendRow(row);
-        if (!live()) return;
-        results.push(one);
-        if (one.hold === 'all' || (one.hold && !hold)) hold = one.hold;
-      }
-      ncClear();
-      setResult(results); setStep('done');
-      ncTouch();
-      if (attempted.current) await ctx.read();
-    });
-    // 학부모에게, second action: the pictures saved where the teacher chooses (a school that reaches parents another
-    // way). One note at a time, as they would be sent.
-    const save = () => run('saving', async () => {
-      let saved = 0;
-      for (let i = 0; i < all.length; i++) {
-        const pic = await ncPictures(ctx, ncLayout(ncCard(D, all[i])).sizes);
-        if (!live()) return;
-        if (!pic.images) { back('warn', '이미지를 만들지 못했어요.' + (saved ? ' 앞의 ' + saved + '장은 저장했어요.' : '')); return; }
-        const out = await ctx.opts.saveCard(pic.images, ncDay(D.today) + ' 학부모 안내' + (all.length > 1 ? ' ' + (i + 1) : ''));
-        if (!live()) return;
-        if (!out || !out.saved) break;
-        saved += out.saved;
-      }
-      ncClear();
-      back(saved ? 'ok' : 'muted', saved ? '이미지 ' + saved + '장을 저장했어요.' : '저장하지 않았어요.');
-    });
-    if (step === 'done') {
-      const V = ncResultView(result);
-      return html`<h4 id="att-dlg-title">보낸 결과</h4>
-      <div class=${'att-notice att-nc-line att-' + V.tone} role="status">${V.head}</div>
-      ${V.lines.length ? html`<div class="att-results att-nc-res">${V.lines.map((l, k) => html`<div class="att-result att-ns-prob" key=${k}><span class="att-result-who">${l.who || '—'}</span>
-          <span class="att-ns-why">${l.why}</span><span class="att-result-st"><${Chip} tone=${l.chip[0]}>${l.chip[1]}</${Chip}></span></div>`)}</div>` : null}
-      ${V.unsure ? html`<p class="att-faint att-nc-warn">결과를 확인하지 못한 사람은 받았는지 홈의 [기본 설정 → 출결 업무에 필요한 Google 항목]에서 정해 주세요.</p>` : null}
-      ${(result || []).some(x => x.held) ? html`<p class="att-faint att-nc-warn">보내지 않은 안내는 목록에 그대로 있어요. 위 문제가 풀린 뒤 다시 보내 주세요.</p>` : null}
-      <${Foot}><${CancelBtn} ctx=${ctx} label="닫기" /></${Foot}>`;
-    }
-    // The server's state of the notes was not read for this confirmation: nothing that is open here is listed.
-    const unread = ready && daily.notes.some(n => n.unread === true);
-    const blocked = blocks.find(b => b.off && b.rows.length), big = goes.filter(r => lays[r.id] && lays[r.id].groups.length > NC_MAX_PAGES);
-    const why = ctx.roWhy() || (working ? { text: '안내를 준비하는 중이에요.', tone: 'muted' } : !ready ? { text: '확인 중…', tone: 'muted' } : null)
-      || (!goes.length ? { text: blocked ? blocked.off : unread ? NC_STATE_UNREAD : NC_EMPTY[what], tone: 'muted' } : null)
-      || (chat?.connected === false ? { text: T.PERM } : null)
-      || (goes.some(r => !lays[r.id]) ? { text: '이미지를 준비하는 중이에요.', tone: 'muted' } : null);
-    const saveWhy = (working ? { text: '안내를 준비하는 중이에요.', tone: 'muted' } : null) || (!all.length ? { text: NC_EMPTY.parents, tone: 'muted' } : null)
-      || (typeof ctx.opts.saveCard !== 'function' ? { text: '이 화면에서는 이미지를 저장할 수 없어요.', tone: 'muted' } : null) || (all.some(r => !lays[r.id]) ? { text: '이미지를 준비하는 중이에요.', tone: 'muted' } : null);
-    const meta = row => ncRowMeta(row);
-    const open = row => { if (!working) { zoomed.current = row.id; setZoom(row); } };
-    const onKey = (ev, row) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); open(row); } };
-    const thumbs = row => { const lay = lays[row.id], card = lay ? ncCard(D, row) : null, n = lay ? lay.groups.length : 0;
-      return lay ? html`${lay.groups.slice(0, NC_THUMBS).map((g, i) => html`<${NcFit} key=${i} k=${NC_THUMB_FIT} h=${lay.sizes[i] ? lay.sizes[i].h : 0}><${NcPage} cls=${card.cls} title=${card.title} items=${g} fonts=${lay.fonts} no=${i + 1} total=${n} /></${NcFit}>`)}
-        ${n > NC_THUMBS ? html`<span class="att-faint">${'+' + (n - NC_THUMBS)}</span>` : null}` : null; };
-    if (zoom && step === 'compose') return html`<${NoticeViewBody} ctx=${ctx} row=${zoom} onClose=${() => setZoom(null)} />`;
-    return html`<h4 id="att-dlg-title">${heading}</h4><${DlgNotice} ctx=${ctx} /><${ChatHealth} ctx=${ctx} problemsOnly=${true} classSend=${what === 'class' || what === 'both'} />
-      ${!ready ? html`<p class="att-muted">확인 중…</p>` : null}
-      ${ready && daily.failed ? html`<div class="att-notice att-nc-line att-warn" role="status">이 PC의 안내 기록을 읽지 못했어요.</div>` : null}
-      ${ready && daily.making ? html`<div class="att-notice att-nc-line att-muted" role="status">${'내용 요약정리를 만드는 중인 쪽지가 ' + daily.making + '개 있어요. 다 만들어지면 목록에 들어가요.'}</div>` : null}
-      ${note ? html`<div class=${'att-notice att-nc-line att-' + note.tone} role="status">${note.text}</div>` : null}
-      ${big.map(r => html`<div class="att-notice att-nc-line att-warn" role="status" key=${r.id}>${'「' + r.title + '」은 이미지가 ' + lays[r.id].groups.length + '장이에요. 한 번에 ' + NC_MAX_PAGES + '장까지 보낼 수 있어 이 안내는 보내지 않아요.'}</div>`)}
-      ${blocks.map(b => html`<div class="att-ns-blk" key=${b.kind}><div class="att-ns-bh">${b.head}</div>
-        ${b.off && b.rows.length ? html`<div class="att-ns-off">${'이번에는 보내지 않아요 · ' + b.off}</div>` : null}
-        ${b.rows.length ? b.rows.map(row => { const card = ncCard(D, row); return html`<div class=${'att-ns-r att-ns-go' + (b.off ? ' att-ns-dim' : '')} key=${row.id} data-row=${row.id} role="button" tabindex="0" aria-label=${row.title + ' 크게 보기'}
-              onClick=${() => open(row)} onKeyDown=${ev => onKey(ev, row)}>
-            <div class="att-ns-w"><b title=${row.title}>${row.title}</b><span class="att-ns-who">${meta(row)}</span></div>
-            <div class="att-ns-th">${thumbs(row)}</div></div>`; })
-          : html`<div class="att-ns-r att-ns-none">${unread ? NC_STATE_UNREAD : NC_EMPTY[b.kind]}</div>`}</div>`)}
-      ${parents && ready ? html`<details class="att-nc-more"><summary>${'받는 학부모 ' + people.count + '명'}</summary>
-          <div class="att-nc-wl">${people.active.map(s => html`<div class="att-nc-who" key=${s.id}><span>${s.label}</span><${Chip} tone=${ncMail(s) ? 'muted' : 'warn'}>${ncMail(s) ? '학부모 이메일 있음' : '학부모 이메일 없음'}</${Chip}></div>`)}</div></details>
-        ${people.none ? html`<div class="att-notice att-nc-line att-warn" role="status">${'학부모 이메일이 없는 학생 ' + people.none + '명은 받지 못해요.'}</div>` : null}` : null}
-      <${Foot}>${parents ? html`<${Btn} ctx=${ctx} cls="att-btn-quiet" why=${saveWhy} onClick=${save}>${step === 'saving' ? '저장하는 중' : '이미지 저장'}</${Btn}>` : null}
-        <${CancelBtn} ctx=${ctx} busy=${working} noFocus=${true} />
-        <${Btn} ctx=${ctx} cls="att-btn" why=${why} onClick=${send}>${step === 'sending' ? '보내는 중' : '보내기'}</${Btn}></${Foot}>`;
-  }
-  function ChatSendDialog(p) {
-    const ctx=p.ctx,d=p.d,[preview,setPreview]=useState(null),[error,setError]=useState(''),[running,setRunning]=useState(false),[result,setResult]=useState(null);
-    const attempted=useRef(false);
-    // A links send of 학생 and 학부모 cells together (owner 2026-11-17): the server takes one role per call, so each role
-    // is its own preview and its own send (own request ids), asked once here. A part that fails or is unknown is never
-    // sent again by itself (C7); a part not yet sent after a failure is reported as not sent.
-    const parts=d.mode==='links'?(d.parts||[{studentIds:d.studentIds||[],role:['student','guardian','both'].indexOf(d.role)>=0?d.role:'student'}]):[null];
-    useEffect(()=>{
-      let ended=false;
-      const base={year:ctx.D.year,mode:d.mode||'queue',...(d.ids?{ids:d.ids}:{}),...(d.channel?{channel:d.channel}:{}),...(d.resendOf?{resendOf:d.resendOf}:{}),
-        ...(d.personalText?{personalText:d.personalText}:{}),...(d.classText?{classText:d.classText}:{}),...(d.createGroup?{createGroup:true}:{}),...(d.mode==='greetings'&&d.links?{links:true}:{})};
-      Promise.all(parts.map(part=>ctx.call('/v1/data/chat/preview',part?{...base,ids:part.studentIds,rotate:d.rotate===true,linkRole:part.role}:base))).then(replies=>{
-        if(ended || memo.gen!==ctx.opts.generation)return;
-        const bad=replies.find(r=>r.status!==200);
-        if(bad){setError(chatError(bad));return;}
-        setPreview({previewTokens:replies.map(r=>r.body.previewToken),groups:replies.flatMap((r,i)=>(r.body.groups||[]).map(g=>({...g,partIndex:i,partRole:parts[i]&&parts[i].role}))),
-          excluded:replies.flatMap(r=>r.body.excluded||[])});
-      });
-      return ()=>{ended=true;};
-    },[]);
-    const send=async()=>{
-      if(attempted.current || running || !preview?.groups?.length || result)return;
-      attempted.current=true;
-      setRunning(true);
-      try{
-        ctx.set({dialogBusy:true});
-        const { results, failed } = await window.TMAttCore.sendPreviewParts(preview.previewTokens, preview.groups, async previewToken => {
-          const reply = await ctx.call('/v1/data/chat/send', { previewToken });
-          return memo.gen === ctx.opts.generation ? reply : null;
-        });
-        if (memo.gen !== ctx.opts.generation) return;
-        if (failed) setError(chatError(failed));
-        else if(d.fromSel)ctx.set({sel:new Set(),anchor:null});
-        setResult({results});
-        await ctx.read();
-      }finally{if(memo.gen===ctx.opts.generation){ctx.set({dialogBusy:false});setRunning(false);}}
-    };
-    const groups=preview?.groups||[];
-    const links=d.mode==='links', afterLinks=groups.filter(x=>x.afterGreeting);
-    const nOf=role=>groups.filter(x=>!x.afterGreeting&&x.partRole===role).length;
-    const whoLinks=!links?'':d.parts?['student','guardian'].filter(nOf).map(r=>ROLE_WORD[r]+' '+nOf(r)+'명').join(' · ')||'고른 사람':d.role==='guardian'?`학부모 ${groups.length}명`:d.role==='both'?`학생·학부모 ${groups.length}명`:`학생 ${groups.length}명`;
-    const title=result?'보낸 결과':links&&d.rotate&&d.parts?`${whoLinks}의 링크를 새로 만들까요?`:links&&d.rotate?`${d.label?d.label+(d.role==='guardian'?' 학생 학부모':d.role==='both'?' 학생과 학부모':' 학생'):'고른 사람'}의 링크를 새로 만들까요?`:links?`${whoLinks}에게 결석 신고 링크를 보낼까요?`:d.resendOf?'다시 보낼까요?':d.mode==='reminders'?`학생 ${new Set(groups.map(x=>x.target)).size}명${groups.some(x=>x.ids)?' ('+groups.reduce((a,x)=>a+(x.ids||[]).length,0)+'줄)':''}에게 미제출 서류 독려 개인톡을 보낼까요?`:'보낼까요?';
-    return html`<h4 id="att-dlg-title">${title}</h4><${DlgNotice} ctx=${ctx}/><${ChatHealth} ctx=${ctx} problemsOnly=${true} classSend=${d.mode==='queue'?d.channel!=='personal':false}/>
-      ${links&&!result?html`${d.rotate?html`<p>지금 쓰는 주소는 바로 쓸 수 없게 돼요.</p>`:null}<p>보낸 메시지는 되돌릴 수 없어요.</p>`:null}
-      ${error?html`<p class="att-warn">${error}</p>`:!preview?html`<p>확인 중…</p>`:null}
-      ${!result && d.skipped?.length ? html`<div class="att-ov-list">${d.skipped.map((x,i)=>html`<p class="att-muted" key=${i}>${x.target + ' · ' + x.why}</p>`)}</div>` : null}
-      ${!result && preview?.excluded?.length ? preview.excluded.map(x=>html`<p class="att-muted">${(x.target||'') + ' · ' + (EXCLUDED_WHY[x.reason] || '보내지 않아요')}</p>`) : null}
-      ${preview && !groups.length && !preview.excluded?.length ? html`<p class="att-muted">보낼 메시지가 없어요. 이미 보냈거나 보내는 중인 줄은 빼요.</p>` : null}
-      ${!result?groups.filter(x=>!x.afterGreeting).map(x=>html`<section class="att-message"><b>${spaceLabel(x.target)}</b>${d.mode==='reminders'?html`<p class="att-faint">${remHistory(ctx, x.ids)}</p>`:null}<pre class="att-message-text">${x.text}</pre></section>`):null}
-      ${!result&&afterLinks.length?html`<section class="att-message"><b>${'결석 신고 링크 · 학생 '+afterLinks.length+'명'}</b><pre class="att-message-text">${afterLinks[0].text}</pre></section>`:null}
-      ${result?html`<${SendResults} results=${result.results||[]} greetings=${d.mode==='greetings'} links=${links}/>`:null}
-      <${Foot}><${CancelBtn} ctx=${ctx} busy=${running} label=${result?'닫기':'취소'}/>${!result?html`<${Btn} ctx=${ctx} cls="att-btn" why=${ctx.roWhy() || (running?{text:'보내는 중'}:!groups.length?{text:error || (preview?'보낼 메시지가 없어요':'확인 중…')}:null)} onClick=${send}>${running?'보내는 중':'보내기'}</${Btn}>`:null}</${Foot}>`;
-  }
-  // 보낸 결과 (2026-11-12 owner): a count line, then one row per recipient with a coloured result chip.
-  function sendResultLine(x, greetings, links) {
-    const why = ['CHAT_RATE_LIMITED', 'TEACHER_RATE_LIMIT', 'CHAT_NOT_CONNECTED', 'GOOGLE_PERMISSION_REQUIRED', 'PREVIEW_CHANGED', 'STALE', 'YEAR_READ_ONLY'].includes(x.code)
-      ? chatError({ body: { error: x.code } }) : '';
-    if (x.phase === 'CLAIMED') return ['muted', '보내는 중'];
-    if (x.phase === 'not-attempted' || (!x.phase && x.code === 'TEACHER_RATE_LIMIT')) return ['muted', '아직 보내지 않음', why];
-    if (x.phase === 'released') return ['muted', '보내지 않음', why || '다시 보낼 수 있어요.'];
-    if (greetings) return greetResultLine(x);
-    if (x.phase === 'CONFIRMED_RESULT') return ['ok', '보냄'];
-    // A guardian outside the teacher's Workspace (owner 2026-11-16): nothing delivered, never retried (C7).
-    if (x.phase === 'CONFIRMED_REJECTED' && x.role === 'guardian') return ['warn', 'Chat 불가', 'Google이 받지 않았어요. [링크 복사·QR 코드]로 보내 주세요.'];
-    if (x.phase === 'CONFIRMED_REJECTED') return ['warn', '보내지 못함', sendErrorText(x.code)];
-    return ['warn', '결과 확인 필요', links ? '' : '학생이 받았는지 확인하지 못했어요. 홈의 [기본 설정 → 출결 업무에 필요한 Google 항목]에서 확인해 주세요.'];
-  }
-  function SendResults(p) {
-    const lines = p.results.map(x => ({ x, r: sendResultLine(x, p.greetings, p.links) }));
-    const head = window.TMAttCore.sendSummary(p.results);
-    return html`<div class="att-results">${head ? html`<div class="att-results-h">${head}</div>` : null}
-      ${lines.map((l, i) => html`<div class="att-result" key=${i}><span class="att-result-who">${l.x.label ? spaceLabel(l.x.label) : '—'}${p.greetings ? html`<span class="att-faint">${l.x.kind === 'chat-link' ? ' · 결석 신고 링크' : ' · 인사'}</span>` : null}</span>
-        <span class="att-result-st"><${Chip} tone=${l.r[0]}>${l.r[1]}</${Chip}>${l.r[2] ? html`<small>${l.r[2]}</small>` : null}</span></div>`)}</div>`;
-  }
-  // One result line of the greeting flow: green only for a confirmed send; grey for a link held back
-  // because its greeting was not confirmed; amber where the teacher has to act (C7: nothing resent).
-  function greetResultLine(x) {
-    if (x.phase === 'CONFIRMED_RESULT') return ['ok', '보냄'];
-    if (x.phase === 'CONFIRMED_REJECTED') return ['warn', '보내지 못함'];
-    if (x.phase === 'skipped') return ['muted', '인사가 확인되지 않아 보내지 않음'];
-    return ['warn', '결과 확인 필요'];
-  }
-  function ChatDecisionDialog(p) {
+  // LINK-QR-ZIP-01: one link as a PNG (600 px wide on white: the line that names whose link it is, then the code). The
+  // drawing is shared/qr-card.js since PHONE-LINK-SHARE-01 (owner 2026-12-18): the phone app's [보내기] makes the same
+  // picture. Only the 학부모 알림장 window's page loads that file (the link screen is there).
+  const { png: qrPng, fileSafe } = window.TMQrCard || {};
+
+  // A write to Google whose result nobody knows (a 출결 신고서, a Tasks item): the teacher says whether it is there, and the
+  // program never tries it again by itself (C7).
+  function EffectDecisionDialog(p) {
     const ctx=p.ctx,[answer,setAnswer]=useState(null),[error,setError]=useState(''),[running,setRunning]=useState(false);
-    useEffect(()=>{let ended=false;ctx.call('/v1/data/read',{year:ctx.D.year}).then(r=>{if(!ended && memo.gen===ctx.opts.generation){if(r.status===200)setAnswer(r.body);else setError(chatError(r));}});return()=>{ended=true;};},[]);
+    useEffect(()=>{let ended=false;ctx.call('/v1/data/read',{year:ctx.D.year}).then(r=>{if(!ended && memo.gen===ctx.opts.generation){if(r.status===200)setAnswer(r.body);else setError(decideError(r));}});return()=>{ended=true;};},[]);
     const effect=answer?.effects?.find(x=>x.id===p.d.effectId);
     const ready=effect && (effect.phase==='NEEDS_DECISION'||(effect.phase==='DISPATCHED_OR_UNKNOWN' && Date.parse(answer.serverNow)-Date.parse(effect.admittedAt)>=UNKNOWN_AFTER_MS));
     const decide=async choice=>{
@@ -6523,33 +5004,28 @@
       setRunning(true);
       try{
         ctx.set({dialogBusy:true});
-        const versions=effect.targetRefs.map(ref=>{const parts=ref.split('/'), col=parts.at(-2),id=parts.at(-1);return (answer[col]||[]).find(x=>x.id===id||((col==='studentLinks'||col==='guardianLinks')&&x.studentId===id))?.version;});
+        const versions=effect.targetRefs.map(ref=>{const parts=ref.split('/'), col=parts.at(-2),id=parts.at(-1);return (answer[col]||[]).find(x=>x.id===id)?.version;});
         const reply=await ctx.call('/v1/data/effects/'+effect.id+'/decide',{year:answer.year,choice,versions});
         if(memo.gen!==ctx.opts.generation)return;
-        if(reply.status===200){ctx.closeDialogNow();await ctx.read();}else setError(chatError(reply));
+        if(reply.status===200){ctx.closeDialogNow();await ctx.read();}else setError(decideError(reply));
       }finally{if(memo.gen===ctx.opts.generation){ctx.set({dialogBusy:false});setRunning(false);}}
     };
-    return html`<h4 id="att-dlg-title">전달됐는지 모르는 메시지</h4><p>${effect?unknownLine({kind:effect.kind,label:effect.label,refs:effect.targetRefs,at:effect.admittedAt||effect.updatedAt},prepare(answer)):'확인 중…'}</p>
+    return html`<h4 id="att-dlg-title">결과를 확인하지 못한 작업</h4><p>${effect?unknownLine({kind:effect.kind,label:spaceLabel(effect.label),at:effect.admittedAt||effect.updatedAt}):'확인 중…'}</p>
+      <p class="att-muted">Google에서 직접 확인한 뒤 골라 주세요. 프로그램이 다시 시도하지 않아요.</p>
       ${error?html`<p class="att-warn">${error}</p>`:null}<${Foot}><${CancelBtn} ctx=${ctx} busy=${running}/>
-      <${Btn} ctx=${ctx} cls="att-btn-quiet" why=${!ready||running?{text:'확인 중…'}:null} onClick=${()=>decide('sent')}>받았어요</${Btn}>
-      <${Btn} ctx=${ctx} cls="att-btn" why=${!ready||running?{text:'확인 중…'}:null} onClick=${()=>decide('not-sent')}>${ctx.D.readOnly?'받지 못했어요':'받지 못했어요 · 다시 보낼 목록에 넣기'}</${Btn}></${Foot}>`;
+      <${Btn} ctx=${ctx} cls="att-btn-quiet" why=${!ready||running?{text:'확인 중…'}:null} onClick=${()=>decide('sent')}>${effect&&effect.kind==='task'?'추가돼 있어요':'만들어져 있어요'}</${Btn}>
+      <${Btn} ctx=${ctx} cls="att-btn" why=${!ready||running?{text:'확인 중…'}:null} onClick=${()=>decide('not-sent')}>${effect&&effect.kind==='task'?'추가되지 않았어요':'만들어지지 않았어요'}</${Btn}></${Foot}>`;
   }
-  function WelcomeDialog(p) {
-    const ctx=p.ctx,[personal,setPersonal]=useState(''),[group,setGroup]=useState('');
-    useEffect(()=>{let ended=false;ctx.call('/v1/data/greetings',{year:ctx.D.year}).then(r=>{if(!ended && r.status===200){setPersonal(r.body.defaults.personal);setGroup(r.body.defaults.class);}});return()=>{ended=true;};},[]);
-    return html`<h4 id="att-dlg-title">환영 인사 보내면서 Google Chat 대화 상대로 연결하기</h4><p>학생들에게 첫 인사를 보내면 Google Chat으로 연락할 수 있어요.</p><${ChatHealth} ctx=${ctx}/>
-      <div class="att-message-grid"><label class="att-fld">학생 각자에게 (1:1)<textarea rows="8" value=${personal} onInput=${ev=>setPersonal(ev.target.value)}/></label>
-      <label class="att-fld">학급 단체톡<textarea rows="8" value=${group} onInput=${ev=>setGroup(ev.target.value)}/></label></div><p>학생·학부모 명단의 이메일이 틀리면 그 학생에게는 가지 않아요.</p><p>인사와 함께 결석 신고 링크도 1:1로 보내요.</p>
-      <${Foot}><${CancelBtn} ctx=${ctx}/><${Btn} ctx=${ctx} cls="att-btn" why=${!personal.trim()||!group.trim()?{text:'확인 중…'}:ctx.roWhy()} onClick=${()=>ctx.openDialog({kind:'chat-send',mode:'greetings',links:true,personalText:personal,classText:group,createGroup:!p.d.ids,...(p.d.ids?{ids:p.d.ids,channel:'personal'}:{})})}>미리보기</${Btn}></${Foot}>`;
-  }
-  // The rows of the 예전에 글로 만든 메시지 card, deleted on the server after one confirmation (NOTICE-TAB-01: text rows
-  // are no longer added, changed or sent from this window).
+  // PARENT-NOTICE-04: the screens of the 학부모 알림장 window (family.js; only its page loads that file). They draw with the
+  // frame's own parts, so a button, a chip, a menu and a popup are the same as on every other screen.
+  const FAMILY = window.TMFamily ? window.TMFamily.make({ html, useState, useEffect, useLayoutEffect, useRef, Btn, Chip, MoreMenu, Pager, Foot, CancelBtn, NoticeSlot, DlgNotice, AiMark, NC: window.TMNoticeCard.make({ html, render, cssLinked: !!WEB }), atLong, hint }) : null;
   function mount(container, options) {
     const opts = Object.assign({}, options, { controller: {}, mountId: ++memo.mountSeq, generation: memo.gen });
+    neisOn = typeof opts.neisAuto === 'function' && !!window.TMNeisAuto;
     uiEvent(opts, 'mount');
     container.textContent = '';
     render(html`<${TopBoundary} opts=${opts}><${App} opts=${opts} /></${TopBoundary}>`, container);
-    return { read() { opts.controller.current?.read?.(); }, close() { opts.controller.current?.close?.(); }, jump(tab) { opts.controller.current?.jump?.(tab); }, welcome() { opts.controller.current?.welcome?.(); }, canLeave() { return !opts.controller.current || opts.controller.current.canLeave(); }, hasDialog() { return !!opts.controller.current?.hasDialog(); }, unmount() { uiEvent(opts, 'unmount'); render(null, container); container.textContent = ''; } };
+    return { read() { opts.controller.current?.read?.(); }, close() { opts.controller.current?.close?.(); }, jump(tab) { opts.controller.current?.jump?.(tab); }, welcome() { opts.controller.current?.welcome?.(); }, canLeave() { return !opts.controller.current || opts.controller.current.canLeave(); }, hasDialog() { return !!opts.controller.current?.hasDialog(); }, back() { return !!opts.controller.current?.back?.(); }, unmount() { uiEvent(opts, 'unmount'); render(null, container); container.textContent = ''; } };
   }
   return { mount, connectWork, forget };
  }

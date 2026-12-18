@@ -187,21 +187,13 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .success-next b { display:block; font-size:13px; }
 .success-next span { display:block; margin-top:4px; color:var(--tm-sub); font-size:12px; line-height:1.5; }
 
-/* 학생 Google Chat 사전 준비 */
 .student-title-line { display:block; }
 .student-title-line code { white-space:nowrap; }
 .student-lede { max-width:760px; line-height:1.62; }
-.chat-checks { margin-top:24px; border-top:1px solid var(--tm-line); }
-.chat-row { display:grid; grid-template-columns:30px minmax(0,1fr); gap:13px;
-  padding:15px 2px; border-bottom:1px solid var(--tm-line); }
+
 .check-ring { display:grid; width:26px; height:26px; place-items:center; border:1px solid var(--tm-green);
   border-radius:50%; color:var(--tm-green-text); background:var(--tm-green-soft); font-size:12px; font-weight:900; }
-.chat-row b { display:block; font-size:14px; word-break:keep-all; overflow-wrap:anywhere; }
-.chat-row span span { display:block; margin-top:3px; color:var(--tm-sub); font-size:13px;
-  line-height:1.55; overflow-wrap:anywhere; }
-.chat-boundary { margin-top:18px; padding:14px 16px; border-left:3px solid var(--tm-blue);
-  color:var(--tm-sub); background:var(--tm-surface); font-size:13px; line-height:1.6; }
-.chat-boundary b { color:var(--tm-ink); }
+
 .student-links { display:flex; align-items:center; justify-content:flex-end; gap:10px; margin-top:18px; }
 
 /* 내 정보 — 담임 학년·반 고정 행 */
@@ -862,49 +854,18 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .svc-subrow .nameblock { flex:1; min-width:0; }
 .svc-subrow .nameblock b { display:block; font-size:13.5px; font-weight:700; color:var(--tm-ink); }
 .svc-subrow .nameblock small { display:block; font-size:12px; color:var(--tm-faint); line-height:1.5; }
-.svc-subrow input[name="class-space-name"] { width:180px; border:1.5px solid var(--tm-line);
-  border-radius:9px; padding:7px 10px; font-size:13px; font-family:inherit; outline:none; }
-.svc-subrow input[name="class-space-name"]:focus { border-color:var(--tm-blue); }
+
 .svc-subrow select { font-family:inherit; font-size:13px; padding:6px 9px;
   border:1.5px solid var(--tm-line); border-radius:9px; }
-.class-space-actions { margin-top:0; margin-left:auto; }
-.svc-subrow.chat-space-existing { display:grid; grid-template-columns:minmax(0,1fr) auto;
-  column-gap:10px; row-gap:6px; }
-.chat-space-existing > .nameblock small { word-break:keep-all; overflow-wrap:normal; }
-.chat-space-controls { grid-column:2; margin-top:0; }
-.chat-space-reload-status { display:inline-flex; align-items:center; gap:11px; flex:none; }
-.svc-subrow [data-action="class-space-reload"] { padding:0 9px; flex:none; }
-.chat-space-status { color:var(--tm-green-text); font-size:12.5px; font-weight:700; white-space:nowrap; flex:none; }
-.chat-space-status.warn { color:var(--tm-amber-text); }
-.chat-space-status.muted { color:var(--tm-faint); }
-.class-space-section { display:block; }
-.class-space-section > .first-setup-head { align-items:flex-start; }
+
 /* 2026-09-30: one text line (~20px) between the 학급 단톡방 title and the dropdown; the 36px head already leaves it. */
-.class-space-section > .chat-space-existing { margin-top:0; }
-.class-space-section > .chat-space-existing select { width:100%; }
-.class-space-section > .attendance-picture-guide { margin:14px 0 0; }
+
 .attendance-management .first-setup-subrow,
 .attendance-management .student-roster-subrow { min-height:60px; box-sizing:border-box; }
 .attendance-management .first-setup-head { min-height:36px; }
-.class-space-section > .svc-subrow { padding:8px 0; border:0; }
-.class-space-section .problem-panel { margin:12px 0 0; }
-.class-space-section .chat-space-status { width:64px; text-align:right; }
+
 /* The long class-room button sits on the right and may wrap (CLASS-GROUP-01, 2026-10-30). */
-.class-space-section > .first-setup-head > .chat-space-reload-status { flex:0 1 auto; min-width:0; justify-content:flex-end; }
-.class-space-section > .first-setup-head > b { flex:none; white-space:nowrap; }
-.class-space-section .btn-tonal[data-action="class-space-group-create"] { white-space:normal; flex-shrink:1; min-width:0;
-  height:auto; max-height:none; min-height:var(--tm-btn-h); padding:6px var(--tm-btn-px); text-align:center; }
-.class-space-section .class-space-actions { justify-content:flex-end; flex-wrap:wrap; }
-.class-space-section select { max-width:100%; }
-.chat-new-space-guide { grid-column:1 / -1; margin-top:0; margin-left:auto; }
-.chat-new-space-guide small { color:var(--tm-faint); font-size:12px; line-height:1.45;
-  text-align:right; }
-@media (max-width:420px) {
-  .svc-subrow.chat-space-existing { grid-template-columns:1fr; }
-  .chat-space-controls, .chat-new-space-guide { grid-column:1; margin-left:0; }
-  .chat-space-controls { justify-content:flex-start; flex-wrap:wrap; }
-  .chat-new-space-guide small { text-align:left; }
-}
+
 .service-logo { width:24px; height:24px; flex:none; object-fit:contain; }
 .attendance-service .nameblock { flex:1; min-width:0; }
 /* 출결 탭 상태 셀 — 글자 색만, 모든 줄 같은 폭, 맨 오른쪽 (2026-07-31 설계) */
@@ -927,7 +888,7 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .ready-hero span:last-child { color:var(--tm-sub); font-size:12.5px; }
 .attendance-action { display:flex; justify-content:flex-end; gap:8px; margin-top:14px; }
 /* First setup and student preparation share their parent service's border. */
-.first-setup-subrow,.student-roster-subrow,.student-chat-guide { display:block; }
+.first-setup-subrow,.student-roster-subrow { display:block; }
 .first-setup-subrow,.student-roster-subrow { background:#fff; }
 .first-setup-head { display:flex; align-items:center; justify-content:space-between; gap:12px; }
 .first-setup-head b { font-size:13px; color:var(--tm-ink); }
@@ -954,26 +915,7 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .attendance-selection-dialog { width:min(680px,calc(100vw - 32px)); }
 .attendance-selection-dialog select { width:100%; min-width:0; max-width:100%; }
 .attendance-selection-dialog .attendance-update-dialog-actions { flex-wrap:wrap; }
-/* 학생과 Chat 처음 연결하기 (2026-10-29) */
-.student-chat-dialog { max-height:calc(100vh - 32px); overflow:auto; box-sizing:border-box; }
-.class-chat-start-dialog { width:min(820px,calc(100vw - 32px)); }
-.class-chat-start-panes { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
-.class-chat-start-pane { display:flex; flex-direction:column; gap:6px; min-width:0; }
-.class-chat-start-dialog p.attendance-update-dialog-note { margin:10px 0 20px; }
-@media (max-width:640px) { .class-chat-start-panes { grid-template-columns:1fr; } }
-.class-chat-start-dialog .btn.class-chat-start-send { white-space:normal; flex-shrink:1; min-width:0; max-width:100%; text-align:center;
-  height:auto; max-height:none; min-height:var(--tm-btn-h); padding:6px var(--tm-btn-px); }
-.class-chat-start-result { margin:6px 0; font-size:13.5px; line-height:1.6; }
-.class-chat-start-result.ok { color:var(--tm-green-text); font-weight:600; }
-.class-chat-start-result.warn { color:var(--tm-amber-text); font-weight:600; }
-.student-chat-dialog textarea { width:100%; box-sizing:border-box; font-family:inherit; font-size:13.5px; line-height:1.6;
-  padding:9px 11px; border:1.5px solid var(--tm-line); border-radius:10px; resize:vertical; }
-.student-chat-dialog textarea:focus { outline:none; border-color:var(--tm-blue); }
-.student-chat-list { list-style:none; margin:0 0 14px; padding:0; max-height:220px; overflow:auto; font-size:13px; color:var(--tm-ink); }
-.student-chat-list li { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:6px 10px;
-  padding:5px 0; border-bottom:1px solid var(--tm-line); }
-.student-chat-list li small { flex-basis:100%; color:var(--tm-faint); }
-.student-chat-connect .svc-status { white-space:nowrap; }
+
 .attendance-connection-dialog { width:min(760px,calc(100vw - 32px)); max-height:calc(100vh - 32px); overflow:auto; display:flex; flex-direction:column; box-sizing:border-box; }
 .attendance-connection-dialog > h3,.attendance-connection-dialog > p { flex:none; }
 .attendance-picker-scroll { min-height:0; overflow:auto; overscroll-behavior:contain; padding:2px; }
@@ -1009,11 +951,7 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 .attendance-picture-guide { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-start; gap:5px 12px; }
 .attendance-picture-guide .text-link { padding:0; min-height:30px; font-size:13px; }
 .attendance-picture-guide small { font-size:12px; color:var(--tm-faint); }
-.attendance-chat-guide-dialog { padding:0; border:1px solid var(--tm-line); border-radius:16px; width:min(1120px,94vw); max-width:94vw; height:92vh; max-height:92vh; overflow:hidden; background:#fff; }
-.attendance-chat-guide-dialog::backdrop { background:rgba(15,23,42,.55); }
-.attendance-chat-guide-dialog > header { height:58px; display:flex; align-items:center; justify-content:space-between; gap:16px; padding:12px 18px; border-bottom:1px solid var(--tm-line); }
-.attendance-chat-guide-dialog > header strong { font-size:14px; }
-.attendance-chat-guide-dialog > iframe { display:block; border:0; width:100%; height:calc(100% - 58px); }
+
 .guide-box { width:min(760px,94vw); max-height:88vh; overflow:auto; background:#fff; border:1px solid var(--tm-line); border-radius:16px; padding:18px 20px 20px; box-shadow:0 24px 64px rgba(15,23,42,.28); }
 .guide-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:12px; }
 .guide-head b { font-size:16px; }
@@ -1061,16 +999,62 @@ h1, .sub { word-break:keep-all; overflow-wrap:anywhere; }
 #ai-section .ai-notes-row .sheet-guide { margin:10px 0 0; }
 .ai-view { display:inline-flex; align-items:center; gap:4px; flex:none; font-size:13px; color:var(--tm-ink2); white-space:nowrap; }
 .ai-key-acts { display:flex; justify-content:flex-end; align-items:center; flex-wrap:wrap; gap:8px; margin-top:8px; }
+/* AI 연결 (owner 2026-12-16, mockup prototype-2026-12-16-ai-key-layout.html): three choice cards, always all drawn.
+   The chosen card has the blue border, the others are dimmed and still pressable. Tokens only; buttons are the grey
+   ones of a white card (BTN-SURFACE-01) in the one button size (BTN-SIZE-01). A title, a row name and a chip never
+   go to a second line (NO-WRAP-01); the explaining lines wrap. */
+.ai-opts { display:flex; flex-direction:column; gap:12px; }
+.ai-opt { min-width:0; padding:14px 16px; background:var(--tm-white); border:1.5px solid var(--tm-line); border-radius:14px; }
+.ai-opt.ai-on { border-color:var(--tm-blue); box-shadow:0 0 0 3px var(--tm-blue-soft); }
+.ai-opt.ai-off { opacity:.55; cursor:pointer; }
+.ai-opt.ai-off:hover { opacity:.8; }
+.ai-opt-head { display:flex; align-items:center; gap:10px; min-width:0; }
+.ai-opt-ttl { flex:1 1 auto; min-width:0; display:flex; align-items:center; gap:10px; font-size:15px; font-weight:700; color:var(--tm-ink);
+  white-space:nowrap; cursor:pointer; }
+.ai-opt-ttl > input { flex:none; width:16px; height:16px; margin:0; accent-color:var(--tm-blue); cursor:pointer; }
+.ai-opt-name { flex:0 0 auto; }
+.ai-opt-pre { flex:0 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; font-size:13px; font-weight:600; color:var(--tm-sub); }
+.ai-opt-bar { flex:none; width:1px; height:16px; background:var(--tm-frame); }
+.ai-opt-ttl small { flex:0 1 auto; min-width:0; margin-left:auto; overflow:hidden; text-overflow:ellipsis; font-size:12px; font-weight:500; color:var(--tm-sub); }
+.ai-opt-rows { display:grid; grid-template-columns:minmax(0, 150px) minmax(0, 1fr); column-gap:8px; row-gap:10px; align-items:center; margin-top:12px; }
+/* The two ways of the free card are named by whole sentences: their name column is as wide as the longer one. */
+.ai-free-rows { grid-template-columns:minmax(0, 230px) minmax(0, 1fr); }
+.ai-opt-k { min-width:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; font-size:13px; font-weight:600; color:var(--tm-ink2); }
+.ai-opt-v { min-width:0; }
+.ai-opt-v .field select { width:100%; min-width:0; max-width:100%; text-overflow:ellipsis; }
+.ai-opt-line { margin:6px 0 0; font-size:12.5px; line-height:1.5; color:var(--tm-sub); word-break:keep-all; }
+.ai-opt-line.ai-warn { color:var(--tm-amber-text); }
+.ai-opt > .ai-opt-line { margin-top:10px; }
+/* The free card's one state row: a chip, one line and, while the app works, [취소] at the right end. */
+.ai-opt-state { display:flex; align-items:center; gap:8px; min-width:0; margin-top:12px; padding-top:10px; border-top:1px solid var(--tm-line); }
+.ai-opt-state .badge, .ai-opt-state .btn-tonal { flex:none; }
+.ai-opt-state .ai-opt-line { flex:1 1 auto; min-width:0; margin:0; }
+/* The sign-in state and its one button; the saved key as dots and its last four characters. */
+.ai-st-line, .ai-free-act { display:flex; align-items:center; gap:8px; min-width:0; }
+.ai-st-line .btn-tonal, .ai-free-act .btn-tonal { flex:none; }
+.ai-st { flex:1 1 auto; min-width:0; padding:7px 12px; border-radius:10px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
+  font-size:13px; font-weight:600; background:var(--tm-fill); color:var(--tm-ink2); }
+.ai-st.g { background:var(--tm-green-soft); color:var(--tm-green-text); }
+.ai-st.y { background:var(--tm-amber-soft); color:var(--tm-amber-text); }
+.ai-key-mask { height:36px; padding:0 12px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; line-height:34px; letter-spacing:1px;
+  font-family:Consolas, monospace; font-size:13px; color:var(--tm-ink2); background:var(--tm-fill); border:1px solid var(--tm-frame); border-radius:11px; }
+.ai-free-rows .ai-key-btns { min-height:46px; }
+.ai-legacy { margin-top:12px; }
+/* A wide window: one name column for every card, as wide as the free card's sentences. */
+@container tm-ai-opts (min-width:640px) {
+  .ai-opt-rows { grid-template-columns:minmax(0, 230px) minmax(0, 1fr); }
+}
+/* A narrow card: the row name goes above its controls (nothing is hidden). */
+@container tm-ai-opts (max-width:470px) {
+  .ai-opt-rows { grid-template-columns:minmax(0, 1fr); row-gap:6px; }
+  .ai-opt-rows > .ai-opt-v { margin-bottom:6px; }
+}
+.ai-opts { container:tm-ai-opts / inline-size; }
 /* The row names of the AI tables (AI 모델, 설치 · 로그인, 자동 업데이트) stay on one line. */
 #ai-section .form-table th { white-space:nowrap; }
 /* A long model name (Antigravity) must not widen the table past the window: the select takes the
    cell's width and cuts its words instead; the list that opens still shows the whole name. */
 #ai-section .form-table .field select { width:100%; min-width:0; max-width:100%; text-overflow:ellipsis; }
-/* AI-ONE-CARD-01 (owner 2026-12-01): one line. The status chips sit at the left next to the row name and take the
-   free width, so 로그인하러 가기 · 취소 stay at the same place at the right whatever the chips say. */
-.ai-cli-status { margin-top:0; flex-wrap:nowrap; justify-content:flex-start; }
-.ai-cli-state { flex:1 1 auto; min-width:0; text-align:left; }
-.ai-cli-status .btn-tonal { flex:none; }
 .ai-key-note { display:block; margin-top:8px; font-size:12.5px; line-height:1.5; color:var(--tm-faint); word-break:keep-all; }
 .model-field { position:relative; }
 .model-line { display:flex; align-items:center; gap:8px; }
@@ -1166,17 +1150,16 @@ body.win-open { overflow:hidden; }
 
 /* Roster entry uses the existing timetable window. */
 .roster-scroll { overflow:auto; max-height:440px; border:1px solid var(--tm-line); border-radius:10px; }
-.roster-table { width:100%; min-width:760px; table-layout:fixed; }
+.roster-table { width:100%; min-width:420px; table-layout:fixed; }
 .roster-table th { position:sticky; top:0; z-index:1; background:var(--tm-surface,#f7f8fa); text-align:left; padding:10px 12px; }
 .roster-table td { padding:0; border-top:1px solid var(--tm-line); }
 .roster-table th+th,.roster-table td+td { border-left:1px solid var(--tm-line); }
 .roster-table th:first-child,.roster-table td:first-child { width:65px; }
-.roster-table th:nth-child(2) { width:130px; }
+/* 번호 / 이름 / 학적 / 학부모 (PHONE-GONE-01, owner 2026-12-01: no phone columns; GCHAT-REMOVE-01, owner 2026-12-17
+   「이메일 칸도 없애」: no email columns). The name takes the rest. Every column has the same 1px line (owner 2026-12-01,
+   「그냥, 가운데 굵은 줄 없애라」, replaces the line of 4eb67753). */
+.roster-table th:nth-child(3) { width:130px; }
 .roster-table th:nth-child(4) { width:110px; }
-/* 번호 / 이름 / 이메일 / 학적 / 학부모 / 학부모 Google 이메일 (PHONE-GONE-01, owner 2026-12-01: no phone columns).
-   The relation is narrow and the two emails share the rest. No dark line before the parent columns: every
-   column has the same 1px line (owner 2026-12-01, 「그냥, 가운데 굵은 줄 없애라」, replaces the line of 4eb67753). */
-.roster-table th:nth-child(5) { width:84px; }
 .roster-table td select { display:block; width:100%; min-width:0; box-sizing:border-box; border:0; border-radius:0; padding:8px 8px; background:transparent; }
 .roster-table td input { display:block; width:100%; min-width:0; box-sizing:border-box; border:0; border-radius:0; padding:9px 12px; text-align:left; background:transparent; }
 .roster-table td:first-child input,.roster-table th:first-child { text-align:center; }
@@ -1184,13 +1167,6 @@ body.win-open { overflow:hidden; }
 .roster-actions { display:flex; justify-content:flex-end; flex-wrap:wrap; gap:8px; margin:16px 0; }
 .timetable-tabs .connect-tab:disabled { opacity:.45; cursor:default; }
 .step:disabled { opacity:.45; cursor:default; }
-/* 학생 Google Chat 연결 (2026-11-02, CLASS-GROUP-01) */
-.student-chat-row .chat-space-status { width:auto; white-space:nowrap; }
-.student-chat-row .class-space-actions { display:flex; margin-top:6px; }
-.class-chat-start-panes.single { grid-template-columns:1fr; }
-.roster-table input.roster-email-fix, .roster-table td input.roster-email-fix:focus { outline:2px solid var(--tm-amber); outline-offset:-2px;
-  animation:roster-email-fix-pulse 0.7s ease-in-out 3; }
-@keyframes roster-email-fix-pulse { 50% { outline-color:transparent; } }
 
 /* 2026-11-12 (owner, DESIGN-ATT-01 extended to home): a very light grey home, white cards and panels. */
 body:has(.home-body) { background:var(--tm-window); }
@@ -1246,8 +1222,9 @@ body:has(.shell) { background:var(--tm-window); }
 .win-modal.setup-win { width:min(96%, 1180px); flex-direction:row; overflow:hidden; }
 .setup-win > .setup-menu { display:flex; flex-direction:column; padding-top:var(--tm-space-4); border-right:0; }
 .setup-menu-gap { flex:1; min-height:var(--tm-space-3); }
-/* LEFT-MENU-02 (2026-12-09): the menu rows are 15px like the two tool windows; this menu's longest name fits 280px. The title grows with them. */
-.setup-win > .setup-menu:not(.att-menu-rail) { width:280px; }
+/* LEFT-MENU-02 (2026-12-09): the menu rows are 15px like the two tool windows. The title grows with them. The longest name,
+   「우리 학교 관리자 (API 키 관리)」 (owner 2026-12-14), is drawn whole beside a two-digit count at 296px (it was 280px). */
+.setup-win > .setup-menu:not(.att-menu-rail) { width:296px; }
 .setup-win .win-title { font-size:20px; }
 .setup-menu-gap + .att-menu-row { position:relative; margin-top:var(--tm-space-2); }
 .setup-menu-gap + .att-menu-row::before { content:""; position:absolute; left:var(--tm-space-2); right:var(--tm-space-2); top:calc(var(--tm-space-2) * -1); height:1px; background:var(--tm-line); }
@@ -1311,14 +1288,13 @@ body:has(.shell) { background:var(--tm-window); }
 .setup-win #ai-section > .section-head:first-child { display:none; }   /* the window title already says AI 연결 */
 /* SETUP-WIN-01 (owner 2026-12-08 「가로 스크롤 안생기게 길게 빼줘」): in the 기본 설정 window the roster has no
    sideways scroll and no 440px box: the table takes the screen's width and grows down (the window body scrolls).
-   The short columns get narrower so the two email columns share the rest. */
+   The short columns are narrow and the name takes the rest. */
 .setup-win .roster-scroll { overflow:visible; max-height:none; }
 .setup-win .roster-table { min-width:0; }
 .setup-win .roster-table th { top:-1px; }
 .setup-win .roster-table th:first-child, .setup-win .roster-table td:first-child { width:52px; }
-.setup-win .roster-table th:nth-child(2) { width:96px; }
-.setup-win .roster-table th:nth-child(4) { width:84px; }
-.setup-win .roster-table th:nth-child(5) { width:72px; }
+.setup-win .roster-table th:nth-child(3) { width:110px; }
+.setup-win .roster-table th:nth-child(4) { width:96px; }
 /* NOTE-AI-KEYS-01: 기본 설정 → 쪽지 AI 키 (admin only): two white key cards on the window's grey. */
 .aikeys .aikey-card + .aikey-card { margin-top:var(--tm-space-4); }
 .aikeys .row > .ai-key-line { flex:1; min-width:0; }
@@ -1342,12 +1318,10 @@ body:has(.shell) { background:var(--tm-window); }
 .sch-notice > span:first-child{flex:1 1 auto; min-width:0;}
 .sch-notice > .text-link{flex:none; margin-left:auto; min-height:30px; padding:0 10px;}
 .sch-owner{margin-bottom:14px;}
-.sch-keyintro{margin:2px 0 8px; font-size:13px; line-height:1.6; color:var(--tm-sub); word-break:keep-all;}
-.sch-keyhow{font-size:13.5px; line-height:1.55; color:var(--tm-sub); gap:10px; align-items:center;}
-.sch-keyhow > span{flex:1; min-width:0; word-break:keep-all;}
-.sch-keyrow{border-top:1px solid var(--tm-line); margin-top:12px; padding-top:10px;}
-.sch-keyrow .ai-key-line{margin-top:4px;}
-.sch-keyrow .banner{margin:6px 0 0;}
+/* Owner 2026-12-14: the school name beside 「우리 학교 선생님」, and the heading over the owner's keys on 「총괄 관리자」. */
+.sch-schoolname{font-size:14.5px; font-weight:600; color:var(--tm-blue-deep);}
+.sch-sechead{margin:22px 2px 6px; font-size:14.5px; font-weight:700; color:var(--tm-ink);}
+.setup-win .win-body .sch-sechead + .aikeys > .sub{margin-bottom:12px;}
 .sch-tbl{width:100%; border-collapse:collapse; font-size:14px;}
 .sch-tbl th{text-align:left; font-size:12.5px; font-weight:600; color:var(--tm-sub); padding:8px 8px; border-bottom:1px solid var(--tm-line); white-space:nowrap;}
 .sch-tbl td{padding:9px 8px; border-bottom:1px solid var(--tm-line); color:var(--tm-ink); vertical-align:middle;}
@@ -1395,15 +1369,10 @@ body:has(.shell) { background:var(--tm-window); }
 .sch-modes [aria-disabled="true"]{color:var(--tm-faint); cursor:default;}
 .sch-modedesc{margin:4px 0 2px; padding:0; list-style:none; font-size:13px; line-height:1.6; color:var(--tm-sub); word-break:keep-all;}
 .sch-modedesc li{padding:3px 0;} .sch-modedesc li.on{color:var(--tm-ink); font-weight:600;}
-.sch-dlglink{margin-top:-4px;}
-.sch-dlglink .text-link{padding:0; min-height:0;}
-.sch-dlgkeys{display:flex; flex-direction:column; gap:10px; margin-top:12px;}
-.sch-dlgkey > b{display:block; font-size:13px; font-weight:700; color:var(--tm-ink); margin:0 0 4px;}
-/* School administrator application. Keep all layout and motion local to the two steps. */
+/* School administrator application: one screen (SCHOOL-KEY-DROP-01). Keep all layout and motion local to it. */
 .sch-overlay .sch-apply {padding:20px 22px; word-break:keep-all; overflow-wrap:anywhere;}
 .sch-apply h2 {font-size:18px; line-height:1.4; margin:0 30px 12px 0;}
 .sch-apply .sch-popx {top:17px; right:16px;}
-.sch-apply [hidden] {display:none;}
 .sch-scene {display:block; width:100%; height:auto; border-radius:var(--tm-radius-lg);}
 .sch-steps {list-style:none; padding:0; margin:16px 0 0; display:grid; gap:12px;}
 .sch-steps li {position:relative; padding-left:17px; color:var(--tm-ink2); font-size:15px; line-height:24px; text-wrap:balance;}
@@ -1411,15 +1380,8 @@ body:has(.shell) { background:var(--tm-window); }
 .sch-steps b {color:var(--tm-ink); font-weight:660;}
 .sch-steps b, .sch-steps span {white-space:nowrap;}
 .sch-apply .mg-btns {flex-wrap:wrap;}
-.sch-apply .mg-btns .text-link {margin-right:auto;}
-.sch-apply .sch-confirm {min-width:78px;}
-.sch-apply-school {display:flex; gap:12px; flex-wrap:wrap; justify-content:space-between; align-items:center; margin:16px 0;}
-.sch-apply-school .sch-dlglink {margin:0;}
-.sch-apply .sch-dlgkeys {gap:16px;}
-.sch-apply .sch-dlgkey b {display:block; font-size:14px; line-height:22px; font-weight:600;}
-.sch-apply .sch-dlgkey small {display:block; line-height:20px; color:var(--tm-sub); font-size:13px; margin:2px 0 7px;}
-.sch-apply .sch-dlgkey input {font-size:15px; height:40px;}
-.sch-apply .sch-dlgkey input::placeholder {font-size:14px;}
+.sch-apply-school {display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:18px 0 4px; padding-top:14px; border-top:1px solid var(--tm-line); font-size:15px; color:var(--tm-ink);}
+.sch-apply-school > span {color:var(--tm-sub);}
 .sch-card .sch-no-admin {padding-bottom:10px; flex-wrap:wrap;}
 .sch-no-admin > .row-actions {width:auto; margin-left:auto;}
 @media (max-height:580px) {.sch-scene {max-height:176px; background:var(--tm-blue-soft);}}
@@ -1505,6 +1467,10 @@ body:has(.shell) { background:var(--tm-window); }
 .win-body:has(#attendance-card .fill-center) { display:flex; flex-direction:column; }
 .win-body:has(#attendance-card .fill-center) > .page, .page :has(> .att-card-embed .fill-center),
 #attendance-card:has(.fill-center), #attendance-card .att-card-embed:has(.fill-center), #attendance-card .att-card-embed > div:has(.fill-center) { flex:1 1 auto; display:flex; flex-direction:column; }
+/* SETUP-ATT-ROW-DROP-01 (owner 2026-12-18): the 출결 items on Calendar · Tasks. 「결과를 확인하지 못한 작업」 at the top keeps
+   the gap between two sections; the Tasks row sits under list 2. Nothing is drawn while neither needs the teacher. */
+.setup-win #attendance-card:has(.att-connect-work, .att-nslot-on) + .connect-section { margin-top:32px; }
+.setup-win #class-task-slot:not(:empty) { margin-top:14px; }
 /* Calendar · Tasks (owner 2026-12-12 「1, 2가 너무 찌그러졌으니까 … 위아래로 놔」): each item's name above its choice box. */
 .google-role-fields .form-table, .google-role-fields .form-table tbody, .google-role-fields .form-table tr { display:block; width:100%; }
 .google-role-fields .form-table th, .google-role-fields .form-table td { display:block; width:auto; padding-left:0; padding-right:0; }
@@ -1513,3 +1479,11 @@ body:has(.shell) { background:var(--tm-window); }
    the 기본 설정 window's form rows use a little less side padding. */
 .setup-win .form-table th { padding-left:12px; padding-right:12px; }
 .setup-win .form-table td { padding-left:10px; padding-right:12px; }
+
+/* FAMILY-NOTICE-01 (owner 2026-12-15 「홈 카드 네 개를 두 줄로 두기 (B안) 이거로 할게」): four cards in two rows of two. Home is a
+   fixed 966x683 window (HOME-FIXED-01), so the cards are wide instead of square and both rows fit without scrolling. */
+.home-cards.home-cards-four { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+.home-cards.home-cards-four .home-card { aspect-ratio:auto; height:220px; padding:16px 18px 10px; }
+/* The wide card is lower than the square one: a smaller disc and tighter gaps keep the slide and its dots inside it. */
+.home-cards.home-cards-four .home-slides { --sl-mark:48px; --sl-icon:24px; --sl-gap1:6px; --sl-gap2:3px; }
+.home-cards.home-cards-four .home-slides-dots { margin-top:8px; }

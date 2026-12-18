@@ -1254,6 +1254,15 @@ def too_short(note: dict) -> bool:
     return chars < SHORT_CHARS or sentences <= SHORT_SENTENCES
 
 
+def never_outlined(document) -> bool:
+    """SUMMARY-LIST-SHORT-01: True for a saved note that gets no 요약정리: no outline this version draws, and too_short().
+    A record without text is not judged (False)."""
+    if has_outline(document):
+        return False
+    note = note_input(document)
+    return note is not None and too_short(note)
+
+
 def build_prompt(note_text: str, reader: str = "", unread: str = "") -> str:
     """`unread`: unread_block() of the files this PC could not read, or "" (then the request is as before)."""
     return ("===== 지시문 =====\n" + instruction() + "\n\n===== 읽는 사람 =====\n" + (reader or READER_NONE)
@@ -1417,6 +1426,11 @@ def _gemini_send(api_key: str, model: str, effort: str, prompt: str, transport) 
     from brity_bridge import gemini_analyze
 
     send = ai_provider.bound_transport("gemini", transport or gemini_analyze._default_transport)
+    # OWN-KEY-CAP-01: a request with the teacher's own key is counted before it goes (300 a day). The server's
+    # path carries a placeholder that nobody armed, so it is not counted here.
+    from brity_bridge import own_key_cap
+
+    send = own_key_cap.counted(send)
     url = gemini_analyze.API_URL_TEMPLATE.format(model=require_allowed_gemini_model(model))
     headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
     body = json.dumps(_gemini_body(prompt, effort), ensure_ascii=False).encode("utf-8")
@@ -3294,7 +3308,7 @@ BUTTON = "[내용 정리하기]"
 # NOTES-WIN-01 (stage 3): the button is an item of the 도우미 window's title-row [더보기]; sentences say the way there.
 AGAIN_BUTTON = "[더보기] → [다시 분석]"
 FAILED_HEAD = "내용 요약정리를 만들지 못했어요."
-WHERE = "[기본 설정 → 개인 구독 중인 AI 연결]"  # SETUP-WIN-01: every use names the AI choice or key
+WHERE = "[기본 설정 → AI 연결]"  # SETUP-WIN-01: every use names the AI choice or key
 # The card's foot note: it explains the small "AI" mark once.
 # OUTLINE-WRITE-01: an outline the AI wrote (layout v4) says so (WRITTEN_NOTE; the same sentence closes the card's
 # 확인 범위 lines). MADE_NOTE is true only of an outline made by the older rules (v3) and is used for those alone.
@@ -3369,6 +3383,11 @@ def failure_text(reason: str, provider: str, model: str, detail: str = "", has_l
             "key-refused": f"Google이 관리자가 저장한 AI 키를 받지 않았어요. {FAILED_HEAD} 관리자에게 알려 주세요.",
             "signed-out": f"Teacher Manager에 다시 로그인해 주세요. {FAILED_HEAD}",
             "server-refused": f"Teacher Manager 서버가 요청을 받지 않았어요. {FAILED_HEAD}",
+            # OWN-KEY-CAP-01: the day's cap on requests sent with the teacher's own key (own_key_cap).
+            "own-key-daily-limit": (f"오늘 이 컴퓨터에 저장된 API 키로 보낼 수 있는 횟수(300번)를 모두 썼어요. {FAILED_HEAD} "
+                                    f"내일 {press} 주세요."),
+            "own-key-count-unread": (f"오늘 이 컴퓨터에 저장된 API 키로 보낸 횟수를 읽지 못해 보내지 않았어요. {FAILED_HEAD} "
+                                     f"내일 {press} 주세요."),
         }
         if reason in served:
             return served[reason]
@@ -3381,12 +3400,13 @@ def failure_text(reason: str, provider: str, model: str, detail: str = "", has_l
             kind = "무료 한도를" if "freetier" in (detail or "").lower() else "하루 한도를"
             return (f"오늘 Gemini {kind} 다 썼어요. {FAILED_HEAD} "
                     f"한도는 한국 시간으로 매일 오후 4~5시쯤 다시 채워져요. 그 뒤 {press} 주세요.")
-        # AI-SUB-01: the free path's screen has no key row and no 추론 강도 row, so no screen step is named (C11).
+        # AI-SUB-01: the free path's screen has no 추론 강도 row, so no step of that kind is named (C11).
+        # OWN-AI-ONLY-01 (owner 2026-12-16): no key on this PC means no AI is connected (WHERE takes a key).
         gemini = {
             "overloaded": f"{ai_provider.OVERLOADED_TEXT} {FAILED_HEAD} 잠시 뒤 {press} 보세요.",
             "timeout": f"응답이 5분을 넘겨 멈췄어요. 잠시 뒤 {press} 보세요.",
-            "key-missing": f"이 컴퓨터에 Gemini API 키가 없어 {NAME}를 만들 수 없어요.",
-            "key-invalid": f"이 컴퓨터의 Gemini API 키를 Google이 받지 않았어요. {FAILED_HEAD}",
+            "key-missing": f"AI가 연결되지 않아 {NAME}를 만들 수 없어요. {WHERE}에서 연결해 주세요.",
+            "key-invalid": f"이 컴퓨터의 Gemini API 키를 Google이 받지 않았어요. {FAILED_HEAD} {WHERE}에서 API 키를 다시 넣어 주세요.",
             "model-unavailable": f"이 키로 Gemini 3.5 Flash-Lite를 쓸 수 없어요. {FAILED_HEAD}",
             "truncated": f"AI의 답이 끝까지 오지 않았어요. {FAILED_HEAD} {press} 보세요.",
             "invalid": f"AI가 낸 정리가 쪽지 원문과 맞지 않아 쓰지 않았어요. {press} 보세요.",
@@ -3654,6 +3674,10 @@ def _notice_table(item) -> dict | None:
     caption = _norm(item.get("caption"))[:80] if isinstance(item.get("caption"), str) else ""
     grid = item.get("grid")
     if isinstance(grid, dict) and isinstance(grid.get("cells"), list) and grid["cells"]:
+        if not (isinstance(grid.get("rows"), int) and isinstance(grid.get("cols"), int) and all(
+                isinstance(cell, dict) and all(isinstance(cell.get(key), int) for key in ("r", "c", "rs", "cs"))
+                and isinstance(cell.get("lines"), list) for cell in grid["cells"])):
+            return None   # a structure that cannot be read: _notice_lost() counts it
         return {"caption": caption, "rows": grid["rows"], "cols": grid["cols"], "head": grid.get("head") or 0,
                 "cells": [{**{key: cell[key] for key in ("r", "c", "rs", "cs")}, "lines": [str(line) for line in cell["lines"]],
                            **({"shade": True} if cell.get("shade") else {})} for cell in grid["cells"]]}
@@ -3703,6 +3727,71 @@ def _notice_line(item) -> dict | None:
     return made
 
 
+def _notice_lost(saved: dict, layout: dict, whole: bool) -> int:
+    """R2-03 (PARENT-NOTICE-04, review 2026-12-16): how many pieces of a saved outline cannot be read as they were saved and
+    are therefore left out of (or short in) what notice_part() gives: a line without its words, a table without its cells, a
+    list of names or a reader ("to") that is not one, a written line whose own sentences of the note are gone (the name
+    check reads them). The window then uses no headline of that note and ticks nothing of it by itself. whole: every box
+    of the outline goes out (NOTICE-FULL-01), not only what is written for students and parents."""
+    lost = 0
+    quotes = {str(el.get("id")) for el in _list(saved.get("elements")) if isinstance(el, dict) and el.get("quote")}
+
+    def many(value) -> list:
+        nonlocal lost
+        lost += not (value is None or isinstance(value, list))
+        return _list(value)
+
+    def addressed(item) -> bool:
+        names = item.get("names")
+        return ((names is None or isinstance(names, list) and len(names) <= NAMES_MAX
+                 and all(isinstance(name, str) and 0 < len(name) <= NAME_MAX for name in names))
+                and (item.get("to") is None or isinstance(item["to"], str) and (not item["to"] or item["to"] in _AUDIENCE)))
+
+    def piece(item) -> None:
+        nonlocal lost
+        if isinstance(item, str):
+            return   # a sentence kept as a text
+        if not isinstance(item, dict):
+            lost += 1
+            return
+        if item.get("table"):
+            fine = isinstance(item["table"], list) and all(isinstance(cell, str) for cell in item["table"]) and _notice_table(item) is not None
+        else:
+            runs = item.get("runs")
+            fine = (isinstance(runs, list) and all(isinstance(run, dict) and isinstance(run.get("t"), str) for run in runs)
+                    and any(run["t"] for run in runs) and all(item.get(key) is None or isinstance(item[key], str) for key in ("head", "file")))
+            marks = item.get("e")
+            if fine and written(layout) and marks:
+                fine = isinstance(marks, list) and any(str(mark) in quotes for mark in marks)
+        lost += not (fine and addressed(item))
+        for under in many(item.get("notes")):
+            piece(under)
+
+    for task in many(layout.get("tasks")):
+        if written(layout):
+            break   # an outline the AI wrote says its 학생·학부모 안내 box only
+        if not isinstance(task, dict):
+            lost += 1
+        elif not task.get("plain") and (whole or task.get("title") in (STUDENT_TASK_TITLE, STUDENT_COLLECT_TITLE)):
+            lost += not addressed(task)
+            for step in many(task.get("steps")):
+                piece(step)
+    for section in many(layout.get("sections")):
+        if not isinstance(section, dict):
+            lost += 1
+        elif whole or str(section.get("name") or "").strip() == NOTICE_SECTION:
+            for part in many(section.get("parts")):
+                if not isinstance(part, dict):
+                    lost += 1
+                    continue
+                for item in many(part.get("lines")):
+                    piece(item)
+    if whole:
+        for item in [*many(layout.get("rest")), *many(layout.get("folded"))]:
+            piece(item)
+    return lost
+
+
 def _written_notice_items(saved: dict, layout: dict) -> list:
     """OUTLINE-WRITE-01 (owner 2026-12-07 「학생 학부모도 ai가 쓰는 방식이 있어야해」, 「ai가 쓴글로 교체.」, 「학생 안내 안에서도
     구조화를 할 수가 있잖아. 내용별로 카테고리 만들어서 소제목 달고」): what an outline the AI wrote says to students and
@@ -3710,7 +3799,7 @@ def _written_notice_items(saved: dict, layout: dict) -> list:
     the 「쪽지 원문」 line of a line the review did not clear right under it. Nothing else of the card goes out, no word
     is added and no request is made.
 
-    Every line carries "src": the note's own words the elements of that line quote. The window's name check reads the
+    Every line and table carries "src": the note's own words its elements quote. The window's name check reads the
     line and those words (attendance.js ncMarkNames), so a line about a student the note names goes to that student
     alone even when the written sentence left the name out, and to nobody when the name means no student of the class."""
     quotes = {str(el.get("id")): str(el.get("quote") or "") for el in _list(saved.get("elements")) if isinstance(el, dict)}
@@ -3728,15 +3817,15 @@ def _written_notice_items(saved: dict, layout: dict) -> list:
                     continue
                 to = item.get("to") if item.get("to") in ("학생", "학부모") else ""
                 names = _notice_names(item.get("names"))
+                src = "\n".join(quotes[e] for e in _list(item.get("e")) if isinstance(e, str) and quotes.get(e))[:4000]
                 if item.get("table"):
                     table = _notice_table(item)
                     if table is not None:
-                        made.append({"k": "table", "to": to, "sub": sub, "names": names, "tables": [table]})
+                        made.append({"k": "table", "to": to, "sub": sub, "names": names, "tables": [table], **({"src": src} if src else {})})
                     continue
                 line = _notice_line(item)
                 if line is None:
                     continue
-                src = "\n".join(quotes[e] for e in _list(item.get("e")) if isinstance(e, str) and quotes.get(e))[:4000]
                 made.append({"k": "line", "to": to, "sub": sub, "names": names, **line, **({"src": src} if src else {}), "notes": []})
             if made:
                 if sub:
@@ -3755,7 +3844,8 @@ def notice_part(document) -> dict | None:
     "to": "학생" or "학부모" for a line the outline lists for one of them, "" for both (every line of
     an outline made before RULES_REV 8). "names": the students the note names for that line, in the
     note's own letters ([] for the whole class, and for every line of an outline made before RULES_REV 9). "title" is the header title the program reads from the
-    record (header_meta), never AI text."""
+    record (header_meta), never AI text. "broken": how many pieces of the outline could not be read (_notice_lost), when
+    there are any: "items" is then not the whole notice, and it can be empty although the note has one."""
     saved = document.get("structure_summary") if isinstance(document, dict) else None
     layout = saved.get("layout") if isinstance(saved, dict) else None
     if not _drawable(layout):
@@ -3764,9 +3854,11 @@ def notice_part(document) -> dict | None:
     layout = _fresh_marks(layout, read_note, False)
     if written(layout):
         made = {"title": str(header_meta(document, read_note).get("title") or "")[:120], "items": _written_notice_items(saved, layout)}
-        headline = saved_headline(layout)
+        headline, lost = saved_headline(layout), _notice_lost(saved, layout, False)
         if headline:
             made["headline"] = headline
+        if lost:
+            made["broken"] = lost
         return made
     names = {name: to for to, name in AUDIENCE_SUBS}
     items = []
@@ -3794,8 +3886,9 @@ def notice_part(document) -> dict | None:
                 if line is not None:
                     steps.append({**line, "notes": notes})
         if steps or tables:
+            heading = _norm(task.get("heading"))[:200] if isinstance(task.get("heading"), str) else ""   # only the name check reads it
             items.append({"k": "task", "to": _AUDIENCE.get(task.get("to"), "") if isinstance(task.get("to"), str) else "",
-                          "title": task["title"], "due": _norm(task.get("due"))[:60] if isinstance(task.get("due"), str) else "",
+                          "title": task["title"], **({"heading": heading} if heading else {}), "due": _norm(task.get("due"))[:60] if isinstance(task.get("due"), str) else "",
                           "due_plain": task.get("due_plain") is True, "ordered": task.get("ordered") is True,
                           "names": _notice_names(task.get("names")), "steps": steps, "tables": tables})
     for section in _list(layout.get("sections")):
@@ -3823,9 +3916,11 @@ def notice_part(document) -> dict | None:
         # note, restructured, instead of the pieces picked out for them.
         items = _full_notice_items(layout, read_note) or items
     made = {"title": str(header_meta(document, read_note).get("title") or "")[:120], "items": items}
-    headline = saved_headline(layout)
+    headline, lost = saved_headline(layout), _notice_lost(saved, layout, bool(items))
     if headline:
         made["headline"] = headline
+    if lost:
+        made["broken"] = lost
     return made
 
 
@@ -3927,7 +4022,7 @@ def _full_notice_items(layout: dict, read_note: dict | None) -> list:
             if heading:   # the note's own heading above these steps
                 groups[0 if student else 2].append({"k": "line", "to": "", "sub": "", "names": [], "runs": [{"t": heading}], "notes": []})
             groups[0 if student else 2].append({
-                "k": "task", "to": "", "title": str(task.get("title") or ""),
+                "k": "task", "to": "", "title": str(task.get("title") or ""), **({"heading": heading} if heading else {}),
                 "due": _norm(task.get("due"))[:60] if isinstance(task.get("due"), str) else "",
                 "due_plain": task.get("due_plain") is True, "ordered": task.get("ordered") is True,
                 "names": _notice_names(task.get("names")), "steps": steps, "tables": tables})

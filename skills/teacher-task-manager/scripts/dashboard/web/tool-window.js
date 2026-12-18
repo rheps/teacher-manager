@@ -1,7 +1,7 @@
 /* WIN-TOOL-01 (owner 2026-12-08): the page of a tool window: 출결관리 (attendance-window.html) or, from stage 3, 경기도교육청
-   Brity messenger 도우미 (notes-window.html). The page says which with <body data-tool>. It mounts the screens in their
-   window frame and connects them to the program. It knows nothing of app.js. The 도우미 window also draws the notes
-   (notes.js) in the frame's note views.
+   Brity messenger 도우미 (notes-window.html) or 학부모 알림장 (family-window.html). The page says which with <body data-tool>. It mounts the screens in their
+   window frame and connects them to the program. It knows nothing of app.js. The 도우미 window draws the board of
+   the notes and the popup of a note (notes.js, NOTE-BOARD-01) in the frame's box; it has no left menu.
 
    Account: the window shows the session it was opened in. Its requests carry that session's token, so the bridge
    refuses them once the session ended or the account changed (bridge.py `guarded`). This page never signs in and
@@ -14,13 +14,14 @@
      tool-session-ended-> Home reads the Google status once
      tool-pc-info      -> Home reads what this PC knows again and answers home-pc-info
      tool-notes-started-> (도우미) a merge started: Home's poll looks now
+     home-timetable-changed<- (수업 시간표 관리) Home's 담당자 지정 saved a grant or a revoke: the screen reads again
      home-notes-changed<- (도우미) Home's poll saw the notes change: the list and the chosen note are read again
-   The bridge (dashboard/tool_windows.py) calls window.TMToolWindow: jump({ tab, note, chatSetup }) when Home opens this
-   window on a screen (a note, the welcome dialog) while it is already open, requestClose() when the window's own close
+   The bridge (dashboard/tool_windows.py) calls window.TMToolWindow: jump({ tab, note }) when Home opens this
+   window on a screen (a note) while it is already open, requestClose() when the window's own close
    button is pressed. */
 (function () {
   "use strict";
-  const KIND = ["notes", "timetable"].includes(document.body.dataset.tool) ? document.body.dataset.tool : "attendance";
+  const KIND = ["notes", "timetable", "family"].includes(document.body.dataset.tool) ? document.body.dataset.tool : "attendance";
   const W = window.TMWire;
   const HOME_WAIT_MS = 400;
   W.watchPageErrors();
@@ -41,6 +42,7 @@
   function onHomeMessage(message) {
     if (message.type === "home-welcome" && message.kind === KIND && welcomed) { welcomed(message); return; }
     if ((message.type === "home-welcome" || message.type === "home-pc-info") && W.sameToken(message.token, token) && message.pcInfo) pcInfo = message.pcInfo;
+    if (message.type === "home-timetable-changed" && KIND === "timetable" && token && W.sameToken(message.token, token)) mounted?.reread?.();
     if (message.type === "home-notes-changed" && token && W.sameToken(message.token, token) && notes) notes.notesChanged(message.finished);
   }
 
@@ -91,9 +93,9 @@
   window.TMToolWindow = {
     jump(where) {
       if (!where) return;
-      if (where.chatSetup) mounted?.welcome();
-      // A note named by Home is shown in the view the window shows now (or in the one named).
-      if (where.note && notes) { mounted?.jump(typeof where.tab === "string" && where.tab ? where.tab : notes.current()); notes.open(where); return; }
+      // NOTE-BOARD-01: the 도우미 window is the board. A note named by Home opens its popup (on the screen named, else
+      // 메시지 원문); a screen alone changes an open popup only.
+      if (KIND === "notes") { if (notes) notes.open(where); return; }
       if (typeof where.tab === "string") mounted?.jump(where.tab);
     },
     // true: the page took the press (it saves the open row, or says why it stays). Anything else closes the window.
@@ -118,7 +120,7 @@
       // This page only needs its native frame. Never join Home's data exchange or install the file bridge.
       token = null;
       mounted = { close: closeNow, jump() {} };
-      window.preact.render(window.preact.h(window.TMTimetable.Sample, {}), root);
+      window.preact.render(window.preact.h(window.TMTT.Vacant, {}), root);
       return;
     }
     channel = W.channel(onHomeMessage);
@@ -135,33 +137,41 @@
       if (hello && (!same || hello.live !== true)) { end(); return; }
       // The embedded Windows engine disables generic downloads. Only this
       // account-scoped method may start a native timetable save dialog.
-      window.TMTimetable.saveFile = (name, text) => call("timetable_save_file", name, text);
-      let jumpTick = 0;
-      const show = tab => {
+      const saveFile = (name, text) => call("timetable_save_file", name, text);
+      // 「기본 설정 열기」: Home opens the school row of 기본 설정 and comes to the front; this window stays.
+      const openSettings = () => openLinked({ kind: "setup", row: "school" });
+      let jumpTick = 0, tick = 1, lastTab;
+      const draw = () => {
         if (ended) return;
         const h = window.preact.h;
-        window.preact.render(h(window.TMTimetable.Screen, {
+        window.preact.render(h(window.TMTT.Screen, {
           // Keep the mounted screen (and its pending write) even for a repeated jump to the same tab.
-          call: dataCall, close: closeNow, homeClass: jump.homeClass || "", initialSection: tab, tick: 1, jumpTick: ++jumpTick,
+          call: dataCall, close: closeNow, homeClass: jump.homeClass || "", initialSection: lastTab, tick, jumpTick, saveFile, openSettings,
         }), root);
       };
-      mounted = { close: closeNow, jump: show };
+      const show = tab => { lastTab = tab; jumpTick += 1; draw(); };
+      // Home changed this account's school roles: the screen reads again (it skips the read while a write is pending).
+      mounted = { close: closeNow, jump: show, reread() { tick += 1; draw(); } };
       show(jump.tab);
       window.addEventListener("focus", probe);
       return;
     }
+    // NEIS-AUTO-01: only where the feature is switched on; elsewhere the 나이스 row keeps saying 「곧 서비스됩니다.」
+    let neis = null;
+    if (KIND === "attendance") { try { neis = await call("neis_auto", "state", {}); } catch (_) { neis = null; } }
+    if (ended) return;
     mounted = window.TMAttendance.mount(root, {
       ...W.attendanceBridge(call),
-      window: KIND === "notes" ? "note" : "att", frame: "window", startTab: typeof jump.tab === "string" ? jump.tab : "",
-      chatSetup: jump.chatSetup ? {} : undefined,
+      neisAuto: neis && neis.available ? (action, args) => call("neis_auto", action, args) : undefined,
+      window: KIND === "notes" ? "note" : KIND === "family" ? "family" : "att", frame: "window", startTab: typeof jump.tab === "string" ? jump.tab : "",
       notes: KIND !== "notes" ? undefined : {
-        attach(box) {
+        // popupView(tab): the frame hears which screen of a note's popup is shown ("" when none) for its introduction popups.
+        attach(box, popupView) {
           if (notes) return;
-          notes = window.TMNotes.create({ state: {}, root: box, call, ended: error => error instanceof SessionEnded,
+          notes = window.TMNotes.create({ state: {}, root: box, call, ended: error => error instanceof SessionEnded, popupView,
             notesStarted: () => channel.post({ type: "tool-notes-started", token }) });
           notes.start(jump);
         },
-        view(tab) { if (notes) notes.setView(tab); },
       },
       dataCall, openLinked,
       onClose: closeNow,
@@ -171,10 +181,10 @@
     });
     // What this PC knows (an AI key entered on Home meanwhile) is asked again when the teacher comes back here.
     window.addEventListener("focus", () => channel.post({ type: "tool-pc-info" }));
-    // 도우미: Esc closes the notes' open menu, text window or 통합 confirm (not the window).
+    // 도우미: Esc closes the notes' open menu, text window, 통합 confirm or the note's popup (not the window).
     if (KIND === "notes") document.addEventListener("keydown", (event) => {
       if (event.key !== "Escape" || event.defaultPrevented || !notes || mounted?.hasDialog()) return;
-      if (document.querySelector(".nt-host:not([hidden])") && notes.escape()) event.preventDefault();
+      if (notes.escape()) event.preventDefault();
     });
   }
 

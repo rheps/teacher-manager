@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import ctypes
-import hashlib
 import os
-import re
 
 from brity_bridge import google_account
 
@@ -104,78 +102,6 @@ def _safe_central_error_detail(error, fallback: str = UNKNOWN_SERVER_ANSWER_MESS
         return SERVER_ANSWER_MESSAGES[code]
     detail = str(error or "")
     return detail if detail in _SAFE_CENTRAL_MESSAGES else fallback
-
-
-_SCC_EMAIL_RE = re.compile(r'[^@\s<>,;:"()[\]{}\\/]+@[^@\s<>,;:"()[\]{}\\/.]+(?:\.[^@\s<>,;:"()[\]{}\\/.]+)+')
-
-
-# Everything else (ATTENDANCE_SEND_RESULT_UNKNOWN, ATTENDANCE_REQUEST_CONFLICT, 429, 5xx,
-# timeouts, resets, unreadable replies) is unknown and never resent automatically.
-
-
-def scc_email_key(email: str) -> str:
-    return hashlib.sha256(str(email or "").strip().casefold().encode("utf-8")).hexdigest()
-
-
-def _scc_label(student: dict) -> str:
-    return f"{student['number']}{student['name']}"
-
-
-def scc_summarize(roster: list[dict], students: dict) -> dict:
-    """Counts and 번호+이름 labels for the screen; emails never leave this function."""
-    targets, unknown, failed, no_email, fixed, seen = [], [], [], [], [], set()
-    sent = total = 0
-    roster_keys = {scc_email_key(row["email"]) for row in roster if row.get("email")}
-    rejected_labels = {str(entry.get("label") or "") for key, entry in students.items()
-                       if isinstance(entry, dict) and entry.get("state") == "rejected"
-                       and key not in roster_keys and entry.get("label")}
-    for student in roster:
-        email = student["email"]
-        if not email or not _SCC_EMAIL_RE.fullmatch(email):
-            no_email.append({"label": _scc_label(student)})
-            continue
-        key = scc_email_key(email)
-        if key in seen:
-            continue
-        seen.add(key)
-        total += 1
-        state = str((students.get(key) or {}).get("state") or "")
-        row = {"key": key, "label": _scc_label(student)}
-        if state == "" and _scc_label(student) in rejected_labels:
-            # The teacher changed this student's email after a rejection (fixed, not yet greeted).
-            row["fixed"] = True
-            fixed.append(row)
-        if state == "sent":
-            sent += 1
-        elif state in ("unknown", "pending"):
-            unknown.append(row)
-        else:
-            row["failed"] = state == "rejected"
-            if row["failed"]:
-                failed.append(row)
-            targets.append(row)
-    fresh = len(targets) - len(failed)
-    return {"state": "ready", "total": total, "sent": sent, "targets": targets,
-            "failed": len(failed), "failed_labels": [row["label"] for row in failed],
-            "fixed": fixed, "new": fresh if sent else 0, "unknown": unknown, "no_email": no_email}
-
-
-CLASS_GREETING_DEFAULT = (
-    "안녕하세요, {반이름} 여러분! 담임 선생님이에요. 이 채팅방은 우리 반 단톡방이에요. "
-    "학급 공지와 안내는 앞으로 여기에 올릴게요. 결석·지각·조퇴 같은 출결이나 개인적인 일은 "
-    "이 방이 아니라 선생님과의 1:1 채팅으로 보내 주세요. 잘 부탁해요!"
-)
-PERSONAL_GREETING_DEFAULT = (
-    "안녕하세요, 담임 선생님이에요. 이 채팅은 선생님과 1:1로 이야기하는 곳이에요. "
-    "결석·지각·조퇴 같은 출결이나 개인적인 일은 여기로 보내 주세요."
-)
-
-
-def class_greeting_defaults(profile: dict) -> tuple[str, str]:
-    grade = str(profile.get("담임학년") or "").strip()
-    room = str(profile.get("담임반") or "").strip()
-    label = f"{grade}학년 {room}반" if grade and room else "우리 반"
-    return CLASS_GREETING_DEFAULT.replace("{반이름}", label), PERSONAL_GREETING_DEFAULT
 
 
 # Windows-user protection for the server session file (attendance_session_store).

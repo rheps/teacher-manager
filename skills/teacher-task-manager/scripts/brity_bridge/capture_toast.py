@@ -184,7 +184,11 @@ class CaptureToast:
     BASE_HEIGHT = 112
     BASE_MARGIN = 16
 
-    def __init__(self):
+    def __init__(self, window_title: str = TITLE_TEXT):
+        # The window's own title (what other programs find it by). The helper's hotkey toast keeps TITLE_TEXT; a
+        # toast shown by the dashboard's own process gives another, so that looking for the dashboard's window by
+        # its title "Teacher Manager" never finds this small notice instead (AI-KEY-AUTO-01).
+        self._window_title = str(window_title or TITLE_TEXT)
         self._lock = threading.Lock()
         self._text = ""
         self._action = None
@@ -305,7 +309,7 @@ class CaptureToast:
 
         hwnd = user32.CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-            class_name, TITLE_TEXT, WS_POPUP,
+            class_name, self._window_title, WS_POPUP,
             x, y, width, height, None, None, instance, None,
         )
         if not hwnd:

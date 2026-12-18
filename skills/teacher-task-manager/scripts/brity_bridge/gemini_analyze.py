@@ -12,7 +12,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from brity_bridge import ai_provider, gemini_files, note_ai_server
+from brity_bridge import ai_provider, gemini_files, note_ai_server, own_key_cap
 from brity_bridge.local_attachment_links import attachment_display_name
 from brity_bridge.message_parse import MediaPart, MessageRecord
 from brity_bridge.rules_loader import load_analysis_rules
@@ -871,6 +871,9 @@ def run_gemini_analysis(
     url, headers = "", {}
     if provider == "gemini":
         transport = transport or _default_transport
+        if api_key != note_ai_server.PLACEHOLDER_KEY:
+            # OWN-KEY-CAP-01: a request with the teacher's own key is counted before it goes (300 a day).
+            transport = own_key_cap.counted(transport)
         url = API_URL_TEMPLATE.format(model=model)
         headers = {"Content-Type": "application/json", "x-goog-api-key": api_key}
     else:

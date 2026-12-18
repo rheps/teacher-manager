@@ -75,8 +75,8 @@ def with_google_account(url: str, account: str) -> str:
     })
 
 
-def _windows_protocol_handler_available(scheme: str) -> bool | None:
-    """Windows가 해당 프로토콜의 실행 파일을 찾는지 읽는다. 모르면 None이다."""
+def _windows_protocol_handler_path(scheme: str) -> str | None:
+    """Windows가 해당 프로토콜에 연결한 실행 파일 경로. 없으면 "", 모르면 None이다."""
     if sys.platform != "win32":
         return None
     try:
@@ -94,12 +94,24 @@ def _windows_protocol_handler_available(scheme: str) -> bool | None:
         size = wintypes.DWORD(0)
         first = query(0, 2, scheme, None, None, ctypes.byref(size))
         if first not in (0, 1) or size.value <= 1:  # S_OK 또는 S_FALSE만 정상 조회다.
-            return False
+            return ""
         output = ctypes.create_unicode_buffer(size.value)
         second = query(0, 2, scheme, None, output, ctypes.byref(size))
-        return second == 0 and bool(output.value.strip())
+        return output.value.strip() if second == 0 else ""
     except Exception:  # noqa: BLE001 - 판별 불능이면 기존 열기 길을 보존한다.
         return None
+
+
+def _windows_protocol_handler_available(scheme: str) -> bool | None:
+    """Windows가 해당 프로토콜의 실행 파일을 찾는지 읽는다. 모르면 None이다."""
+    found = _windows_protocol_handler_path(scheme)
+    return None if found is None else bool(found)
+
+
+def https_handler_executable() -> str:
+    """The program Windows opens https links with (the default browser), or "" when it is not known.
+    AI-KEY-AUTO-01 starts that browser with a new window so that the window can be told apart."""
+    return _windows_protocol_handler_path("https") or ""
 
 
 def _windows_https_handler_available() -> bool | None:

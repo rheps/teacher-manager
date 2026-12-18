@@ -46,14 +46,10 @@ _MAX_ERROR_BYTES = 100_000
 
 _ROUTE = re.compile(r"/v1/(?:data/[A-Za-z0-9_\-/]+|me(?:/[A-Za-z0-9_\-/]+)?)")
 _GET_ROUTES = frozenset({"/v1/me", "/v1/me/devices", "/v1/data/export"})
-_SAFE_READS = frozenset({"/v1/data/read", "/v1/data/check", "/v1/me", "/v1/me/devices", "/v1/data/chat/status", "/v1/data/greetings",
+_SAFE_READS = frozenset({"/v1/data/read", "/v1/data/check", "/v1/me", "/v1/me/devices",
                          "/v1/data/student-links/current", "/v1/data/students/contacts",
                          "/v1/data/student-links/current-all", "/v1/data/phone-handoff/status",
-                         # CHAT-IMAGE-01: what the server holds for one notice request id; it sends nothing.
-                         "/v1/data/chat/notice-status",
-                         # Notices from any PC (D6): what the account's sends and [삭제] say of each note; it sends
-                         # and writes nothing.
-                         "/v1/data/chat/notice-note-status",
+                         "/v1/data/family-notices/status", "/v1/data/family-notices/note-status", "/v1/data/family-notices/list", "/v1/data/family-notices/read",
                          # ACCT-SYNC-01: the account's saved settings document; it writes nothing.
                          "/v1/data/account-settings/read",
                          # Note records in Drive (note_restore): the list and one record; they write nothing.
@@ -78,12 +74,12 @@ _REFUSED_ROUTES = frozenset({"/v1/me/disconnect"})
 # and a route not named here is sent once.
 _REPLAYABLE_WRITES = frozenset({
     "/v1/data/attendance", "/v1/data/students", "/v1/data/holidays", "/v1/data/settings",
+    # FAMILY-NOTICE-01: one Firestore transaction keyed by its requestId, no Google call.
+    "/v1/data/family-notices/send",
     "/v1/data/years/setup", "/v1/data/years/finish-setup", "/v1/data/ai/prepare", "/v1/data/ai/apply",
-    "/v1/data/messages", "/v1/data/student-reports",
+    "/v1/data/student-reports",
     # ACCT-SYNC-01: one Firestore transaction with its request record, no Google call.
     "/v1/data/account-settings",
-    # [삭제] of a notice follows the account (D6): one Firestore transaction with its request record, no Google call.
-    "/v1/data/chat/notice-skip",
     # SCHOOL-ADMIN: a feedback message is named by its requestId, so a replay stores it once; no Google call.
     "/v1/data/feedback/send",
 })
@@ -621,10 +617,8 @@ class ServerSessionClient:
         delays = recovery.NETWORK_DELAYS if safe_read or replayable else (0.0,)
         timeout = READ_TIMEOUT_SECONDS if method == "GET" or safe_read else (
             REPLAYABLE_TIMEOUT_SECONDS if replayable else EFFECT_TIMEOUT_SECONDS)
-        # The picture sends (CHAT-IMAGE-01, NOTICE-TAB-01) upload the pictures before they send; like every send they
-        # are posted once here and never repeated (not a replayable write).
         # AI-ATT-SERVER-01: ai/gemini calls Google (never replayed) and can take up to three 60-second sends and 20 seconds of waits.
-        if route in {"/v1/data/chat/send", "/v1/data/chat/send-notice-image", "/v1/data/chat/send-guardian-image", "/v1/data/chat/send-student-image", "/v1/data/registrations", "/v1/data/tasks", "/v1/data/reports", "/v1/data/years/report-files", "/v1/data/ai/gemini",
+        if route in {"/v1/data/registrations", "/v1/data/tasks", "/v1/data/reports", "/v1/data/years/report-files", "/v1/data/ai/gemini",
                      # NOTE-AI-KEYS-01: one Gemini send for 쪽지 work, never replayed; the caller's deadline bounds it.
                      "/v1/data/ai/note-gemini"}:
             timeout = 300.0

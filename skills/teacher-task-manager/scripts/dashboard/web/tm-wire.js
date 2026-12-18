@@ -16,7 +16,8 @@
      watchPageErrors()        reports uncaught page errors through diagnostic()
      channel(onMessage)       { post(message), close() } between the windows of this program (same page origin).
                               Messages are plain objects { type, ... }; a page ignores a type it does not know.
-     attendanceBridge(call)   the options of TMAttendance.mount that are plain bridge requests */
+     attendanceBridge(call)   the options of TMAttendance.mount that are plain bridge requests
+     sort                     TABLE-SORT-01: the one rule every list with column names sorts by (see below) */
 (function () {
   "use strict";
 
@@ -84,34 +85,26 @@
   // 출결관리 window. `call(name, ...args)` is the page's own door (it knows the page's account token).
   function attendanceBridge(call) {
     return {
-      // CHAT-IMAGE-01: the app's own screenshot of the class-notice card the window drew (PNG, memory only).
-      captureCard: (clips, scale) => call("capture_card_images", clips, scale),
-      // CHAT-IMAGE-01: today's notices out of the saved 종합 정리, and this PC's record of what was sent of them.
+      // PARENT-NOTICE-04: the 안내 of the notes this PC processed that still wait for a reader (its own record decides), the two
+      // ways that record is closed once the server says a note went out or was taken off, and the 알림장 being made.
       dailyNotices: (today) => call("daily_notices", today),
-      // LOG-VIEW-01: the notes this PC still has for the note keys of a send in the log (to draw its pages again).
-      noticeNotes: (keys) => call("notice_notes", keys),
-      // SENT-LOG-GROUP-01: the pictures of a notice send, kept on this PC only.
-      noticeImagesSave: (requestId, images, names, year) => call("notice_images_save", requestId, images, names || [], year || 0),
-      noticeImagesList: (requestIds) => call("notice_images_list", requestIds),
-      noticeImagesRead: (requestId) => call("notice_images_read", requestId),
-      noticeImagesPrune: (keep, year, olderThan) => call("notice_images_prune", keep, year, olderThan),
-      noticeBegin: (keys, reader, today, more, students, sig) => call("notice_begin", keys, reader, today, more, students || null, sig || ""),
-      noticeFinish: (keys, reader, requestId, outcome, counts, students) => call("notice_finish", keys, reader, requestId, outcome, counts, students || null),
-      // NOTICE-TAB-01 [삭제]: a notice is taken off today's list for one reader (this PC's record only).
-      noticeSkip: (key, reader, students) => call("notice_skip", key, reader, students || null),
-      // LINK-PROMO-01: whether this PC already offered the report app links in this account, and the 담임여부 answer.
-      linkPromoState: () => call("link_promo_state"),
-      linkPromoAsked: () => call("link_promo_asked"),
-      saveCard: (images, name) => call("save_card_images", images, name),
+      noticeFinish: (keys, reader, requestId, outcome) => call("notice_finish", keys, reader, requestId, outcome, null, null),
+      noticeSkip: (key, reader) => call("notice_skip", key, reader, null),
+      familyDraftRead: () => call("family_draft_read"),
+      familyDraftWrite: (draft, rev) => call("family_draft_write", draft, rev),
+      // INTRO-POPUP-01: which menus' first-visit popups this PC turned off in this account, and [다시 보지 않기].
+      introState: () => call("intro_state"),
+      introOff: tab => call("intro_off", tab),
       aiInput: args => call("attendance_ai_input", args),
       aiProgress: token => call("attendance_ai_progress", token),
       diagnostic,
-      openSms: (number, text) => call("open_sms", number, text),
       // 모든 학년도 출결 기록 엑셀로 내보내기 lives in the 종합 tab (owner 2026-11-17).
       exportAll: () => call("attendance_export"),
       // NEIS-SAVE-01: the 나이스 모양 month as xlsx or PDF where the teacher chooses, and Explorer on that file.
       neisSave: (kind, name, doc) => call("neis_save", kind, name, doc),
       neisOpenFolder: () => call("neis_open_folder"),
+      // LINK-QR-ZIP-01: the chosen links' QR pictures (PNG, base64) as one ZIP where the teacher chooses.
+      linkQrSave: (name, files) => call("link_qr_save", name, files),
       // VOICE-WINH-01: the program sends Win+H so Windows voice typing turns on for the AI box.
       voiceTyping: () => call("voice_typing_press"),
       // REPORT-DOC-WINDOW-01: the 출결 신고서 in its own window (REPORT-NO-PRINT-01: it prints from Google Docs' menu).
@@ -130,5 +123,57 @@
     return `<span class="badge ${kind}">${mark} ${esc(label)}</span>`;
   }
 
-  window.TMWire = { AppIssueError, request, sameToken, diagnostic, watchPageErrors, channel, attendanceBridge, esc, badge };
+  /* TABLE-SORT-01 (owner 2026-12-17 「행열이 있는 것들은 상단에 상태., 제목, 보낸사람... 이걸 클릭하면 SORT가 되게 해줘」):
+     one rule for every list with column names, in the look of the record sheet's header (attendance.js SortHead:
+     a button, ⇅ when off, ▲ ascending, ▼ descending, aria-sort on the th).
+       cols   { key: { get(row), type, order?, first? } }
+              type "date" (ISO text or a number; the first press shows the newest first), "num" (largest first),
+              "text" (가나다, localeCompare "ko"), "order" (the place in `order`, the program's own order of a fixed
+              set). `first` (1 or -1) replaces the first direction.
+       sort   null (the list's own order) or { key, dir } with dir 1 ascending, -1 descending.
+     An empty value (null, "", NaN, a value `order` does not hold) is always last, whichever way the column runs.
+     Rows that compare equal keep the order they came in, so the list's own order is the tie-break. */
+  const sortEmpty = v => v == null || v === "" || (typeof v === "number" && Number.isNaN(v));
+  function sortValue(col, row) {
+    const v = col.get(row);
+    if (col.type === "order") { const i = (col.order || []).indexOf(v); return i < 0 ? null : i; }
+    if (col.type === "num") { const n = typeof v === "number" ? v : sortEmpty(v) ? null : Number(v); return sortEmpty(n) ? null : n; }
+    if (col.type === "text") { const t = String(v == null ? "" : v).trim(); return t || null; }
+    return sortEmpty(v) ? null : v;
+  }
+  const sort = {
+    first: col => col.first || (col.type === "date" || col.type === "num" ? -1 : 1),
+    // The same column again turns round; another column starts in its own first direction.
+    next: (now, key, cols) => (now && now.key === key ? { key, dir: -now.dir } : { key, dir: sort.first(cols[key]) }),
+    rows(list, cols, now) {
+      const col = now && cols[now.key];
+      if (!col) return list;
+      const text = col.type === "text";
+      return list.map((row, i) => ({ row, i, v: sortValue(col, row) })).sort((a, b) => {
+        if (a.v === null || b.v === null) return a.v === null && b.v === null ? a.i - b.i : a.v === null ? 1 : -1;
+        const c = text ? a.v.localeCompare(b.v, "ko", { numeric: true }) : a.v < b.v ? -1 : a.v > b.v ? 1 : 0;
+        return now.dir * c || a.i - b.i;
+      }).map(x => x.row);
+    },
+    arrow: (now, key) => (now && now.key === key ? (now.dir < 0 ? "▼" : "▲") : "⇅"),
+    aria: (now, key) => (now && now.key === key ? (now.dir < 0 ? "descending" : "ascending") : "none"),
+    // The header cell for a page drawn as text (school-admin.js). `attrs` is the page's own way to hear the press
+    // (data-action="…" or data-pop="…"); the column's key is in data-col.
+    th(now, key, label, attrs) {
+      const on = now && now.key === key;
+      return `<th scope="col" aria-sort="${sort.aria(now, key)}"><button type="button" class="att-thb" ${attrs} data-col="${esc(key)}">${esc(label)}`
+        + `<span class="att-ar${on ? " att-on" : ""}" aria-hidden="true">${sort.arrow(now, key)}</span></button></th>`;
+    },
+    // The header cell for a Preact page: props { sort, k, label, set(next), cols, cls, as }. `as` "span" draws the
+    // cell of a list that is not a <table>: there the button itself says the order.
+    Head(p) {
+      const h = window.preact.h, on = p.sort && p.sort.key === p.k, cell = p.as === "span";
+      const said = cell && on ? p.label + (p.sort.dir < 0 ? ", 내림차순" : ", 오름차순") : null;
+      return h(cell ? "span" : "th", { scope: cell ? null : "col", class: p.cls || null, "aria-sort": cell ? null : sort.aria(p.sort, p.k) },
+        h("button", { type: "button", class: "att-thb", "aria-label": said, onClick: () => p.set(sort.next(p.sort, p.k, p.cols)) }, p.label,
+          h("span", { class: "att-ar" + (on ? " att-on" : ""), "aria-hidden": "true" }, sort.arrow(p.sort, p.k))));
+    },
+  };
+
+  window.TMWire = { AppIssueError, request, sameToken, diagnostic, watchPageErrors, channel, attendanceBridge, esc, badge, sort };
 })();

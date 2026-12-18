@@ -10,12 +10,13 @@ and sentence for the screen is made here, at display time.
 from __future__ import annotations
 
 import json
+import os
 import re
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from brity_bridge import (
-    account_sessions, analysis_retry, capture_store, drive_attachments, message_archive, note_drive, note_merge, note_restore, outbox,
+    account_sessions, analysis_retry, capture_store, component_lock, drive_attachments, message_archive, note_drive, note_merge, note_restore, outbox,
     paths, pipeline, reg_reason, reregister, structure_summary,
 )
 from brity_bridge.message_operation import MessageOperationBusy, message_operation_lock
@@ -72,6 +73,7 @@ _LEGACY_SENTENCES = (
     # buttons. Saved sentences that name the old places are shown with the new ones.
     (reregister.OLD_BUTTON_GUIDE, reregister.BUTTON_GUIDE),
     (pipeline.OLD_NOTICE_QUEUED_NOTE, NOTICE_PLACE_TEXT),
+    (pipeline.OLD_HELPER_NOTICE_QUEUED_NOTE, NOTICE_PLACE_TEXT),   # CHAT-TO-FAMILY-01
     # HOME-CARDS-01: Home has no notes list; the sentence names the 도우미 window's list.
     (pipeline.OLD_RESULT_UNKNOWN_TEXT, pipeline.RESULT_UNKNOWN_TEXT),
     (_OLD_AGAIN_TEXT, _AGAIN_TEXT),
@@ -489,8 +491,10 @@ def _attachment_total(row) -> int:
     return max(listed, counted, 0)
 
 
-_TITLES: dict = {}   # (source_hash, file mtime, account) -> (title, 발신자, 수신자), so a board refresh opens a changed file only
-_TITLE_CACHE_MAX = 200
+_TITLES: dict = {}   # (source_hash, file mtime, account) -> the head values of _saved_head, so a board refresh opens a changed file only
+# NOTE-BOARD-01: a sort by a column other than 처리한 시각 (or a search) needs the head of every note, so the cache
+# holds more than one page's worth (each value is a few short strings).
+_TITLE_CACHE_MAX = 4000
 # TITLE-BUSY-01: the last title read for a note, shown while a run holds its message file (a [다시 등록하기]
 # or a press). Without it the window title and the board row became the stored first line for that while.
 _LAST_TITLES: dict = {}   # (source_hash, account) -> title
@@ -529,43 +533,90 @@ def _board_sender(sender: str, sent: str, now: datetime) -> str:
     return f"{name}({text if stamp.year == now.year else f'{stamp.year}/{text}'})"
 
 
-def _saved_head(state_dir: Path, source_hash: str, account: str | None, now: datetime) -> tuple[str, str, str]:
-    """(title, 발신자, 수신자) of one saved note for its board row, "" for a value the record does not tell
-    (the stored first line, or "—", stands then). BOARD-01 amendment: the board opens a row's message file
-    for this, once per change of the file, under the message's own lock without waiting; a file being
-    written now keeps the last values read (TITLE-BUSY-01). Only these short head values leave the file."""
+_NO_HEAD = {"title": "", "sender": "", "to": "", "sent": "", "file_count": 0, "files_size": ""}
+
+
+def _saved_head(state_dir: Path, source_hash: str, account: str | None) -> dict:
+    """The head values of one saved note for its board row: title, sender (「이름 · 소속」 as header_meta gives it),
+    to, sent, file_count and files_size; "" (0) for a value the record does not tell (the stored first line, or
+    "—", stands then). BOARD-01 amendment: the board opens a row's message file for this, once per change of the
+    file, under the message's own lock without waiting; a file being written now keeps the last values read
+    (TITLE-BUSY-01). Only these short head values leave the file."""
     if not _SOURCE_HASH_RE.fullmatch(source_hash):
-        return "", "", ""
+        return dict(_NO_HEAD)
     try:
         stamp = message_archive.message_path(state_dir, source_hash).stat().st_mtime_ns
     except OSError:
-        return "", "", ""
+        return dict(_NO_HEAD)
     key = (source_hash, stamp, account)
     last = (source_hash, account)
     if key not in _TITLES:
         document, state = _message(state_dir, source_hash, account)
         if state == "busy":
-            sender, to = _LAST_PEOPLE.get(last, ("", ""))
-            return _remember_title(source_hash, account, ""), sender, to
-        title, sender, to = "", "", ""
+            return {**_LAST_PEOPLE.get(last, _NO_HEAD), "title": _remember_title(source_hash, account, "")}
+        head = dict(_NO_HEAD)
         if document is not None:
-            title = structure_summary.note_title(document)
+            head["title"] = structure_summary.note_title(document)
             try:
                 meta = structure_summary.header_meta(document)
             except Exception:  # noqa: BLE001 - display only: the cells show "—"
                 meta = {}
-            sender = _board_sender(meta.get("sender", ""), meta.get("sent", ""), now)
-            sender = "" if sender == "—" else sender
-            to = " ".join(_text(meta.get("to")).split())[:80]
+            head["sender"] = " ".join(_text(meta.get("sender")).split())[:80]
+            head["to"] = " ".join(_text(meta.get("to")).split())[:80]
+            # A merged note: the first note's sent time (note_merge.header_meta sent_first).
+            head["sent"] = _text(meta.get("sent_first") or meta.get("sent")).strip()[:40]
+            try:
+                head["file_count"] = max(0, int(meta.get("file_count") or 0))
+            except (TypeError, ValueError):
+                head["file_count"] = 0
+            head["files_size"] = "".join(_text(meta.get("files_size")).split())[:16]
         if len(_TITLES) >= _TITLE_CACHE_MAX:
             _TITLES.clear()
-        _TITLES[key] = (title, sender, to)
-    title, sender, to = _TITLES[key]
-    if sender or to:
+        _TITLES[key] = head
+    head = dict(_TITLES[key])
+    if head["sender"] or head["to"]:
         if len(_LAST_PEOPLE) >= _TITLE_CACHE_MAX:
             _LAST_PEOPLE.clear()
-        _LAST_PEOPLE[last] = (sender, to)
-    return _remember_title(source_hash, account, title), sender, to
+        _LAST_PEOPLE[last] = {**head, "title": ""}
+    head["title"] = _remember_title(source_hash, account, head["title"])
+    return head
+
+
+_WEEKDAY_ONE = "월화수목금토일"
+
+
+def _board_stamp(stamp: datetime | None, now: datetime, timed: bool = True) -> str:
+    """NOTE-BOARD-01: a time of the board, 12/16(화) 09:12 (another year: 2025/12/16(화) 09:12); "" without one."""
+    if stamp is None:
+        return ""
+    text = f"{stamp:%m/%d}({_WEEKDAY_ONE[stamp.weekday()]})" + (f" {stamp:%H:%M}" if timed else "")
+    return text if stamp.year == now.year else f"{stamp.year}/{text}"
+
+
+def _sent_stamp(sent: str) -> tuple[datetime | None, bool]:
+    """(the note's sent time, whether it tells the hour) from 2026-12-16(화) 09:12 or 2026-12-16 09:12."""
+    found = _HEAD_SENT_RE.match(_text(sent).strip())
+    if not found:
+        return None, False
+    try:
+        hour, minute = (int(part) for part in found.group(4).split(":")) if found.group(4) else (0, 0)
+        return datetime(int(found.group(1)), int(found.group(2)), int(found.group(3)), hour, minute), bool(found.group(4))
+    except ValueError:
+        return None, False
+
+
+_SIZE_RE = re.compile(r"([\d.,]+)([KMG]?)B", re.IGNORECASE)
+
+
+def _size_bytes(text: str) -> float:
+    """「284KB」 as a number, for the order of the 첨부 column only; 0 when it cannot be read."""
+    found = _SIZE_RE.fullmatch(_text(text))
+    if not found:
+        return 0.0
+    try:
+        return float(found.group(1).replace(",", "")) * {"": 1, "K": 1024, "M": 1024 ** 2, "G": 1024 ** 3}[found.group(2).upper()]
+    except ValueError:
+        return 0.0
 
 
 def _board_row(config_dir: Path, group: dict, now: datetime, account: str | None) -> dict:
@@ -584,14 +635,34 @@ def _board_row(config_dir: Path, group: dict, now: datetime, account: str | None
     attachments = _attachment_total(row)
     info = _sync_info(config_dir, source_hash)
     unresolved = delivery and any(a.get("status") in outbox.UNRESOLVED for a in delivery.get("actions") or ())
-    title, sender, to = _saved_head(paths.bridge_state_dir(config_dir), source_hash, account, now)
-    if not sender:   # a record without the message file: the sender and time the capture row kept
-        sender = _board_sender(row.get("message_sender"), _text(row.get("message_sent_at")).replace("T", " "), now)
+    head = _saved_head(paths.bridge_state_dir(config_dir), source_hash, account)
+    title, to = head["title"], head["to"]
+    # A record without the message file: the sender and time the capture row kept.
+    whole = head["sender"] or " ".join(_text(row.get("message_sender")).split())[:80]
+    sent_raw = head["sent"] or _text(row.get("message_sent_at")).replace("T", " ")
+    sender = _board_sender(whole, sent_raw, now)
+    # NOTE-BOARD-01 (owner 2026-12-17): the nine columns of the board. 보낸 사람 is the name and 소속 the school of
+    # header_meta's 「이름 · 소속」 (a plain stored sender has no 소속); 보낸 시각, 받는 사람 and 첨부 are the note's own
+    # head values; 처리한 시각 is the first processing time. A value the record does not hold is "" (drawn —).
+    name, _dot, org = whole.partition(" · ")
+    sent_at, sent_timed = _sent_stamp(sent_raw)
+    first_when = _text(group.get("first_when") or row.get("when"))
+    attachments = max(attachments, head["file_count"])
     return {
         "source_hash": source_hash,
         "when": _text(row.get("when")),
         # The first processing time, as the board order (owner 2026-11-26); "when" stays the newest attempt.
         "when_text": _short_when(group.get("first_when") or row.get("when"), now),
+        "first_when": first_when,
+        "done_text": _board_stamp(_parse_when(first_when), now),
+        "sender_name": name.strip(),
+        "org": org.strip(),
+        "sent_at": f"{sent_at:%Y-%m-%d %H:%M}" if sent_at else "",
+        "sent_text": _board_stamp(sent_at, now, sent_timed),
+        "to": to,
+        "files_count": attachments,
+        "files_size": head["files_size"] if attachments else "",
+        "files_text": (f"{attachments}개" + (f" · {head['files_size']}" if head["files_size"] else "")) if attachments else "",
         "status": {"tone": tone, "label": label},
         "preview": title or _preview(row),
         # X2 (owner 2026-12-02): 발신자 and 수신자 replace 등록 on the board (the counts stay in the window).
@@ -608,16 +679,131 @@ def _board_row(config_dir: Path, group: dict, now: datetime, account: str | None
         "pick_off_text": note_merge.DECIDE_FIRST if unresolved else _gate_view(info)["text"],
         "elsewhere": _elsewhere(info),
         "origin": "other-pc" if info.get("adopted") else "",
+        # NOTE-BOARD-01: how many notes a merged note was made of (the 「통합 N」 mark before its title), else 0.
+        "merged": len(row["merged_from"]) if isinstance(row.get("merged_from"), list) else 0,
     }
 
 
-def board_page(config_dir, page=1, page_size=10) -> dict:
-    """One page of the Home board, ready to draw."""
+# SUMMARY-LIST-SHORT-01: what each message file said last time ({source_hash: [modified, size, verdict]}), kept in this PC's
+# state folder: a file that did not change is not read again, also after a restart. It is only a cache of the
+# verdicts; without it they are worked out again.
+_NO_OUTLINE_FILE = "no-outline.json"
+
+
+def _no_outline_filter(state_dir: Path, account: str | None):
+    """(hide, save) of one list read. hide(source_hash) is True for a saved note that never gets a 요약정리
+    (structure_summary.never_outlined). A note whose file is missing, being written or cannot be read is not
+    judged: False, and it is asked again next time."""
+    place = state_dir / _NO_OUTLINE_FILE
+    try:
+        known = json.loads(place.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        known = {}
+    known = known if isinstance(known, dict) else {}
+    kept: dict[str, list] = {}
+
+    def hide(source_hash: str) -> bool:
+        if not _SOURCE_HASH_RE.fullmatch(source_hash):
+            return False
+        try:
+            at = message_archive.message_path(state_dir, source_hash).stat()
+            mark = [at.st_mtime_ns, at.st_size]
+            seen = known.get(source_hash)
+            if isinstance(seen, list) and len(seen) == 3 and seen[:2] == mark and isinstance(seen[2], bool):
+                kept[source_hash] = seen
+                return seen[2]
+            document, state = _message(state_dir, source_hash, account)
+            if state != "saved":
+                return False
+            kept[source_hash] = [*mark, structure_summary.never_outlined(document)]
+        except Exception:  # noqa: BLE001 - a record that cannot be read stays in the list
+            return False
+        return kept[source_hash][2]
+
+    def save() -> None:
+        if kept != known:
+            try:
+                component_lock.atomic_write_text_unique(place, json.dumps(kept))
+            except OSError:
+                pass   # worked out again next time
+
+    return hide, save
+
+
+# NOTE-BOARD-01 (owner 2026-12-17 「상단에 상태., 제목, 보낸사람... 이걸 클릭하면 SORT가 되게 해줘」): the columns the board
+# can be ordered by and the direction of a first press (True: descending). Times newest first, text 가나다, 상태 by
+# BOARD_STATUS_ORDER, 첨부 most files first. A row without the value is last in both directions.
+BOARD_SORTS = {"status": False, "title": False, "sender": False, "org": False, "sent": True, "to": False,
+               "files": True, "when": True}
+# 상태, ascending: what the teacher has to act on first, what is fine last. A label not listed stands by its tone.
+BOARD_STATUS_ORDER = ("확인 필요", "등록 못 함", "통합 못 함", "일부만 등록", "확인 못 함", "등록 대기", "보내지 않음",
+                      "등록 꺼 둠", "AI 없이 저장", "미리보기", "등록할 것 없음", "통합함", "등록함", "통합 후 등록함")
+_STATUS_TONE_RANK = {"y": 0, "r": 1, "n": 5, "g": 12}
+
+
+def _board_sort_key(row: dict, column: str):
+    """The value one board row is ordered by; None when the row does not hold it (such rows go last)."""
+    if column == "status":
+        status = row.get("status") or {}
+        label = _text(status.get("label"))
+        if label in BOARD_STATUS_ORDER:
+            return BOARD_STATUS_ORDER.index(label)
+        return _STATUS_TONE_RANK.get(_text(status.get("tone")), 5)
+    if column == "files":
+        return (row["files_count"], _size_bytes(row["files_size"])) if row.get("files_count") else None
+    field = {"title": "preview", "sender": "sender_name", "org": "org", "sent": "sent_at", "to": "to",
+             "when": "first_when"}[column]
+    value = _text(row.get(field)).strip()
+    return value.casefold() if value else None
+
+
+def board_page(config_dir, page=1, page_size=10, outlined=False, sort="", descending=None, query="") -> dict:
+    """One page of the notes list, ready to draw. outlined: without the notes that never get a 요약정리
+    (SUMMARY-LIST-SHORT-01; the board of NOTE-BOARD-01 lists every note and does not ask for it).
+    NOTE-BOARD-01: sort is a key of BOARD_SORTS (anything else: 처리한 시각), descending its direction (None: the
+    column's first direction), query the letters looked for in 제목 · 보낸 사람 · 소속. The order and the search are
+    made over every note before the page is cut; the answer says which sort it used and counts what matched."""
     config_dir = Path(config_dir)
-    result = capture_store.read_board_page(paths.bridge_state_dir(config_dir), page, page_size)
+    state_dir, account = paths.bridge_state_dir(config_dir), _session_account(config_dir)
+    column = sort if sort in BOARD_SORTS else "when"
+    down = BOARD_SORTS[column] if descending is None else bool(descending)
+    wanted = " ".join(_text(query).split()).casefold()[:80]
+    hide, save = _no_outline_filter(state_dir, account) if outlined else (None, None)
     now = datetime.now()
-    account = _session_account(config_dir)
-    result["items"] = [_board_row(config_dir, group, now, account) for group in result["items"]]
+    size = max(1, int(page_size))
+    if column == "when" and down and not wanted:
+        # The first scene: the store cuts the page, so only its ten rows are built.
+        result = capture_store.read_board_page(state_dir, page, size, hide)
+        result["items"] = [_board_row(config_dir, group, now, account) for group in result["items"]]
+        newest = result["items"][0]["when"] if result["items"] and result["page"] == 1 else ""
+    else:
+        # Every note, newest first; a tie keeps that order (the sort is stable in both directions).
+        result = capture_store.read_board_page(state_dir, 1, 10 ** 9, hide)
+        groups = result["items"]
+        newest = _text(groups[0]["row"].get("when")) if groups else ""
+        if column == "when" and not wanted:
+            groups = groups[::-1]   # oldest first: only the page's rows are built
+            rows = None
+        else:
+            rows = [_board_row(config_dir, group, now, account) for group in groups]
+            if wanted:
+                rows = [row for row in rows if any(wanted in _text(row.get(field)).casefold()
+                                                   for field in ("preview", "sender_name", "org"))]
+            keyed = [(_board_sort_key(row, column), row) for row in rows]
+            held = sorted((pair for pair in keyed if pair[0] is not None), key=lambda pair: pair[0], reverse=down)
+            rows = [row for _key, row in held] + [row for key, row in keyed if key is None]
+        total = len(groups) if rows is None else len(rows)
+        total_pages = (total + size - 1) // size
+        current = min(max(1, int(page)), total_pages or 1)
+        cut = slice((current - 1) * size, current * size)
+        items = [_board_row(config_dir, group, now, account) for group in groups[cut]] if rows is None else rows[cut]
+        result.update({"items": items, "page": current, "page_size": size, "total": total, "total_pages": total_pages})
+    if save:
+        save()
+    result["sort"] = {"column": column, "descending": down}
+    # The newest note of all (the 「방금」 mark), when this read knows it: page 1 of the first scene, or any full read.
+    result["newest_when"] = newest
+    result["query"] = wanted
     # Notes handled on another PC are being brought from Drive now (said only while that pass lives, C6).
     try:
         result["restore"] = note_restore.place(config_dir)
@@ -1051,7 +1237,7 @@ def _lead(latest, delivery, unread: bool, retryable: bool, ai_wait: str = "") ->
 
 
 # AI-OFF-01 (owner 2026-12-09): the actions that need an AI are off, with this reason, while none is connected.
-AI_OFF_TEXT = "AI가 연결되지 않았어요. [기본 설정 → 개인 구독 중인 AI 연결]에서 연결하면 쓸 수 있어요."
+AI_OFF_TEXT = "AI가 연결되지 않았어요. [기본 설정 → AI 연결]에서 연결하면 쓸 수 있어요."
 
 
 def ai_off_now(config_dir) -> bool:
@@ -1242,7 +1428,7 @@ def _empty_text(latest, original_state: str) -> str:
         if latest.get("outputs_all_off") is True:
             return "단축키로 만들 것을 모두 꺼 두어 분석하지 않고 쪽지만 보관했어요."
         if latest.get("ai_off") is True:
-            return "AI가 연결되지 않아 분석하지 않고 쪽지만 저장했어요. [기본 설정 → 개인 구독 중인 AI 연결]에서 연결한 뒤 같은 쪽지에서 단축키를 다시 누르면 등록해요."
+            return "AI가 연결되지 않아 분석하지 않고 쪽지만 저장했어요. [기본 설정 → AI 연결]에서 연결한 뒤 같은 쪽지에서 단축키를 다시 누르면 등록해요."
         if latest.get("outputs_off"):
             return "켜 둔 종류로는 등록할 것이 없어 아무것도 만들지 않았어요."
         return "분석 결과 일정·할 일이 없어 아무것도 만들지 않았어요."
@@ -1841,13 +2027,14 @@ def _phone_notice(config_dir, source_hash) -> dict | None:
     try:
         part = (structure_summary.notice_part(document) if structure_summary.has_outline(document)
                 else structure_summary.short_notice_part(document)) or {}
-    except Exception:  # noqa: BLE001 - a record that cannot be read has no notice to offer (as daily_notices)
-        return None
-    if not part.get("items"):
+    except Exception:  # noqa: BLE001 - a record that cannot be read: the phone counts the note as not read (daily_notices: busy)
+        part = {"broken": 1}
+    if not part.get("items") and not part.get("broken"):
         return None
     return {"first": min(seen)[:10], "server_key": _notice_server_key(message, source_hash),
-            "title": _text(part.get("title")) or "제목 없는 쪽지", "items": part["items"],
-            **({"headline": part["headline"]} if isinstance(part.get("headline"), dict) else {})}
+            "title": _text(part.get("title")) or "제목 없는 쪽지", "items": part.get("items") or [],
+            **({"headline": part["headline"]} if isinstance(part.get("headline"), dict) else {}),
+            **({"broken": part["broken"]} if part.get("broken") else {})}   # R2-03: pieces of it could not be read
 
 
 def phone_props(view) -> dict:
@@ -2008,13 +2195,26 @@ def _notice_done(record: dict) -> bool:
     return bool(entries) and all(entry["result"] in ("sent", _NOTICE_SKIP) for entry in entries)
 
 
-def _recent_note_hashes(state_dir: Path) -> list[str]:
-    """NOTICE-KEEP-01: the newest NOTICE_SCAN message files of any day, oldest first (today's are among them)."""
+def _recent_note_hashes(state_dir: Path) -> tuple[list[str], int]:
+    """NOTICE-KEEP-01: the newest NOTICE_SCAN message files of any day, oldest first (today's are among them), and how many
+    files could not be looked at. No message folder yet is no note; a folder that cannot be read raises (PN-24: a failed
+    read is never an empty list)."""
+    found, unread = [], 0
     try:
-        files = sorted(message_archive.messages_dir(state_dir).glob("*.json"), key=lambda path: path.stat().st_mtime)
-    except OSError:
-        return []
-    return [path.stem for path in files[-NOTICE_SCAN:] if _SOURCE_HASH_RE.fullmatch(path.stem)]
+        entries = list(os.scandir(message_archive.messages_dir(state_dir)))
+    except FileNotFoundError:
+        return [], 0
+    for entry in entries:
+        path = Path(entry.path)
+        if path.suffix != ".json" or not _SOURCE_HASH_RE.fullmatch(path.stem):
+            continue
+        try:
+            found.append((path.stat().st_mtime, path.stem))
+        except FileNotFoundError:
+            continue   # removed meanwhile
+        except OSError:
+            unread += 1
+    return [stem for _when, stem in sorted(found)[-NOTICE_SCAN:]], unread
 
 
 def _today_note_hashes(state_dir: Path, today: str) -> list[str]:
@@ -2043,13 +2243,15 @@ def daily_notices(config_dir, today="", in_flight=()) -> dict:
     """The notices of today, from this PC's files only (no request).
 
     {"notes": [{"key", "title", "items", "students": {...}, "parents": {...}, "personal": {...}}], "making": n,
-     "missing": n, "busy": n (notes of today whose file could not be read now: read again), "switches": {"students", "parents"}, "homeroom": bool, "auto_outline": bool}
+     "missing": n, "busy": n (notes that could not be read now: read again), "switches": {"students", "parents"}, "homeroom": bool, "auto_outline": bool}
     notes: every note first processed today (its earliest saved time; a later press on an older note does
     not count) whose saved 종합 정리 says something to students or parents; "items" is
     structure_summary.notice_part(), in the order the notes were first processed. students/parents: _notice_state();
     personal: {"blocked": bool, "students": {student id: _notice_state()}} (only students this PC has an entry for). in_flight: request ids of sends that are running
     in this program. making: notes of today whose 종합 정리 is being made now. missing: notes of today
-    that have none and are long enough for one (made later, they join the list)."""
+    that have none and are long enough for one (made later, they join the list).
+    Only notes of the school year of `today` (from 1 March) are listed: what an earlier year said is not sent again (PN-06).
+    Raises when the message folder or the capture rows cannot be read: the window then says so and sends nothing (PN-24)."""
     from brity_bridge.settings import chat_notice_switches, load_settings
 
     config_dir = Path(config_dir)
@@ -2065,18 +2267,25 @@ def daily_notices(config_dir, today="", in_flight=()) -> dict:
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", today) or not any(out["switches"].values()):
         return out   # both readers are off: nothing is offered, counted or waited for
     now, found = datetime.now(), []
+    year_from = f"{int(today[:4]) - (today[5:7] < '03')}-03-01"
     try:
-        merged_away = capture_store.merged_from_hashes(capture_store._capture_rows(state_dir))   # NOTE-MERGE-01
-    except OSError:
-        merged_away = set()
-    for source_hash in _recent_note_hashes(state_dir):
+        with capture_store.captures_path(state_dir).open("rb"):
+            pass   # rows that cannot be read would bring the originals of a merged note back
+    except FileNotFoundError:
+        pass
+    merged_away = capture_store.merged_from_hashes(capture_store._capture_rows(state_dir))   # NOTE-MERGE-01
+    hashes, out["busy"] = _recent_note_hashes(state_dir)
+    for source_hash in hashes:
         if source_hash in merged_away:
             continue   # its notice is the merged note's now
         # The tab strip, the tab and the Home tile read at the same moment (after ↻ all three do). Each read
         # holds the note's lock for one read, so a read that only tried once lost the note and its count was 0
         # while another reader listed the row (candidate 23). Wait for the lock; a note still held (a capture
         # is writing it) is counted as busy and the window reads again.
-        document, state = _message(state_dir, source_hash, account, NOTICE_LOCK_WAIT)
+        try:
+            document, state = _message(state_dir, source_hash, account, NOTICE_LOCK_WAIT)
+        except (OSError, ValueError):   # this one file cannot be read: the others still can, and the window says how many
+            state = "busy"
         if state == "busy":
             out["busy"] += 1
             continue
@@ -2092,11 +2301,12 @@ def daily_notices(config_dir, today="", in_flight=()) -> dict:
         # earlier day stays on the list while its notice still waits for a reader (not sent, not taken off with
         # [삭제]). A note of today is listed as before, sent or not. Which day a note belongs to is unchanged.
         is_today = first.startswith(today)
-        if not is_today and not re.fullmatch(r"\d{4}-\d{2}-\d{2}.*", first):
+        if not is_today and (not re.fullmatch(r"\d{4}-\d{2}-\d{2}.*", first) or first[:10] < year_from):
             continue
         if not is_today:
-            record, blocked = _read_notice_sent(state_dir, source_hash, account)
-            if blocked or _notice_done(record):
+            # A record that cannot be read stays listed as "blocked": the window shows it and never sends it (C7).
+            record, _blocked = _read_notice_sent(state_dir, source_hash, account)
+            if _notice_done(record):
                 continue
         if not structure_summary.has_outline(document):
             try:
@@ -2116,14 +2326,17 @@ def daily_notices(config_dir, today="", in_flight=()) -> dict:
             # to inform students or parents, straight from its body (no request).
             part = (structure_summary.notice_part(document) if structure_summary.has_outline(document)
                     else structure_summary.short_notice_part(document)) or {}
-        except Exception:  # noqa: BLE001 - a record that cannot be read has no notice to offer
+        except Exception:  # noqa: BLE001 - this one record cannot be read: the window says so, the others are listed
+            out["busy"] += 1
             continue
         if not part.get("items"):
+            out["busy"] += 1 if part.get("broken") else 0   # R2-03: it may say something, and nothing of it could be read
             continue
         record, blocked = _read_notice_sent(state_dir, source_hash, account)
         found.append((first, {
             "key": source_hash, "server_key": _notice_server_key(message, source_hash), "title": _text(part.get("title")) or "제목 없는 쪽지", "items": part["items"],
             **({"headline": part["headline"]} if isinstance(part.get("headline"), dict) else {}),   # NOTICE-HEAD-02
+            **({"broken": part["broken"]} if part.get("broken") else {}),   # R2-03: pieces of it could not be read
             **{reader: _notice_state(record.get(reader), blocked, now, in_flight) for reader in NOTICE_READERS},
             NOTICE_PERSONAL: {"blocked": blocked, "students": {student: _notice_state(entry, False, now, in_flight)
                                                               for student, entry in (record.get(NOTICE_PERSONAL) or {}).items()}}}))

@@ -23,7 +23,10 @@
   const termName = t => t.year + T.schoolYear + ' ' + t.half + T.term;
   const semester = (v, id) => id ? termName(v.terms.find(t => t.id === id) || { year: id.slice(0, 4), half: id.slice(-1) }) : T.allTerms;
   const yearOf = day => +day.slice(0, 4) - (+day.slice(5, 7) < 3 ? 1 : 0);
+  const halfOf = day => +day.slice(5, 7) >= 3 && +day.slice(5, 7) <= 7 ? 1 : 2;
   const yearEnd = year => add((year + 1) + '-03-01', -1);
+  const defaultTerm = (year, half) => ({ year, half, start: year + (half === 1 ? '-03-01' : '-08-01'),
+    end: half === 1 ? year + '-07-31' : yearEnd(year) });
   const gradeText = n => n ? n + T.grade : T.all;
   const classes = x => (x.groups || [x.group]).map(group => x.grade + '-' + group);
   const label = x => classes(x).join(', ');
@@ -36,6 +39,13 @@
   const unique = rows => [...new Set(rows)];
   const options = (n, format, start = 1) => Array.from({ length: n }, (_, i) =>
     html`<option value=${i + start}>${format(i + start)}</option>`);
+  // Owner 2026-12-14 (「담당학년은 중고는 3학년, 초는 6학년까지야」): 중학교 and 고등학교 offer grades 1 to 3, other
+  // schools 1 to 6; the answer only names the school. A grade a grant already has stays listed.
+  const scopeOptions = (v, kept) => {
+    const top = /(중학교|고등학교)$/.test(String(v.school || '').trim()) ? 3 : 6;
+    return [0, ...Array.from({ length: top }, (_, i) => i + 1), ...(kept > top ? [kept] : [])]
+      .map(n => html`<option value=${n}>${gradeText(n)}</option>`);
+  };
   const button = (name, run, tone = '', disabled = false, attrs = {}) =>
     html`<button ...${attrs} type="button" class=${'ct-btn ' + tone} disabled=${disabled} onClick=${run}>${name}</button>`;
   const submit = (text, disabled = false, tone = 'primary') =>
@@ -97,7 +107,9 @@
     const [role, set] = useState(null);
     const [review, ask] = useState('');
     const [reason, explain] = useState('');
-    const staff = v.staff.filter(x => x.id !== v.me.id);
+    // Owner 2026-12-14: the administrator may assign their own account. A server that still refuses it does not send
+    // assignSelf, and then the own row stays out of the list as before.
+    const staff = v.assignSelf ? v.staff : v.staff.filter(x => x.id !== v.me.id);
     const found = staff.filter(x => [staffName(x), x.subject, x.classes, ...rolesOf(x.grant)].join(' ')
       .toLowerCase().includes(query.trim().toLowerCase()));
     const select = x => {
@@ -144,7 +156,7 @@
         ${field(T.term, html`<select name="termId" value=${role.termId} onChange=${value(x => set({ ...role, termId: x }))}>
           <option value="">${T.allTerms}</option>${termIds.map(id => html`<option value=${id}>${semester(v, id)}</option>`)}</select>`)}
         ${field(T.scope, html`<select name="grade" value=${role.grade} onChange=${value(x => set({ ...role, grade: +x }))}>
-          ${options(13, gradeText, 0)}</select>`)}
+          ${scopeOptions(v, role.grade)}</select>`)}
       </div>
       ${hint(T.grantPeriodHint)}
       <div class="ct-fields">${dates(role, set)}</div>
@@ -156,13 +168,10 @@
   }
 
   function Term({ view: v, write, cancel }) {
-    const initial = (year, half) => ({ year, half, start: year + (half === 1 ? '-03-01' : '-08-01'),
-      end: half === 1 ? year + '-07-31' : yearEnd(year) });
     const [term, set] = useState(() => {
-      if (v.grant?.termId) return initial(...v.grant.termId.split('-').map(Number));
-      if (v.term) return initial(v.term.year + (v.term.half === 2 ? 1 : 0), v.term.half === 1 ? 2 : 1);
-      const month = +v.today.slice(5, 7);
-      return initial(yearOf(v.today), month >= 3 && month <= 7 ? 1 : 2);
+      if (v.grant?.termId) return defaultTerm(...v.grant.termId.split('-').map(Number));
+      if (v.term) return defaultTerm(v.term.year + (v.term.half === 2 ? 1 : 0), v.term.half === 1 ? 2 : 1);
+      return defaultTerm(yearOf(v.today), halfOf(v.today));
     });
     if (!mayCreate(v)) return empty(T.termMissing);
     const invalid = !validDates(term) || term.start === term.end;
@@ -171,8 +180,8 @@
       ${!v.term && hint(T.newTerm)}
       <div class="ct-fields">
         ${field(T.schoolYear, html`<input type="number" name="year" required min="2000" max="2100" disabled=${!!v.grant.termId} value=${term.year}
-          onChange=${value(x => { if (+x >= 2000 && +x <= 2100) set(initial(+x, term.half)); })} />`)}
-        ${field(T.term, html`<select name="half" disabled=${!!v.grant.termId} value=${term.half} onChange=${value(x => set(initial(term.year, +x)))}>
+          onChange=${value(x => { if (+x >= 2000 && +x <= 2100) set(defaultTerm(+x, term.half)); })} />`)}
+        ${field(T.term, html`<select name="half" disabled=${!!v.grant.termId} value=${term.half} onChange=${value(x => set(defaultTerm(term.year, +x)))}>
           <option value="1">${T.first}</option><option value="2">${T.second}</option></select>`)}
         ${dates(term, set, { start: term.year + '-03-01', end: yearEnd(term.year) })}
       </div>
@@ -369,17 +378,34 @@
       </section>`;
   }
 
-  function Week({ week, day, move, view: v }) {
+  function Week({ week, day, move, view: v, phone, plan }) {
+    const dates = html`<strong>${shortDate(week)} – ${shortDate(add(week, 4))}</strong>`;
+    const first = week <= v.term.start, last = add(week, 6) >= v.term.end;
+    const outside = v.today < v.term.start || v.today > v.term.end;
     const off = week > v.term.end || add(week, 4) < v.term.start;
     const jump = value(x => { if (x && x >= v.term.start && x <= v.term.end) move(monday(x), x); });
+    const picker = html`<input class="ct-jump" aria-label=${T.day} type="date" min=${v.term.start} max=${v.term.end}
+      value=${off ? '' : day || thisWeek(week, v.term).start} onChange=${jump} />`;
+    // The window names its three buttons. All three stay; one that cannot move is disabled.
+    // On Saturday and Sunday the coming week counts as this week, as when the window opens.
+    // A teacher's own timetable shows only the dates; the pages that prepare a timetable keep the date to jump to.
+    if (!phone) {
+      const current = defaultWeek(v);
+      return html`<div class="ct-head">
+        <div class="ct-inline">${dates}${plan && picker}</div>
+        <div class="ct-inline ct-week">
+          ${button(T.prev, () => move(add(week, -7)), '', first)}
+          ${button(T.currentWeek, () => move(current), '', outside || week === current)}
+          ${button(T.next, () => move(add(week, 7)), '', last)}
+        </div>
+      </div>`;
+    }
     return html`<div class="ct-head">
-      <div class="ct-inline"><strong>${shortDate(week)} – ${shortDate(add(week, 4))}</strong>
-        <input class="ct-jump" aria-label=${T.day} type="date" min=${v.term.start} max=${v.term.end}
-          value=${off ? '' : day || thisWeek(week, v.term).start} onChange=${jump} /></div>
+      <div class="ct-inline">${dates}${picker}</div>
       <div class="ct-inline ct-week">
-        ${button('‹', () => move(add(week, -7)), '', week <= v.term.start, { 'aria-label': T.prev, title: T.prev })}
-        ${button(T.today, () => move(monday(v.today)), '', v.today < v.term.start || v.today > v.term.end)}
-        ${button('›', () => move(add(week, 7)), '', add(week, 6) >= v.term.end, { 'aria-label': T.next, title: T.next })}
+        ${button('‹', () => move(add(week, -7)), '', first, { 'aria-label': T.prev, title: T.prev })}
+        ${button(T.today, () => move(monday(v.today)), '', outside)}
+        ${button('›', () => move(add(week, 7)), '', last, { 'aria-label': T.next, title: T.next })}
       </div>
     </div>`;
   }
@@ -557,7 +583,7 @@
     `));
   }
 
-  function Schedule({ view: v, section, homeClass, preferredClass, week, move, write, show, scrollUp }) {
+  function Schedule({ view: v, section, homeClass, preferredClass, week, move, write, show, scrollUp, phone }) {
     const [lesson, pickLesson] = useState(null);
     const edit = x => { pickLesson(x); scrollUp(); };
     const plan = ['edit', 'published', 'publish'].includes(section);
@@ -567,6 +593,8 @@
     if (!v.term || (plan && termMissing(v))) return plan && mayCreate(v)
       ? html`<${Term} view=${v} write=${write} cancel=${() => show('mine')} />` : card('', empty(T.termMissing));
     if (section === 'publish') return html`<${Publish} view=${v} write=${write} week=${week} rows=${changes(v)} cancel=${() => show('edit')} />`;
+    // Before the first publication there is no week to move through.
+    if (!phone && !plan && !v.edition) return card('', empty(T.unpublished));
     const span = thisWeek(week, v.term);
     const day = between({ day: pickedDay }, span) ? pickedDay
       : between({ day: v.today }, span) ? v.today : span.start;
@@ -578,9 +606,12 @@
     const pool = plan ? draft ? v.draft : v.published : mine ? v.personal : homeroomRows || v.classSchedule;
     const groups = unique((plan ? v.draft.concat(v.published) : v.classSchedule).flatMap(classes))
       .sort((a, b) => a.localeCompare(b, 'ko', { numeric: true }));
+    // The window's class timetable lists class names only: it opens on the homeroom class and always shows one class.
+    const named = !phone && !plan;
+    const first = groups.includes(homeClass) ? homeClass : groups[0] || '';
     // A homeroom never falls back to showing all classes when its schedule is still empty.
     const current = mine ? '' : homeroom ? homeClass : group === null
-      ? (draft && groups.includes(preferredClass) ? preferredClass : groups.includes(homeClass) ? homeClass : groups[0] || '') : groups.includes(group) ? group : '';
+      ? (draft && groups.includes(preferredClass) ? preferredClass : first) : groups.includes(group) ? group : named ? first : '';
     const selected = pool.filter(x => between(x, span) && (!current || classes(x).includes(current)) && (!teacher || teaches(x, teacher))).sort(compare);
     const create = (day, period) => edit({ grade: v.grant?.grade || +current.split('-')[0] || 1,
       group: +current.split('-')[1] || 1, teacher, day, period, subject: '', room: '' });
@@ -589,11 +620,11 @@
     const upcoming = mine && v.personal.filter(x => x.day > v.today || (x.day === v.today && Date.parse(x.startAt) >= Date.now())).sort(compare)[0];
     const back = () => edit(null);
     const blank = !draft && !v.edition ? T.unpublished : mine && !pool.length ? T.noAssigned : current || teacher ? T.noMatch : T.none;
-    const toolbar = !mine && html`<div class="ct-head">
+    const toolbar = !mine && !(named && !groups.length) && html`<div class="ct-head">
       <div class="ct-inline">
         ${homeroom && html`<b>${T.homeClass} · ${current}</b>`}
         ${!homeroom && html`<select aria-label=${T.classView} value=${current} onChange=${value(x => { filter(x); back(); })}>
-          <option value="">${T.classFilter} · ${plan ? gradeText(v.grant?.grade) : T.showAll}</option>
+          ${!named && html`<option value="">${T.classFilter} · ${plan ? gradeText(v.grant?.grade) : T.showAll}</option>`}
           ${groups.map(g => html`<option value=${g}>${g}</option>`)}</select>`}
         ${plan && html`<select aria-label=${T.teacherFilter} value=${teacher} onChange=${value(x => { focus(x); if (x) filter(''); back(); })}>
           <option value="">${T.teacherFilter} · ${T.showAll}</option>
@@ -602,7 +633,7 @@
     </div>`;
     const schedule = html`<section class="ct-card ct-week-page">
       ${upcoming && line(T.nextLesson, describe(upcoming), !upcoming.estimatedTime && upcoming.startAt && meta(when(upcoming.startAt).slice(11)))}
-      <${Week} view=${v} week=${week} day=${day} move=${(x, chosen) => { changeDay(chosen || ''); move(x); back(); }} />
+      <${Week} view=${v} week=${week} day=${day} phone=${phone} plan=${plan} move=${(x, chosen) => { changeDay(chosen || ''); move(x); back(); }} />
       <div class="ct-week-tools">${toolbar}
         ${editable && button(T.newLesson, () => create(span.start, 1), 'primary', !validDates(span))}
       </div>
@@ -743,14 +774,23 @@
 
   function Requests({ view: v, write, phone, subset, section = 'request' }) {
     const [proxy, select] = useState('');
+    const [unfolded, unfold] = useState(new Set());
     const list = subset || requestRows(v, section, phone);
     const { selected, open, close } = useEntry(list);
     const canProxy = !phone && !subset && v.canCover && (section === 'cover' || section === 'request');
     const item = canProxy && proxy && v.published.find(x => x.id === proxy);
+    // In the window a request opens under its own row and closes there. The row itself never moves.
+    const toggle = id => {
+      const next = new Set(unfolded);
+      if (!next.delete(id)) next.add(id);
+      unfold(next);
+    };
     const row = r => html`<div class="ct-entry" key=${r.id}>
-      <button type="button" class="ct-disclose" onClick=${open(r)}>
+      <button type="button" class="ct-disclose" aria-expanded=${phone ? null : unfolded.has(r.id)}
+        onClick=${phone ? open(r) : () => toggle(r.id)}>
         <b>${T[r.kind]}</b>${describe(r.lesson)}${meta(when(r.at))}${requestState(r)}
       </button>
+      ${!phone && unfolded.has(r.id) && html`<${RequestDetails} view=${v} item=${r} write=${write} />`}
     </div>`;
     if (item) return html`<${Proposal} lesson=${item} view=${v} write=${write} cancel=${() => select('')} />`;
     return card('', html`
@@ -839,7 +879,6 @@
 
   const icons = {
     menu: 'M4 7h16M4 12h16M4 17h16',
-    homeroom: 'M3 10l9-7 9 7v10H3ZM9 20v-7h6v7',
     cover: 'M12 5v14M5 12h14M12 2a10 10 0 1 0 .01 0',
     done: 'M4 12l5 5L20 6',
     exam: 'M6 5H4v16h16V5h-2M8 3h8v4H8zM8 12l3 3 5-5',
@@ -858,7 +897,7 @@
   };
   const icon = key => html`<svg class=${key === 'reload' ? 'att-refresh-ic' : 'att-menu-ic'} viewBox="0 0 24 24"
     aria-hidden="true"><path d=${icons[key]} /></svg>`;
-  function WindowFrame({ children, sampleBar, sampleRole, view: v, tabs, groups, section, show, busy, reload, checked, panel, locked }) {
+  function WindowFrame({ children, view: v, tabs, groups, section, show, busy, reload, checked, panel, locked }) {
     const [narrow, measure] = useState(window.innerWidth < 890);
     const [open, toggle] = useState(!narrow);
     const hamburger = useRef(null);
@@ -870,18 +909,11 @@
     useEffect(() => {
       const resize = () => {
         const small = window.innerWidth < 890;
-        if (small !== narrow) { measure(small); toggle(!small); }
-      };
-      const escape = e => {
-        if (e.key === 'Escape' && narrow && open) { toggle(false); hamburger.current?.focus(); }
+        if (small !== narrow) measure(small);   // MENU-STAY-OPEN-01: the width never folds or opens the menu
       };
       window.addEventListener('resize', resize);
-      window.addEventListener('keydown', escape);
-      return () => {
-        window.removeEventListener('resize', resize);
-        window.removeEventListener('keydown', escape);
-      };
-    }, [narrow, open]);
+      return () => window.removeEventListener('resize', resize);
+    }, [narrow]);
     const current = groups.flatMap(g => g.items).find(x => x.id === section);
     const counts = v && !v.needsConfirmation ? {
       unread: v.notices.filter(n => !n.readAt).length,
@@ -896,7 +928,7 @@
       return html`<button type="button" key=${id} data-tab=${id} disabled=${busy || locked}
         aria-current=${id === section ? 'page' : null} title=${accessible} aria-label=${accessible}
         class=${'att-menu-row' + (sub ? ' att-menu-sub' : '') + (id === section ? ' att-on' : '')}
-        onClick=${() => { expand(null); show(id); if (narrow) toggle(false); }}>
+        onClick=${() => { expand(null); show(id); }}>
         ${icon(glyph || parent)}<span class="att-menu-nm"><span class="att-menu-t">${title}</span><span class="att-menu-b" aria-hidden="true">${title}</span></span>
         ${n ? html`<span class="att-cnt">${n}</span>` : null}
       </button>`;
@@ -926,20 +958,18 @@
         ${tabs.length > 0 && html`<nav class=${'att-menu' + (!open ? ' att-menu-rail' : drawer ? ' att-menu-drawer' : '')} aria-label=${T.title}>
           <button type="button" class="att-menu-ham" ref=${hamburger} title=${T.menu} aria-label=${T.menu}
             aria-expanded=${open} onClick=${() => toggle(!open)}>${icon('menu')}</button>
-          ${open && sampleRole}
           ${groups.map(category)}
         </nav>`}
         ${drawer && tabs.length > 0 && html`<div class="att-win-scrim" onClick=${() => toggle(false)}></div>`}
         <div class="att-win-main" inert=${drawer && tabs.length > 0 ? true : null}>
           <div class="att-head">
             <h2 class="att-title">${section === 'notice' ? T.notice : current?.title || T.title}
-              ${v && !v.needsConfirmation && html`<small class="att-title-sub">${v.school} · ${v.me.name} · ${v.admin ? T.admin : inCharge(v) ? T.coordinator : T.teacher}</small>`}
+              ${v && !v.needsConfirmation && v.school && html`<small class="att-title-sub">${v.school} · ${v.me.name} · ${v.admin ? T.admin : inCharge(v) ? T.coordinator : T.teacher}</small>`}
             </h2>
             <span class="att-save">${checked && T.modifiedAt + ' ' + checked}</span>
             <button class=${'att-refresh' + (busy ? ' att-checking' : '')} type="button" title=${T.reload}
               aria-label=${T.reload} aria-disabled=${busy || locked} disabled=${busy || locked} onClick=${reload}>${icon('reload')}</button>
           </div>
-          ${sampleBar}
           <div class="att-body" ref=${panel}>${children}</div>
         </div>
       </div>
@@ -950,8 +980,9 @@
   function navigation(v, phone, homeClass) {
     if (!v || v.needsConfirmation) return [];
     const groups = [
+      // The window has one class timetable, which opens on the homeroom class.
       { glyph: 'mine', title: T.weekly, items: [item('mine', T.mine),
-        ...(homeClass ? [item('homeroom', T.homeClass, 'homeroom')] : []), item('class', T.classView, 'planner')] },
+        ...(phone && homeClass ? [item('homeroom', T.homeClass)] : []), item('class', T.classView, 'planner')] },
       { glyph: 'request', title: T.request, items: [item('swap', T.swapInbox),
         item('done', T.swapDone, 'done'), item('cover', T.coverList, 'cover')] },
       { glyph: 'notice', title: T.notice, items: [item('notice', T.showAll), item('unread', T.unread, 'history'),
@@ -1039,7 +1070,7 @@
     } catch (_) {}
   }
 
-  function Workspace({ call, page, tick, close, initialSection, jumpTick, settings, sampleBar, sampleRole, homeClass }) {
+  function Workspace({ call, page, tick, close, initialSection, jumpTick, settings, sampleBar, local, homeClass }) {
     const [view, setView] = useState(null);
     const [week, move] = useState('');
     const [preferredClass, preferClass] = useState('');
@@ -1062,7 +1093,7 @@
     const fail = text => { say({ text }); scrollUp(); };
     const send = async (command, mutation = false) => {
       if (lock.current || !alive.current) return null;
-      if (mutation && !sampleBar) {
+      if (mutation && !local) {
         const unresolved = recall(command.scope);
         if (unresolved) {
           hold(unresolved); setView(null); fail(T.unknown); return null;
@@ -1085,15 +1116,15 @@
           (response.status === 200 && (!next?.scope || (mutation &&
             (next.receipt?.requestId !== requestId || next.receipt?.action !== action))))) {
         if (!current) return null;
-        if (mutation && !sampleBar) hold({ action: 'result', scope, requestId, termId, expectedAction: action });
+        if (mutation && !local) hold({ action: 'result', scope, requestId, termId, expectedAction: action });
         setView(null);
-        fail(!sampleBar && (mutation || pending) ? T.unknown : T.failed);
+        fail(!local && (mutation || pending) ? T.unknown : T.failed);
         return null;
       }
-      if (mutation && !sampleBar) release(command);
+      if (mutation && !local) release(command);
       if (!current) return null;
       if (response.status !== 200) {
-        if (sampleBar && next?.error === 'sampleOnly') { fail(T.sampleOnly); return null; }
+        if (local && next?.error === 'sampleOnly') { fail(T.sampleOnly); return null; }
         const code = response.status === 401 ? 'signin' : response.status === 403 ? 'denied' : next?.error;
         if (action === 'read' || ['stale', 'denied', 'signin'].includes(code)) {
           setView(null); hold(null); choose('');
@@ -1106,14 +1137,14 @@
         if (close) close();
         return null;
       }
-      if (!sampleBar && action === 'read') {
+      if (!local && action === 'read') {
         const saved = recall(next.scope);
         if (saved) {
           hold(saved); setView(null); fail(T.unknown);
           return null;
         }
       }
-      stamp(korea(Date.now()).slice(11));
+      if (!local) stamp(korea(Date.now()).slice(11));
       if (action === 'result' && (!next.receipt || next.receipt.requestId !== requestId || next.receipt.action !== command.expectedAction)) {
         // A read of the current term is still available if the first
         // request never reached the server. No second write is issued.
@@ -1121,7 +1152,7 @@
         fail(T.lostPending);
         return null;
       }
-      if (!sampleBar && action === 'result') release(command);
+      if (!local && action === 'result') release(command);
       hold(null);
       setView(next);
       if (view?.term?.id !== next.term?.id || view?.scope !== next.scope) preferClass('');
@@ -1129,7 +1160,7 @@
       if (mutation || action === 'result') {
         const receipt = next.receipt;
         const text = action === 'result' ? [verb(receipt.action), T.version + ' ' + receipt.version, when(receipt.at)].join(' · ')
-          : sampleBar ? (['swap', 'cover', 'publish', 'apply', 'answer'].includes(action) ? T.sampleSend : T.sampleSaved)
+          : local ? (['swap', 'cover', 'publish', 'apply', 'answer'].includes(action) ? T.sampleSend : T.sampleSaved)
           : okText[action] || T.changed;
         say({ text, good: true });
         scrollUp();
@@ -1177,6 +1208,16 @@
     const selected = tab === 'request' ? 'swap' : tab === 'planner' ? tabs.find(id => id.startsWith('plan-')) : tab;
     const section = page || (tabs.includes(selected) ? selected : tabs.length ? home(view, tabs) : '');
     const planning = section === 'planner' || section.startsWith('plan-');
+    // A teacher's own pages follow the date. Only someone who prepares timetables can work on another term,
+    // and only on the planning pages of the window.
+    const own = ['mine', 'homeroom', 'class', 'swap', 'done', 'cover', 'notice', 'unread'].includes(section);
+    const manages = view && (view.admin || inCharge(view) || view.canCreateTerm);
+    const chosenTerm = useRef(false);
+    useEffect(() => {
+      if (!chosenTerm.current || !own) return;
+      chosenTerm.current = false;
+      read();
+    }, [own]);
     const props = { view, write, query, busy, week, move, phone, show, section, homeClass, preferredClass, scrollUp };
     const content = () => {
       if (view.needsConfirmation) return card(T.school, html`
@@ -1197,10 +1238,11 @@
       }} cancel=${() => show(view.term ? 'edit' : 'mine')} />`;
       return html`<${Schedule} ...${props} />`;
     };
-    const context = !settings && view && !view.needsConfirmation && (view.term || phone) && html`<div class="ct-context">
+    const context = !settings && view && !view.needsConfirmation && (phone || (view.term && manages && !own)) && html`<div class="ct-context">
       ${phone && html`<b>${view.school} · ${view.me.name}</b>`}
       ${view.term && html`
-        <select name="termId" value=${view.term.id} aria-label=${T.term} disabled=${busy || !!pending} onChange=${value(read)}>
+        <select name="termId" value=${view.term.id} aria-label=${T.term} disabled=${busy || !!pending}
+          onChange=${value(id => { chosenTerm.current = !phone; read(id); })}>
           ${view.terms.map(t => html`<option value=${t.id}>${termName(t)}</option>`)}
         </select>
         ${!phone && meta(dateRange(view.term))}
@@ -1226,7 +1268,7 @@
       ${body}
     </div>`;
     return phone ? html`<div class="ct-app ct-phone" aria-busy=${busy}>${sampleBar}${body}</div>`
-      : html`<${WindowFrame} ...${props} sampleBar=${sampleBar} sampleRole=${sampleRole} groups=${groups} panel=${panel} tabs=${tabs} section=${section} reload=${reload}
+      : html`<${WindowFrame} ...${props} groups=${groups} panel=${panel} tabs=${tabs} section=${section} reload=${reload}
         checked=${checked} locked=${!!pending}>${body}</${WindowFrame}>`;
   }
 
@@ -1235,27 +1277,28 @@
   const Screen = props => h(Workspace, { ...props, settings: false });
   const Settings = ({ call, close }) => h(Workspace, { call, close, settings: true });
   // A separate local model has no native transport, school identity or persistent receipts.
+  // Only the phone's practice pages use it. The window never shows invented lessons.
   function Sample({ page, model }) {
     const [example] = useState(() => model || window.TMTimetableSample.create());
-    const [role, setRole] = useState('teacher');
-    const change = key => {
-      if (key === role) return;
-      example.setRole(key);
-      setRole(key);
-    };
     const sampleBar = html`<div class="ct-example">
       <div class="ct-example-note">
         <b>${T.sampleMode}</b>
-        <span>${page ? T.sampleNotice : T.sampleHint}</span>
+        <span>${T.sampleNotice}</span>
       </div>
     </div>`;
-    const sampleRole = html`<label class="ct-role-picker">${T.sampleRole}
-      <select value=${role} onChange=${value(change)}>
-        <option value="teacher">${T.teacher}</option>
-        <option value="coordinator">${T.coordinator}</option>
-      </select>
-    </label>`;
-    return h(Workspace, { key: role, call: example.call, page, sampleBar, sampleRole, homeClass: '1-1' });
+    return h(Workspace, { call: example.call, page, sampleBar, local: true, homeClass: '1-1' });
   }
-  window.TMTimetable = { Screen, Settings, Sample };
+  // The window of an account with no school timetable: the same menu and pages with nothing in them.
+  // The term follows the date, as the server chooses it for a school.
+  const vacant = async (_route, { action }) => {
+    if (action !== 'read') return { status: 403, body: { error: 'sampleOnly' } };
+    const today = korea(Date.now()).slice(0, 10), year = yearOf(today), half = halfOf(today);
+    const term = { id: year + '-' + half, ...defaultTerm(year, half) };
+    return { status: 200, body: { scope: 'vacant', today, school: '', me: { id: '', name: '' }, admin: false, version: 0, edition: 0,
+      term, terms: [term], grant: null, personal: [], classSchedule: [], exchangeOptions: [], staff: [], draft: [], published: [],
+      history: [], actuals: [], requests: [], notices: [], confirmations: [],
+      planner: { myDuties: [], rooms: [], agendas: [], courses: [], roster: [], collections: [], bookings: [], transfers: [] } } };
+  };
+  const Vacant = () => h(Workspace, { call: vacant, local: true });
+  window.TMTimetable = { Screen, Settings, Sample, Vacant };
 })();

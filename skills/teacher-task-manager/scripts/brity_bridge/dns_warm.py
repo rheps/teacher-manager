@@ -29,7 +29,6 @@ WARM_HOSTS: tuple[str, ...] = (
     "docs.googleapis.com",
     "tasks.googleapis.com",
     "calendar.googleapis.com",
-    "chat.googleapis.com",
     "people.googleapis.com",
     "generativelanguage.googleapis.com",
     # 프로그램 자체 내려받기 (새 판 확인, gws 갱신, 승인된 스킬)

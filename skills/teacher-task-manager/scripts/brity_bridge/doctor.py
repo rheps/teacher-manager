@@ -265,7 +265,8 @@ def _ai_key_check(deps: DoctorDeps, bridge_settings, provider: str) -> CheckResu
     return CheckResult("connect.gemini-key", label, False, detail, fix, **common)
 
 
-AI_MODEL_FIX = "Teacher Manager의 [기본 설정 → 개인 구독 중인 AI 연결]에서 [모델 목록 새로 받기]를 누른 뒤 AI 모델을 골라 주세요."
+AI_NOT_CONNECTED_FIX = "Teacher Manager의 [기본 설정 → AI 연결]에서 구독 중인 AI에 로그인하거나 무료 API 키를 받아 주세요."
+AI_MODEL_FIX = "Teacher Manager의 [기본 설정 → AI 연결]에서 [모델 목록 새로 받기]를 누른 뒤 AI 모델을 골라 주세요."
 
 
 def _ai_model_check(bridge_settings, settings_path: Path) -> CheckResult | None:
@@ -296,7 +297,7 @@ def _ai_cli_check(provider: str) -> CheckResult:
 
     name = ai_cli.LABELS[provider]
     common = {"card": "connect", "tab": "ai", "target": f"{provider}_status"}
-    where = "Teacher Manager의 [기본 설정 → 개인 구독 중인 AI 연결]"  # SETUP-WIN-01
+    where = "Teacher Manager의 [기본 설정 → AI 연결]"  # SETUP-WIN-01
     form = ai_cli.installed_form(provider)
     # A [확인] older than this is not evidence of the state now: the row goes back to grey (C6, C8).
     state = (ai_cli.cached_status(provider, max_age=AI_CLI_CHECK_MAX_AGE_SECONDS) or {}).get("state")
@@ -327,11 +328,15 @@ def _gemini_check(deps: DoctorDeps, bridge_settings, identity: dict | None = Non
         return _ai_cli_check(provider)
     if provider in ("openai", "anthropic"):
         return _ai_key_check(deps, bridge_settings, provider)
-    # Owner 2026-12-11 (개인 구독 중인 AI 연결): the free path ("gemini") is Teacher Manager's own AI and the screen
-    # draws no Gemini key box any more (AI-KEY-LOCK-01 keeps the stored key and its code). A row here would ask for a
-    # key the teacher can no longer enter, so the free path has no row and no colour (C6, C11).
+    # OWN-AI-ONLY-01 (owner 2026-12-16): every teacher uses their own AI. With no subscription program chosen and no
+    # API key saved on this PC, no AI is connected: the note jobs are not sent. A saved key has no row here: nothing
+    # in this read confirms that Google takes it (C6).
     if provider == "gemini":
-        return None
+        if str(getattr(bridge_settings, "gemini_api_key", "") or "").strip():
+            return None
+        return CheckResult(
+            "connect.gemini-key", "AI 연결", False, "AI가 연결되지 않았어요", AI_NOT_CONNECTED_FIX,
+            card="connect", tab="ai", target="gemini_api_key")
     key_status, key_detail = deps.gemini_checker(
         bridge_settings.gemini_api_key, bridge_settings.gemini_model
     )

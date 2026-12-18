@@ -129,7 +129,8 @@
 # v5.14: school timetable, cover and swap workflow, exam planning and message review.
 # v5.15: introduce the school administrator role before collecting project keys.
 # v5.16: assign teachers to the public NEIS schedule in a separate working copy.
-APP_VERSION = "5.16"
+# v5.17: introduction popups as videos, the 도우미 board, 학부모 알림장, AI 연결 and the tablet pages; public Latest.
+APP_VERSION = "5.17"
 
 BRANDING = {
     "name": "Teacher Manager",

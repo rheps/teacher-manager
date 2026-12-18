@@ -1,0 +1,16 @@
+/* INTRO-VIDEO-01 (owner 2026-12-18 「팝업 내용 수정했어. … 이 내용이 다 들어갈 수 있게 영상 다시만들어줘.」): every introduction popup
+   shows a video (intro-video/<id>.mp4 next to intro.js: 1072 x 400, silent, one loop) and the owner's sentences under it.
+   The CSS pictures of INTRO-POPUP-01 (.tmi-art and its kits and keyframes) and LINK-PROMO-ART-01 (attendance.css
+   .att-promo-*) are gone. The video takes the old picture's place: the popup's whole width at 536 : 200, the same rounding,
+   and a --tm-* colour until its first frame shows. It is decorative (aria-hidden) and takes no press.
+   Used by attendance.js IntroDialog (.att-dlg) and app.js's popup of 기본 설정 (.tmi-dlg). */
+.tmi-video{display:block;width:100%;height:auto;aspect-ratio:536/200;margin:12px 0 14px;border-radius:var(--tm-radius-lg);
+  background:var(--tm-surface);object-fit:cover;pointer-events:none}
+/* the sentences under the video: a line ends between words, never inside one; the owner's bold words are <strong> */
+.tmi-say{word-break:keep-all;overflow-wrap:anywhere}
+.tmi-say strong{font-weight:800;color:var(--tm-ink)}
+/* 기본 설정 (app.js setupIntroOpen): the window's own popup (.mg-dialog) at the width of the other windows' popup (.att-dlg),
+   so the video is 536 x 200 there too */
+.mg-dialog.tmi-dlg{width:min(580px,100%);padding:20px 22px}
+.tmi-dlg h2{margin:0 0 6px;font-size:16px;line-height:1.4}
+.tmi-dlg .mg-btns{margin-top:14px}

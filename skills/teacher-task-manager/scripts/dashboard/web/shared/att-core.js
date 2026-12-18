@@ -67,8 +67,8 @@
     };
     const students = (res.students || []).map(s => ({
       id: s.id, version: s.version, n: Number(s.number) || 9999, name: String(s.name || ''),
-      raw: String(s.label || ((s.number || '') + (s.name || ''))), label: s.number && s.name ? s.number + '번 ' + s.name : spaceLabel(s.label), hasEmail: !!String(s.email || '').trim(), status: String(s.status || '재적'),
-      guardian: s.guardian && typeof s.guardian === 'object' ? { relation: String(s.guardian.relation || ''), email: String(s.guardian.email || '') } : null
+      raw: String(s.label || ((s.number || '') + (s.name || ''))), label: s.number && s.name ? s.number + '번 ' + s.name : spaceLabel(s.label), status: String(s.status || '재적'),
+      guardian: s.guardian && typeof s.guardian === 'object' ? { relation: String(s.guardian.relation || '') } : null
     })).sort((a, b) => a.n - b.n || (a.label > b.label ? 1 : -1));
     const byId = new Map(students.map(s => [s.id, s]));
     const toRow = r => {
@@ -80,7 +80,7 @@
         studentId: st ? st.id : '', st, label, n: st ? st.n : num ? Number(num[1]) : 9999,
         cat: String(r.category || ''), kind: String(r.kind || ''), reason: String(r.reason || ''), period: String(r.period || ''),
         g: String(r.reportStatus || ''), h: String(r.attachmentStatus || ''), reminder: r.reminder || null, remUnknown: remUnknown(r.reminder),
-        ai: !!r.aiInputId || r.source === 'ai' || r.source === 'intake', student: r.source === 'student', reportId: String(r.studentReportId || ''), source: String(r.source || ''), hasReport: !!r.reportDocId, docId: String(r.reportDocId || ''),
+        ai: !!r.aiInputId || r.source === 'ai' || r.source === 'intake', student: r.source === 'student', reportId: String(r.studentReportId || ''), source: String(r.source || ''), memo: String(r.memo || ''), hasReport: !!r.reportDocId, docId: String(r.reportDocId || ''),
         report: r.report || null,
         raw: r.raw || null, needsReview: !!r.needsReview, updatedBy: r.updatedBy || null, updatedAt: r.updatedAt || '', deletedAt: r.deletedAt || '',
         createdAt: String(r.createdAt || ''), imported: !!r.importedFrom
@@ -122,7 +122,7 @@
     return {
       id: String(x.id || x.reportId || ''), version: x.version, state: String(x.state || 'submitted'), studentId: st ? st.id : String(x.studentId || ''), st,
       label: st ? st.label : spaceLabel(x.studentLabel), kind, periods: (Array.isArray(x.periods) ? x.periods : x.period ? [x.period] : []).map(String).filter(v => PERIODS.indexOf(v) > 0),
-      cat, rawCat: raw, note, start, end, dates: dates.length ? dates : start ? [start] : [], at: String(x.submittedAt || x.createdAt || ''), generation: Number(x.generation) || 0,
+      cat, rawCat: raw, note, memo: String(x.memo || ''), start, end, dates: dates.length ? dates : start ? [start] : [], at: String(x.submittedAt || x.createdAt || ''), generation: Number(x.generation) || 0,
       olderLink: x.olderLink === true, decidedAt: String(x.decidedAt || ''), reporter: x.reporter === 'guardian' ? 'guardian' : 'student'
     };
   }
@@ -150,18 +150,35 @@
     return { kind: 'year', s: cal.start, e: cal.end, title: cal.sy + '학년도 출결 기록', short: '학년 전체' };
   }
   const matchQ = (r, q) => !q || [r.label, r.reason, r.date, r.date ? md(r.date) : r.dateRaw, r.cat, r.kind, r.g, r.h, r.student ? '학생' : r.ai ? 'AI' : ''].join(' ').indexOf(q) >= 0;
-  function cmpRows(sort) {
+  function cmpRows(sort, extra) {
     const k = sort.key, d = sort.dir;
     const byDate = (x, y) => (x.date < y.date ? -1 : x.date > y.date ? 1 : 0);
     const idx = (list, v) => { const i = list.indexOf(v); return i < 0 ? 99 : i; };
     if (k === 'date') return (a, b) => d * (a.date < b.date ? -1 : a.date > b.date ? 1 : 0) || a.n - b.n;
     if (k === 'name') return (a, b) => d * (a.n - b.n) || byDate(a, b);
     if (k === 'cat') return (a, b) => d * (idx(CATS, a.cat) - idx(CATS, b.cat)) || byDate(a, b) || a.n - b.n;
-    return (a, b) => d * (idx(KINDS, a.kind) - idx(KINDS, b.kind)) || byDate(a, b) || a.n - b.n;
+    if (k === 'kind') return (a, b) => d * (idx(KINDS, a.kind) - idx(KINDS, b.kind)) || byDate(a, b) || a.n - b.n;
+    // TABLE-SORT-01 (owner 2026-12-17): the other six columns. A row with nothing in the column is last whichever way
+    // the column runs; rows that are equal stay by date, then by number. 사유 runs 가나다; 교시 in PERIODS' order by a
+    // row's first 교시; 신고서·첨부 are 미제출, 제출, 해당없음; 나이스 and 학부모 쪽지 put the rows that have one first
+    // (`extra.neis(row)` says whether the 나이스 cell shows 입력: only the PC sheet knows it).
+    const DOC_ORDER = ['미제출', '제출', '해당없음'];
+    const val = k === 'reason' ? r => String(r.reason || '').trim() || null
+      : k === 'period' ? r => { const i = PERIODS.indexOf(String(r.period || '').split(/[,·\s]+/)[0]); return i > 0 ? i : null; }
+      : k === 'g' || k === 'h' ? r => { const i = DOC_ORDER.indexOf(r[k]); return i < 0 ? null : i; }
+      : k === 'neis' ? r => (extra && extra.neis && extra.neis(r) ? 0 : null)
+      : k === 'memo' ? r => String(r.memo || '').trim() || null
+      : () => null;
+    const text = k === 'reason' || k === 'memo';
+    return (a, b) => {
+      const x = val(a), y = val(b);
+      if (x === null || y === null) return (x === null ? 1 : 0) - (y === null ? 1 : 0) || byDate(a, b) || a.n - b.n;
+      return d * (text ? x.localeCompare(y, 'ko', { numeric: true }) : x - y) || byDate(a, b) || a.n - b.n;
+    };
   }
   // The month's rows from the loaded full year (MAIN §7.1); rows without a date are pinned apart.
-  function sheetRows(D, rec) {
-    return D.rows.filter(r => r.date && r.date.slice(0, 7) === rec.ym).sort(cmpRows(rec.sort));
+  function sheetRows(D, rec, extra) {
+    return D.rows.filter(r => r.date && r.date.slice(0, 7) === rec.ym).sort(cmpRows(rec.sort, extra));
   }
   function sheetUndated(D) {
     return D.rows.filter(r => !r.date);
@@ -377,43 +394,6 @@
     applyMask(best); format(best);
     return mod;
   }
-  // Keep every preview group in its original order. A missing reply does not prove non-delivery.
-  // A later role is a separate request, so stop before starting it if the preceding part was interrupted.
-  async function sendPreviewParts(tokens, groups, request) {
-    const results = [];
-    let failed = null, stopped = false;
-    for (let i = 0; i < tokens.length; i++) {
-      const part = groups.filter(g => g.partIndex === i);
-      if (!part.length) continue;
-      if (stopped) {
-        for (const g of part) results.push({ label: g.target, kind: g.kind, role: g.role, phase: 'not-attempted' });
-        continue;
-      }
-      let reply;
-      try { reply = await request(tokens[i]); } catch (_) { reply = { status: 0, unknown: true }; }
-      const ok = reply && reply.status === 200, body = (reply && reply.body) || {};
-      const rows = ok && Array.isArray(body.results) ? body.results : [];
-      const refused = !ok && reply && !reply.unknown && ['PREVIEW_EXPIRED', 'PREVIEW_CHANGED', 'RESEND_NOT_ALLOWED'].includes(body.error);
-      if (!ok) failed = reply || { status: 0, unknown: true };
-      stopped = !ok || body.status === 'partial' || !!body.stopped || rows.length !== part.length;
-      part.forEach((g, j) => {
-        const row = rows[j];
-        results.push({ label: g.target, kind: g.kind, role: g.role,
-          ...(row || { phase: refused ? 'not-attempted' : 'DISPATCHED_OR_UNKNOWN' }) });
-      });
-    }
-    return { results, failed };
-  }
-  function sendSummary(results) {
-    const counts = new Map();
-    for (const x of results) {
-      const label = x.phase === 'CONFIRMED_RESULT' ? '보냄' : x.phase === 'CONFIRMED_REJECTED' ? '보내지 못함'
-        : ['not-attempted', 'skipped'].includes(x.phase) || (!x.phase && x.code === 'TEACHER_RATE_LIMIT') ? '아직 보내지 않음'
-        : x.phase === 'released' ? '보내지 않음' : x.phase === 'CLAIMED' ? '보내는 중' : '확인 필요';
-      counts.set(label, (counts.get(label) || 0) + 1);
-    }
-    return [...counts].map(([label, count]) => label + ' ' + count + '건').join(' · ');
-  }
   // Greeting rows keep the greeting record's states (sent, rejected, not-sent); show them in the same words as messages.
   const LOG_RESULT = { sent: '보냄', rejected: '보내지 못함', 'not-sent': '받지 못했어요', '대기': '받지 못했어요', '발송중': '보내는 중', '실패': '보내지 못함', '성공': '보냄' };
   const logTone = x => { const res = String(LOG_RESULT[x.result] || x.result || ''); return /^(성공|보냄)/.test(res) ? 'ok' : ['not-sent', '대기', '발송중'].includes(x.result) || res === '보내는 중' ? 'muted' : 'warn'; };
@@ -445,5 +425,5 @@
     });
     return out;
   }
-  window.TMAttCore = { spaceLabel, CATS, KINDS, PERIODS, DOCV, MONTHS, CAT_COLOR, WD, UNKNOWN_AFTER_MS, pad, isDateKey, ymd, dObj, iso, addDays, lastDayOf, monthEnd, ymAdd, dow, md, monOf, span, mondayOf, kst, lastHangul, josaRo, josaEul, calendarFor, prepare, isMenses, KIND_OF, reportOf, reportRivals, pairRivals, classLabelOf, periodNow, matchQ, cmpRows, sheetRows, sheetUndated, lastYmWithRows, summaryRows, buckets, neisMonth, NEIS_KINDS, NEIS_CATS, REPORT_KIND, reportGroups, remSends, QR_ECC_M, QR_BLOCKS_M, qrRawModules, qrDataBytes, qrMul, qrDivisor, qrRemainder, qrEncode, LOG_RESULT, logTone, logNumber, logBatch, LOG_BATCH_NAME, logBatchName, sendLogGroups, sendPreviewParts, sendSummary };
+  window.TMAttCore = { spaceLabel, CATS, KINDS, PERIODS, DOCV, MONTHS, CAT_COLOR, WD, UNKNOWN_AFTER_MS, pad, isDateKey, ymd, dObj, iso, addDays, lastDayOf, monthEnd, ymAdd, dow, md, monOf, span, mondayOf, kst, lastHangul, josaRo, josaEul, calendarFor, prepare, isMenses, KIND_OF, reportOf, reportRivals, pairRivals, classLabelOf, periodNow, matchQ, cmpRows, sheetRows, sheetUndated, lastYmWithRows, summaryRows, buckets, neisMonth, NEIS_KINDS, NEIS_CATS, REPORT_KIND, reportGroups, remSends, QR_ECC_M, QR_BLOCKS_M, qrRawModules, qrDataBytes, qrMul, qrDivisor, qrRemainder, qrEncode, LOG_RESULT, logTone, logNumber, logBatch, LOG_BATCH_NAME, logBatchName, sendLogGroups };
 })();

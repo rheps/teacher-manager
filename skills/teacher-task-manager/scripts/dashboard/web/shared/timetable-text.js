@@ -45,8 +45,6 @@ window.TMTimetableText = Object.freeze({
   "admin": "학교 관리자",
   "teacher": "일반 교사",
   "sampleMode": "예제 시간표",
-  "sampleHint": "예제에서 바꾼 내용은 학교 시간표에 반영되지 않아요. 실제 알림도 보내지 않아요.",
-  "sampleRole": "역할 선택",
   "sampleOnly": "이 기능은 실제 학교 시간표에서만 사용할 수 있어요.",
   "sampleSaved": "예제 시간표에만 반영했어요.",
   "sampleNotice": "실습 중에는 알림을 보내지 않아요.",

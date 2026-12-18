@@ -132,6 +132,9 @@
 }
 .ct-disclose[aria-expanded="true"]::after { transform:rotate(225deg); margin-top:5px; }
 .ct-detail, .ct-select-row { padding:10px 0; }
+/* A request opens under its own row in the window. The row keeps its place and its colour; only the arrow turns. */
+.ct-app .ct-entry > .ct-disclose[aria-expanded="true"] { color:inherit; }
+.ct-entry > .ct-detail { padding:4px 8px 12px; }
 .ct-select-row { display:flex; align-items:center; flex-wrap:wrap; gap:6px 16px; }
 .ct-select-row .ct-diff { flex:1 1 340px; min-width:0; }
 .ct-diff { padding:6px 12px; margin:6px 0; border-radius:var(--tm-radius-md); background:var(--tm-surface); }
@@ -204,9 +207,6 @@
 .ct-lab .ct-app > .ct-hint { margin:8px 0 0; }
 
 /* One editor at a time. Use the shell's own left menu and content column. */
-.ct-role-picker { display:flex; align-items:center; font-size:13px; font-weight:600; color:var(--tm-ink2);
-  gap:10px; padding:4px 8px 8px; border-bottom:1px solid var(--tm-line); }
-.ct-role-picker select { flex:1; }
 .ct-app .att-menu-parent .att-cnt { margin-left:auto; }
 .ct-app .att-menu-parent .att-cnt + .att-menu-ic { margin-left:0; }
 .ct-app .att-menu-parent .att-menu-ic:last-child { width:15px; height:15px; }
@@ -214,6 +214,8 @@
 .ct-app .att-menu-parent.att-menu-par { color:var(--tm-blue-deep); }
 .ct-app .ct-week-page > .ct-week-tools { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; }
 .ct-week-tools:empty { display:none!important; }
+/* The window's class select holds short names such as 1-1; it keeps a width that is easy to press. */
+.ct-app.att-win .ct-week-tools select { min-width:120px; }
 .ct-app .ct-week-page > .ct-week-tools:empty { margin:0; }
 .ct-week-page > .ct-row:first-child { padding-top:0; }
 .ct-week-page > .ct-head { gap:8px; }

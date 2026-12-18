@@ -949,7 +949,7 @@ def failure_message(reason: str, provider: str, detail: str = "", capture: bool 
     spec = _SPECS.get(provider)
     if spec is None:
         return None
-    name, where = spec["name"], "[기본 설정 → 개인 구독 중인 AI 연결]"  # SETUP-WIN-01
+    name, where = spec["name"], "[기본 설정 → AI 연결]"  # SETUP-WIN-01
     exit_code = re.search(r"exit (-?\d+)", detail or "")
     reset = re.search(r"reset (\d{1,6})m\b", detail or "")
     minutes = int(reset.group(1)) if reset else 0

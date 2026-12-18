@@ -94,6 +94,15 @@ def normalize_ai_effort(value: object) -> str:
 class BridgeSettings:
     hotkey: str = DEFAULT_HOTKEY
     gemini_api_key: str = ""
+    # AI-KEY-AUTO-01 (owner 2026-12-16): where the saved Gemini key came from, "auto" ([AI 키 자동으로 받기]) or
+    # "paste" (키 직접 넣기), and a mark that ties that answer to this very key (own_key_mark). Only such a key is
+    # sent before the server's key (own_gemini_key_first). A key saved by an earlier version, or changed by another
+    # save, has no matching mark and stays as before (the server's key first). Neither value is the key.
+    gemini_key_origin: str = ""
+    gemini_key_mark: str = ""
+    # AI 연결 (owner 2026-12-16): the subscription program last chosen in the card 유료 구독 중인 AI 모델, kept on this
+    # PC so that the card shows it again while another card (an API key) is the chosen AI. "" = none chosen yet.
+    ai_cli_pick: str = ""
     gemini_model: str = DEFAULT_GEMINI_MODEL
     # AI-PROVIDER-01: which company analyses notes, and each company's own key, model and effort.
     # Keys are stored like the Gemini key (this file only) and never logged or reported.
@@ -152,6 +161,27 @@ class BridgeSettings:
     # 예전 settings.json을 잃지 않고 다시 저장하기 위한 읽기 전용 호환 자료다.
     # 실행할 때는 이 값을 쓰지 않고 tool_runtime이 검증한 전체 경로만 쓴다.
     gws_command: list[str] = field(default_factory=lambda: list(DEFAULT_GWS_COMMAND))
+
+
+OWN_KEY_ORIGINS = ("auto", "paste")
+
+
+def own_key_mark(key: object) -> str:
+    """A short one-way mark of a key (not the key, and no part of it): it only says whether the saved origin was
+    written for the key that is saved now."""
+    import hashlib
+
+    text = str(key or "").strip()
+    return hashlib.sha256(("tm-own-key-origin|" + text).encode("utf-8")).hexdigest()[:24] if text else ""
+
+
+def own_gemini_key_first(loaded: BridgeSettings) -> bool:
+    """Whether the saved Gemini key is one that [API 키 자동으로 받기] received or the key box of AI 연결 saved (both
+    after Google accepted it), and still that key. OWN-AI-ONLY-01 (owner 2026-12-16): the note jobs are sent with
+    the saved key whatever this says (note_ai_server.sender); the screen uses it to tell an earlier version's key."""
+    key = str(getattr(loaded, "gemini_api_key", "") or "").strip()
+    return (bool(key) and getattr(loaded, "gemini_key_origin", "") in OWN_KEY_ORIGINS
+            and getattr(loaded, "gemini_key_mark", "") == own_key_mark(key))
 
 
 def load_settings(path: Path) -> BridgeSettings:

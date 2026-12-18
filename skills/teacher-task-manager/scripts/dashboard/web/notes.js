@@ -3,10 +3,11 @@
    HOME-CARDS-01 (owner 2026-12-08, UI stage 4); its card opens this window.
 
    - The names, the status chip, the page numbers and NOTE_TEXT are at the top.
-   - `create(host)` is the chosen note, its three views (원문 · 요약정리 · 등록내역), its prints, [통합] and the list at
-     the right edge. The 도우미 window is its only user: Home's overlay note window is gone (a row press on Home opens
-     this window). The code from `NOTE-MERGE-01` down to `cap-note-check` moved here from app.js unchanged except
-     where it drew Home's overlay; it reads its own state `S` (host.state), never Home's.
+   - `create(host)` is the board of every note (NOTE-BOARD-01, owner 2026-12-17: nine one-line columns, a press on a
+     column name orders every note by it, a search box), the popup of the note a row opens with its three screens
+     (원문 · 요약정리 · 등록내역), its prints and [통합]. The 도우미 window is its only user and has no left menu. The
+     code from `NOTE-MERGE-01` down to `cap-note-check` moved here from app.js unchanged except where it drew Home's
+     overlay; it reads its own state `S` (host.state), never Home's.
 
    Kept exactly (BOARD-01, R17, C6, C7, C8): reading a note calls no AI and no server; every text from a message goes
    through esc(); [다시 분석], [AI로 처음부터 다시 등록], [통합] and their gates (NOTE-ANYPC-01) are the bridge's; the
@@ -15,6 +16,24 @@
   "use strict";
   const { esc, badge } = window.TMWire;
   const { outlineHtml, outlinePrintCss, OUTLINE_CSS } = window.TMOutline;
+  /* TABLET-PC-PAGES-02 (owner 2026-12-17 「태블릿 도우미랑 시간표도 PC 화면으로 만들어」): this board is also shown on a tablet's
+     browser page (public/teacher/tablet.js puts this file on the page; window.TMWeb is set there and does not exist in the
+     Windows app, where nothing below is different). There the notes come from the records the school PC put in Google
+     Drive (tablet.js answers capture_board_page and capture_detail from the phone's two reads). What only the school PC
+     can do stays where it is, grey with 「PC 전용」, and a press says WEB.pcOnly: 통합 and its tick boxes, 다시 분석, AI로
+     처음부터 다시 등록, 못 한 등록만 다시 보내기, the two prints. An attachment opens its Google Drive copy. The page's content
+     policy takes no inline style, so a style is written as data-css and set on the element after the markup is in the page. */
+  const WEB = window.TMWeb || null;
+  const PC_TAG = '<span class="att-pc-tag">PC 전용</span>';
+  const cssAttr = (css) => (WEB ? ` data-css="${css}"` : ` style="${css}"`);
+  const applyCss = (el) => {
+    if (!WEB || !el) return;
+    el.querySelectorAll("[data-css]").forEach((node) => {
+      node.getAttribute("data-css").split(";").forEach((one) => { const at = one.indexOf(":"); if (at > 0) node.style.setProperty(one.slice(0, at).trim(), one.slice(at + 1).trim()); });
+      node.removeAttribute("data-css");
+    });
+  };
+  const HOME_SVG = '<svg class="ic small" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11 12 3l9 8"/><path d="M5.5 9.5V20h13V9.5"/><path d="M10 20v-6h4v6"/></svg>';
   const REFRESH_SVG = '<svg class="ic small" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>';
 const CAP_PAGE_SIZE = 10;
 // TAB-NAME-01 (owner 2026-11-26): the tab names.
@@ -37,6 +56,19 @@ const CAP_NAMES = {
   summaryPrint: "첨부파일 포함 정리내용 - 인쇄하기",
 };
 const CAP_TABS = [["original", "메시지 원문"], ["summary", CAP_NAMES.summaryTab], ["record", CAP_NAMES.recordTab]];
+/* NOTE-BOARD-01 (owner 2026-12-17 「아홉 칸으로」, 「상단에 상태., 제목, 보낸사람... 이걸 클릭하면 SORT가 되게 해줘」): the board's
+   columns after the tick box, [sort key of capture_view.BOARD_SORTS, name]. A first press on a name orders by it in the
+   column's first direction (BOARD_FIRST_DOWN: times newest first, 첨부 most first; the others ascending), a second press
+   turns it round. The order is made by the bridge over every note, never over the ten rows on screen. */
+const BOARD_COLS = [["status", "상태"], ["title", "제목"], ["sender", "보낸 사람"], ["org", "소속"], ["sent", "보낸 시각"],
+  ["to", "받는 사람"], ["files", "첨부"], ["when", "처리한 시각"]];
+const BOARD_FIRST_DOWN = { sent: true, files: true, when: true };
+const BOARD_SEARCH = "제목·보낸 사람·소속 찾기";
+const VIEW_ICONS = {
+  original: '<path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7Z"/><path d="M14 2v5h5"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/>',
+  summary: '<rect x="4" y="3" width="16" height="18" rx="2"/><line x1="8" y1="8" x2="16" y2="8"/><line x1="8" y1="12" x2="16" y2="12"/><line x1="8" y1="16" x2="12" y2="16"/>',
+  record: '<rect x="3" y="4" width="18" height="17" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="12" y1="13" x2="12" y2="18"/><line x1="9.5" y1="15.5" x2="14.5" y2="15.5"/>',
+};
 function captureChip(status) {
   const tone = ["g", "y", "r", "n"].includes(status?.tone) ? status.tone : "n";
   return badge(tone, status?.label || "");
@@ -99,8 +131,8 @@ function showToast(text) {
 const startCapturePoll = () => host.notesStarted();
 // This page shows one session for its whole life (tool-window.js closes it when the session ends).
 const accountUiEpoch = 0;
-/* NOTE-MERGE-01 (owner 2026-12-02 쪽지 통합): a tick box leads every row and [통합] sits at the right end of the
-   card's head row. The box is its own control (ticking never opens the note); the rest of the row is one button
+/* NOTE-MERGE-01 (owner 2026-12-02 쪽지 통합): a tick box leads every row and [통합] sits in the board's head row
+   (NOTE-BOARD-01). The box is its own control (ticking never opens the note); the rest of the row is one button
    that opens the note, as before. The picks are kept by source_hash, so they stay when the page changes.
    [통합] is always drawn: off with fewer than two picks. It asks Python for the plan (the notes in sending
    order, or why they cannot be merged), shows the confirm window, and only then asks for the merge; the helper
@@ -113,6 +145,8 @@ function syncMergeButton() {
   const button = root().querySelector(".nt-merge");
   const hint = root().querySelector(".nt-selcnt");
   if (!button || !hint) return;
+  // TABLET-PC-PAGES-02: 통합 is the school PC's (its helper removes and registers); on a tablet the button stays, grey.
+  if (WEB) { hint.textContent = ""; button.setAttribute("aria-disabled", "true"); button.dataset.why = button.title = WEB.pcOnly; return; }
   const count = S.capPicks.size;
   const available = !S.capsError && S.caps?.length > 0;
   const why = available && count < 2 ? MERGE_NEED : "";
@@ -131,24 +165,48 @@ function mergeDialogHtml() {
     <p class="mg-say">${esc(MERGE_SAY)}</p>
     <div class="mg-btns"><button type="button" class="btn-quiet" data-action="merge-cancel">취소</button><button type="button" class="btn" data-action="merge-go" data-busy-text="통합 시작 중">통합</button></div></section></div>`;
 }
-/* 메시지 창 — 목록의 줄 하나를 눌렀을 때 뜨는 카드 창 (S.mode === "message"). 읽기만 하는 창이라
+/* 쪽지 팝업 — 게시판의 줄 하나를 눌렀을 때 게시판 위에 뜨는 창 (S.capDetail이 있는 동안). 읽기만 하는 창이라
    닫을 때 저장할 것이 없다. 늦게 온 응답은 capDetailRequest로 버린다. */
 let capDetailRequest = 0;
 let capDetailOpenedAt = 0;
-// A row press shows that note in the middle; the view (원문 · 요약정리 · 등록내역) stays the one chosen in the menu.
-function openCaptureDetail(sourceHash, when) {
+// NOTE-BOARD-01: a row press opens that note's popup on 메시지 원문 (view); a jump from Home names its own screen.
+function openCaptureDetail(sourceHash, when, view) {
   if (!sourceHash) return undefined;
   stopOutlineWatch();
   stopReregisterWatch();
   stopReanalyzeWatch();
   capDetailRequest += 1;
-  S.capDetail = { sourceHash, when, tab: S.view, phase: "loading", data: null };
+  if (NOTE_VIEWS[view]) S.view = view;
+  // Until the note is read the popup's head says what the row said.
+  const row = (S.caps || []).find((one) => one && String(one.source_hash || "") === sourceHash);
+  S.capDetail = { sourceHash, when, tab: S.view, phase: "loading", data: null, title: row ? String(row.preview || "") : "", status: row ? row.status : null };
   capDetailOpenedAt = Date.now();
   S.banner = null;
+  S.moreOpen = null;
   render();
   const pane = root().querySelector(".nt-note");
   if (pane) pane.scrollTop = 0;
+  const first = root().querySelector(".nt-pmenu .att-on");
+  if (first) first.focus({ preventScroll: true });
+  popupShown();
   return loadCaptureDetail();
+}
+// [✕], Esc or a press on the dark part: the popup goes, the board keeps its page, order, search and scroll place.
+// A run started from the popup goes on (the helper's); only the watching of it ends.
+function closePopup() {
+  const detail = S.capDetail;
+  if (!detail) return;
+  stopOutlineWatch();
+  stopReregisterWatch();
+  stopReanalyzeWatch();
+  capDetailRequest += 1;
+  S.capDetail = null;
+  S.moreOpen = null;
+  S.banner = null;
+  render();
+  popupShown();
+  const back = root().querySelector(`.nb-row[data-source-hash="${detail.sourceHash}"] .nb-ttl`);
+  if (back) back.focus({ preventScroll: true });
 }
 /* NOTE-LOCK-READ-01 (LOCK/PEND, C6/C8): one read of the opened note at a time. A read asked while one is going
    (the window opening, a watch tick, a reload) does not start a second read that races it for the note's lock;
@@ -193,6 +251,7 @@ async function readCaptureDetailOnce(detail) {
       if (["queued", "running"].includes(data.reregister?.state) && !capReregTimer) watchReregister(detail);
       if (["queued", "running"].includes(data.reanalyze?.state) && !capAgainTimer) watchReanalyze(detail);
       noteSyncAfterRead(detail);
+      if (S.capDetail !== detail) return;
     } else {
       detail.data = null;
       detail.phase = "missing";
@@ -224,7 +283,8 @@ function captureMetaParts(d) {
   const lead = d.lead?.text && !busy ? `<div class="banner ${tone} cap-lead" role="status"><span>${esc(d.lead.text)}</span></div>` : "";
   // A reason of the other-PC gate (reason_code) is said once, on the 등록내역 card under its heading.
   const why = busy ? String(r.progress_text || "") : (r.available || r.reason_code ? "" : String(r.reason || ""));
-  const status = fine ? "" : `<div class="cap-meta">${captureChip(d.status)}${why ? `<span class="cap-rereg-why"${busy ? ' role="status"' : ""}>${esc(why)}</span>` : ""}</div>`;
+  // (TABLET-PC-PAGES-02: a record of an older PC tells no status; then no chip is drawn.)
+  const status = fine || (WEB && !d.status?.label) ? "" : `<div class="cap-meta">${captureChip(d.status)}${why ? `<span class="cap-rereg-why"${busy ? ' role="status"' : ""}>${esc(why)}</span>` : ""}</div>`;
   // NOTE-BTN-01 (owner 2026-12-02): [다시 등록하기] and [다시 분석] sit at the right end of their tab's card
   // heading, like [실패한 항목 다시 시도]; the title line keeps only the preview.
   // NOTE-MERGE-01: a merged note names its original notes under the title, numbered in sending order (not buttons).
@@ -237,12 +297,16 @@ function captureMetaParts(d) {
   // 그게 써있어 … 삭제해」, 「이게 따로 이렇게 그리드 따로 만들어서 보여주지 말고, 아래 첨부파일 포함 내용 요약정리 위치에
   // 떠야해」): the title is the heading of the view's first card, in place of the card name that repeated the big title,
   // and these lines sit under it in that card. No card of its own, except where the first card cannot carry it.
-  return { h2: `<h2 class="nt-note-title">${esc(d.preview || "")}</h2>`, extras: `${origins}${noteSyncLinesHtml(d)}${status}${lead}` };
+  // NOTE-BOARD-01 (2026-12-17): the note's title is the head of its popup, so the first card's heading is the screen's
+  // own name again (it is said nowhere else now); the lines stay under it.
+  const name = { original: "메시지 원문", summary: CAP_NAMES.summaryTab, record: CAP_NAMES.itemsCard }[S.view] || "메시지 원문";
+  return { h2: `<h2>${esc(name)}</h2>`, extras: `${origins}${noteSyncLinesHtml(d)}${status}${lead}` };
 }
-// The title as a card of its own: only for a view whose first card cannot carry it (a merged note's 원문, a 원문 not saved).
+// The lines under the title as a card of their own: only for a view whose first card cannot carry them (a merged
+// note's 원문, a 원문 not saved). Nothing when there is no line.
 function captureMetaHtml(d) {
   const meta = captureMetaParts(d);
-  return `<section class="cap-card nt-headcard"><div class="cap-card-head">${meta.h2}</div>${meta.extras}</section>`;
+  return meta.extras ? `<section class="cap-card nt-headcard">${meta.extras}</section>` : "";
 }
 /* REREG-01 (owner 2026-11-26): [다시 등록하기]. On its tab it is always there; it works only for a note that ended 등록 못 함
    (capture_view.reregister_view says why not). The run itself is the helper's: it rebuilds the note
@@ -255,7 +319,18 @@ function captureReregisterHtml(d) {
   const gate = noteGate(d);
   const open = gate.state === "here" || gate.state === "ok";
   const hint = !open && !busy ? gate.text : r.available && !busy ? "Brity로 돌아가지 않고 저장한 원문과 첨부파일로 다시 분석해 등록해요" : why;
+  if (WEB) return `<button type="button" class="btn-tonal att-btn-ai-tonal nt-pc" data-action="cap-reregister" aria-disabled="true" data-why="${esc(WEB.pcOnly)}" title="${esc(WEB.pcOnly)}">AI로 처음부터 다시 등록${PC_TAG}</button>`;
   return `<button type="button" class="btn-tonal att-btn-ai-tonal" data-action="cap-reregister" title="${esc(hint)}"${r.available && !busy && open ? "" : " disabled"}>AI로 처음부터 다시 등록</button>`;
+}
+// NOTE-BOARD-01: the same action as an item of the popup's [더보기], off with the same reason as the button.
+function captureReregisterItem(d) {
+  const r = d.reregister || {};
+  const busy = r.state === "queued" || r.state === "running";
+  const gate = noteGate(d);
+  const open = gate.state === "here" || gate.state === "ok";
+  const why = busy ? String(r.progress_text || "") : !r.available ? String(r.reason || "") : open ? "" : gate.text;
+  return { label: "AI로 처음부터 다시 등록", action: "cap-reregister", why,
+    hint: why ? "" : "Brity로 돌아가지 않고 저장한 원문과 첨부파일로 다시 분석해 등록해요" };
 }
 /* REANALYZE-01 (owner 2026-12-03): [다시 분석] of a handled note (also 「등록할 것 없음」). Always drawn, the card's
    only button (ONE-AGAIN-BUTTON-01), off with its reason. It re-reads the files, re-makes the 요약정리 and fills the note's Google Drive
@@ -304,6 +379,8 @@ function watchReanalyze(detail) {
    for a folder the server answered as there in this PC's last sync (C6), orange when the teacher has to act, grey
    otherwise. [Google Drive 폴더 열기] is always drawn, off until the folder exists. */
 function captureDriveCardHtml(d) {
+  // TABLET-PC-PAGES-02: a record that names no folder draws no card (「아직 없음」 is what this PC's own sync found).
+  if (WEB && !d.drive_note) return "";
   const g = d.drive_note || {};
   const chip = g.state === "ready" ? { tone: "g", label: "폴더 있음" }
     : g.state === "partial" ? { tone: "y", label: "일부만 넣음" }
@@ -360,9 +437,9 @@ const CAPTURE_TABLE_SHORT = 8;
 function captureRichRunHtml(run, forPrint, minPt) {
   const style = captureRichRunStyle(run, minPt);
   if (!forPrint && typeof run.href === "string" && /^https:\/\/[^\s"'<>`\\]{4,1990}$/.test(run.href)) {
-    return `<button type="button" class="cap-link" data-action="link-open" data-url="${esc(run.href)}" title="${esc(run.href)}" style="${style}">${esc(run.text)}</button>`;
+    return `<button type="button" class="cap-link" data-action="link-open" data-url="${esc(run.href)}" title="${esc(run.href)}"${cssAttr(style)}>${esc(run.text)}</button>`;
   }
-  return `<span style="${style}">${esc(run.text)}</span>`;
+  return `<span${cssAttr(style)}>${esc(run.text)}</span>`;
 }
 function captureRichParagraphHtml(runs, forPrint, minPt) {
   const spans = (Array.isArray(runs) ? runs : []).filter((run) => run && typeof run.text === "string" && run.text)
@@ -380,7 +457,7 @@ function captureRichTableHtml(table, paragraphs, forPrint) {
     const lines = Array.isArray(cell.paras) && whole(cell.paras[0], 0, paragraphs.length - 1) && whole(cell.paras[1], cell.paras[0], paragraphs.length - 1)
       ? paragraphs.slice(cell.paras[0], cell.paras[1] + 1).map((runs) => captureRichParagraphHtml(runs, forPrint, minPt)).join("") : "";
     const span = `${whole(cell.rs, 2, 400) ? ` rowspan="${cell.rs}"` : ""}${whole(cell.cs, 2, 40) ? ` colspan="${cell.cs}"` : ""}`;
-    const ground = typeof cell.bg === "string" && /^#[0-9a-f]{6}$/.test(cell.bg) ? ` style="background-color:${cell.bg}"` : "";
+    const ground = typeof cell.bg === "string" && /^#[0-9a-f]{6}$/.test(cell.bg) ? cssAttr(`background-color:${cell.bg}`) : "";
     // A cell of short words only ("준비물", "2-1반") is never broken inside a word.
     const short = Array.isArray(cell.paras) && paragraphs.slice(cell.paras[0], cell.paras[1] + 1)
       .every((runs) => Array.isArray(runs) && runs.reduce((sum, run) => sum + (run && typeof run.text === "string" ? run.text.length : 0), 0) <= CAPTURE_TABLE_SHORT);
@@ -412,7 +489,7 @@ function captureRichBodyHtml(o, forPrint) {
    this PC with its default program (the bridge checks it is this note's very file); the Drive link is
    used only when this PC no longer has it. On paper the names stay plain text. */
 function captureFileLinkHtml(name) {
-  return `<button type="button" class="cap-link cap-file-link" data-action="cap-file-open" data-name="${esc(name)}" title="이 컴퓨터에서 열기">${esc(name)}</button>`;
+  return `<button type="button" class="cap-link cap-file-link" data-action="cap-file-open" data-name="${esc(name)}" title="${WEB ? "Google Drive에서 열기" : "이 컴퓨터에서 열기"}">${esc(name)}</button>`;
 }
 function captureFileNames(d) {
   const names = [];
@@ -475,7 +552,8 @@ function captureOriginalOneHtml(d, o, no, meta) {
 }
 // SUMMARY-OUTLINE-02: the 요약정리 card is in shared/outline.js (PHONE-STAGES-01: the phone app draws it too).
 (() => {
-  if (typeof document === "undefined" || !document.head || document.getElementById("ol-style")) return;
+  // (TABLET-PC-PAGES-02: the tablet page has these rules as a file, shared/outline.css.)
+  if (WEB || typeof document === "undefined" || !document.head || document.getElementById("ol-style")) return;
   const style = document.createElement("style");
   style.id = "ol-style";
   style.textContent = OUTLINE_CSS;
@@ -544,9 +622,10 @@ function captureOutlineCardHtml(d, meta) {
   const stageShown = busy && typeof run.stage_text === "string" && run.stage_text ? run.stage_text : "정리하는 중";
   const progress = busy ? `${aiShown}${stageShown}… ${typeof run.wait_text === "string" && run.wait_text ? run.wait_text : "이 창을 닫아도 계속 정리해요."}` : "";
   const blocked = !g.has_source ? "이 기록은 메시지 원문이 저장되지 않아 내용 요약정리를 만들 수 없어요."
-    // The free path (g.free_path) draws no key or model row on that screen (A4), so it names no screen step (C11).
-    : g.key_missing ? (g.free_path ? "이 컴퓨터에 Gemini API 키가 없어 내용 요약정리를 만들 수 없어요." : "[기본 설정 → 개인 구독 중인 AI 연결]에서 API 키를 넣어 주세요.")
-    : !g.ready ? (g.free_path ? "내용 요약정리에 쓸 AI 모델이 아직 준비되지 않았어요." : "[기본 설정 → 개인 구독 중인 AI 연결]에서 내용 요약정리에 쓸 AI 모델을 골라 주세요.") : "";
+    // OWN-AI-ONLY-01 (owner 2026-12-16): no API key on this PC (g.free_path) means no AI is connected; AI 연결 takes one.
+    // The free path draws no model row on that screen (A4), so that line names no screen step (C11).
+    : g.key_missing ? (g.free_path ? "AI가 연결되지 않았어요. [기본 설정 → AI 연결]에서 연결하면 쓸 수 있어요." : "[기본 설정 → AI 연결]에서 API 키를 넣어 주세요.")
+    : !g.ready ? (g.free_path ? "내용 요약정리에 쓸 AI 모델이 아직 준비되지 않았어요." : "[기본 설정 → AI 연결]에서 내용 요약정리에 쓸 AI 모델을 골라 주세요.") : "";
   // A short note: one grey line (nothing for the teacher to do), not an amber one.
   const failed = !busy && run.state === "failed" && typeof run.text === "string" ? run.text : "";
   // The reason a disabled button cannot work, and the last run's failure. A failed re-make keeps
@@ -694,7 +773,7 @@ function captureRecordTabHtml(d, meta) {
   // Google Drive에서 열기 (always drawn, disabled with its reason). Only a file's problem gets an orange line.
   const attached = files.length
     ? `<section class="cap-card"><div class="cap-card-head"><h2>${esc(items.some((item) => item.kind === "calendar") ? CAP_NAMES.filesCard : CAP_NAMES.filesCardPlain)}</h2><span class="badge n">${files.length}개</span></div>
-        <table class="cap-table cap-files"><thead><tr><th>${esc(CAP_NAMES.fileColumn)}</th><th></th></tr></thead>
+        <table class="cap-table cap-files"><thead><tr><th>${esc(WEB ? "첨부파일" : CAP_NAMES.fileColumn)}</th><th></th></tr></thead>
           <tbody>${files.map((file, index) => `${
             // NOTE-MERGE-01: a merged note groups its files by the original note they came with (①에서 온 파일).
             d.merge && (index === 0 || files[index - 1].origin_no !== file.origin_no)
@@ -816,7 +895,16 @@ bindActions({
     const page = Number(el.dataset.page || 1);
     if (page >= 1 && page <= S.capsTotalPages && page !== S.capsPage) loadCapturePage(page);
   },
-  "cap-open": (el) => { openCaptureDetail(String(el.dataset.sourceHash || ""), String(el.dataset.when || "")); return false; },
+  "cap-open": (el) => { openCaptureDetail(String(el.dataset.sourceHash || ""), String(el.dataset.when || ""), "original"); return false; },
+  "pop-close": () => { closePopup(); return false; },
+  // NOTE-BOARD-01: a press on a column name. The same column again turns the order round; the list goes to page 1.
+  "cap-sort": (el) => {
+    const column = String(el.dataset.col || "");
+    if (!BOARD_COLS.some(([key]) => key === column)) return;
+    S.sort = S.sort.column === column ? { column, descending: !S.sort.descending } : { column, descending: Boolean(BOARD_FIRST_DOWN[column]) };
+    render();
+    loadCapturePage(1);
+  },
   // NOTE-MERGE-01. A press on the box or its cell ends here, so it never opens the note. The pick itself is
   // taken from the box's change event below.
   "cap-pick-area": () => {},
@@ -949,7 +1037,7 @@ root().addEventListener("change", (event) => {
   const hash = String(box.dataset.sourceHash || "");
   if (!hash) return;
   if (box.checked) S.capPicks.add(hash); else S.capPicks.delete(hash);
-  const line = box.closest(".nt-row");
+  const line = box.closest(".nb-row");
   if (line) line.classList.toggle("picked", box.checked);
   syncMergeButton();
 });
@@ -1020,6 +1108,7 @@ function noteFileWhyHtml(d, name) {
 // 등록내역 card, under its heading: why [AI로 처음부터 다시 등록] is off here, and that the rows are what the
 // other computer recorded. ↻ starts one real read of the server (C3); it never turns a row green by itself.
 function noteRegisterNotesHtml(d, items) {
+  if (WEB) return "";   // TABLET-PC-PAGES-02: the read of the server behind ↻ is the school PC's
   const gate = noteGate(d);
   const checking = gate.state === "checking";
   const recorded = items.some((item) => item && item.elsewhere);
@@ -1039,17 +1128,23 @@ bindActions({
   },
 });
 
-/* ---------- the 도우미 window: its views, the list at the right edge, [더보기] (stage 3) ---------- */
-// MENU-LEFT-01: the big title is the full name of the menu row; the three views are the old tabs of the note window.
+/* ---------- the 도우미 window: the board, the popup of a note, [더보기] (NOTE-BOARD-01) ---------- */
+// The three screens of the popup (the old tabs of the note window, then the rows of the left menu that is gone).
 const NOTE_VIEWS = { original: "메시지 원문", summary: CAP_NAMES.summaryTab, record: "등록내역 Calendar · Tasks" };
+const AI_VIEWS = ["summary", "record"];
+// The frame hears which screen of the popup is shown ("" when no popup is open): its introduction popups follow it.
+const popupShown = () => { if (typeof host.popupView === "function") host.popupView(S.capDetail ? S.view : ""); };
+// SUMMARY-LIST-SHORT-01's own list of the 요약정리 screen is gone with the left menu (후속 요구로 대체: NOTE-BOARD-01): there
+// is one board of every note, and the 요약정리 screen of a short note says so in its card.
 function setView(view) {
-  if (!NOTE_VIEWS[view] || (S.view === view && S.painted)) return;
+  if (!NOTE_VIEWS[view] || S.view === view) return;
   S.view = view;
   if (S.capDetail) { S.capDetail.tab = view; S.capDetail.itemView = null; }
   S.moreOpen = null;
   render();
   const pane = root().querySelector(".nt-note");
   if (pane) pane.scrollTop = 0;
+  popupShown();
 }
 function applyCapturePage(data) {
   // An unreadable response cannot establish that there are zero notes.
@@ -1065,25 +1160,32 @@ function applyCapturePage(data) {
   S.capsFailedPage = null;
   // NOTE-SYNC-01: the pass that brings the notes of another PC is going; a box the server read refused is unticked.
   S.capsRestore = data?.restore?.state === "running";
+  S.capsSay = WEB && Array.isArray(data.say) ? data.say.map(String) : [];
+  S.capsEmpty = WEB && typeof data.empty_text === "string" ? data.empty_text : "";
   S.caps.forEach((row) => { if (row && row.pick_off) S.capPicks.delete(String(row.source_hash || "")); });
 }
+// What a read of the board was asked for: an answer for another order or search is not drawn.
+const boardAsk = () => `${S.sort.column}|${S.sort.descending}|${S.query}`;
 // One read of a page of the list at a time; a read asked meanwhile is made after it (the newest page asked).
 async function loadCapturePage(page, options = {}) {
   if (S.capsLoading) { S.capsAgain = { page, options }; return; }
   S.capsLoading = true;
   if (S.capsError) render();
+  const asked = boardAsk();
   try {
-    applyCapturePage(await call("capture_board_page", page, CAP_PAGE_SIZE));
-    if (options.markFresh) S.freshWhen = S.caps.length ? S.caps[0].when : "";
-    // Nothing chosen yet: the newest note of the page is shown, so the middle is never empty when there is a note.
-    if (!S.capDetail && S.caps.length && !options.keepEmpty) {
-      openCaptureDetail(String(S.caps[0].source_hash || ""), String(S.caps[0].when || ""));
-    }
+    const data = await call("capture_board_page", page, CAP_PAGE_SIZE, false, S.sort.column, S.sort.descending, S.query);
+    if (asked !== boardAsk()) return;   // the order or the search changed meanwhile: that one is read next (capsAgain)
+    applyCapturePage(data);
+    // 「방금」 marks the newest note of all, wherever the chosen order puts it.
+    const first = S.sort.column === "when" && S.sort.descending && !S.query && S.capsPage === 1 && S.caps.length ? S.caps[0].when : "";
+    const newest = typeof data.newest_when === "string" ? data.newest_when : first;
+    if (options.markFresh && newest) S.freshWhen = newest;
   } catch (error) {
     if (host.ended(error)) return;
     // Preserve the opened note and cross-page picks. A retry reads only the failed page.
     S.capsError = true;
     S.capsFailedPage = page;
+    S.capsWhy = WEB ? String(error?.message || "") : "";
   } finally {
     S.capsLoading = false;
     render();
@@ -1099,16 +1201,22 @@ const MORE_DOTS = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" c
 function moreHtml(key, items) {
   const open = S.moreOpen === key;
   const item = (it) => `${it.line ? '<span class="att-msep" role="separator"></span>' : ""}<button type="button" role="menuitem" class="att-mi${it.danger ? " att-mi-danger" : ""}" data-action="${it.action}"${it.data || ""}${
-    it.why ? ` aria-disabled="true" data-why="${esc(it.why)}" title="${esc(it.why)}"` : it.hint ? ` title="${esc(it.hint)}"` : ""}>${esc(it.label)}</button>`;
-  const at = open && S.moreAt ? ` att-mmenu-at" style="left:${S.moreAt.x}px;top:${S.moreAt.y}px` : "";
+    it.why ? ` aria-disabled="true" data-why="${esc(it.why)}" title="${esc(it.why)}"` : it.hint ? ` title="${esc(it.hint)}"` : ""}>${esc(it.label)}${WEB && it.why === WEB.pcOnly ? PC_TAG : ""}</button>`;
+  const at = open && S.moreAt ? ` att-mmenu-at"${cssAttr(`left:${S.moreAt.x}px;top:${S.moreAt.y}px`).slice(0, -1)}` : "";
   return `<span class="att-mwrap"><button type="button" class="att-more" data-action="more-toggle" data-more="${key}" aria-haspopup="menu" aria-expanded="${open}" aria-label="더보기" title="더보기">${MORE_DOTS}</button>${
     open ? `<span class="att-mmenu${at}" role="menu">${items.map(item).join("")}</span>` : ""}</span>`;
 }
-// The title row's [더보기]: the buttons the note window had on its title line and card heads, by view (MSG-TAB-BUTTONS-01 replaced).
+const NOTE_FIRST = "쪽지를 불러온 뒤에 쓸 수 있어요.";
+// The [더보기] of the popup's head: the items the title row's [더보기] had, by screen (MSG-TAB-BUTTONS-01 replaced), and on
+// 등록내역 also [AI로 처음부터 다시 등록] (NOTE-BOARD-01; its button stays on the card).
 function titleItems() {
+  // TABLET-PC-PAGES-02: every item of this menu is the school PC's work (its helper, its files, its printer).
+  return WEB ? noteItems().map((it) => ({ label: it.label, action: it.action, data: it.data, line: it.line, why: WEB.pcOnly })) : noteItems();
+}
+function noteItems() {
   const detail = S.capDetail && S.capDetail.phase === "ready" ? S.capDetail : null;
   const d = detail ? detail.data : null;
-  const off = d ? "" : S.capDetail ? "쪽지를 불러온 뒤에 쓸 수 있어요." : "오른쪽 목록에서 쪽지를 골라 주세요.";
+  const off = d ? "" : NOTE_FIRST;
   const print = (part, label, saved, why) => ({ label, action: "cap-print", data: ` data-part="${part}"`, why: off || (saved ? "" : why) });
   if (S.view === "summary") {
     return [d ? captureReanalyzeItem(d) : { label: "다시 분석", action: "cap-reanalyze", why: off },
@@ -1117,10 +1225,12 @@ function titleItems() {
   if (S.view === "record") {
     return [{ label: "못 한 등록만 다시 보내기", action: "cap-retry",
       data: d ? ` data-source-hash="${esc(d.source_hash || "")}" data-when="${esc(d.when || "")}"` : "",
-      why: off || (d.retry?.available ? "" : "지금은 다시 보낼 등록이 없어요.") }];
+      why: off || (d.retry?.available ? "" : "지금은 다시 보낼 등록이 없어요.") },
+      d ? captureReregisterItem(d) : { label: "AI로 처음부터 다시 등록", action: "cap-reregister", why: off }];
   }
   return [print("original", CAP_NAMES.originalPrint, Boolean(d?.print?.original), "이 쪽지는 원문이 저장되지 않았어요.")];
 }
+// NOTE-BOARD-MENU-01 (owner 2026-12-17): the board's head has no [더보기]; the note actions are in the popup's [더보기] only.
 // LIST-PAGE-01: ten rows a page; the numbers are buttons, 「이전」·「다음」 plain words (the classes of 출결관리's pager).
 function listPagerHtml() {
   const total = S.capsTotalPages || 0;
@@ -1131,59 +1241,121 @@ function listPagerHtml() {
   const numbers = pages.map((page, index) => `${index && page - pages[index - 1] > 1 ? '<span class="cap-page-gap">…</span>' : ""}<button type="button" class="att-pgn${page === current ? " current" : ""}" data-action="cap-page" data-page="${page}"${page === current ? ' aria-current="page"' : ""} aria-label="${page}쪽">${page}</button>`).join("");
   return `<nav class="cap-pages att-pages" aria-label="${esc(CAP_NAMES.list)} 쪽">${word("이전", current - 1)}${numbers}${word("다음", current + 1)}</nav>`;
 }
-// One row: the tick box of NOTE-MERGE-01, then the status chip and the title, under them 발신자(시각) · 수신자 · 첨부.
-function listRowHtml(row) {
+/* NOTE-BOARD-01: one row of the board, nine cells, each one line (CSS: nowrap, cut with …) with its whole text as the
+   tooltip. The tick box of NOTE-MERGE-01, the status chip, the title with its marks (통합 N before; 방금 · 다른 PC after),
+   then what the Brity note itself tells (보낸 사람 · 소속 · 보낸 시각 · 받는 사람 · 첨부) and when the hotkey processed it.
+   A value the record does not hold is —. The whole row opens the note's popup; the tick box cell never does. */
+function boardCell(key, text) {
+  const shown = String(text || "").trim();
+  const value = shown && shown !== "—" ? shown : "";
+  return `<td class="nb-c-${key}"${value ? ` title="${esc(value)}"` : ""}>${value ? esc(value) : "—"}</td>`;
+}
+function boardRowHtml(row) {
   const hash = String(row.source_hash || "");
   const on = Boolean(hash) && S.capPicks.has(hash);
-  const chosen = Boolean(hash) && S.capDetail?.sourceHash === hash;
   const fresh = S.freshWhen && row.when === S.freshWhen ? '<span class="badge b">방금</span>' : "";
+  const merged = Number(row.merged) > 0 ? `<span class="badge b">통합 ${Number(row.merged)}</span>` : "";
+  const other = row.origin === "other-pc" ? '<span class="badge b">다른 PC</span>' : "";
   const pick = row.pickable ? "" : ` disabled title="${esc(row.pick_off_text || "원문이 저장되지 않은 기록은 통합할 수 없어요")}"`;
-  const sub = [row.sender || "—", row.recipients || "—", row.attachments || ""].filter(Boolean).join(" · ");
-  return `<div class="nt-row${chosen ? " sel" : ""}${on ? " picked" : ""}" data-action="cap-open" data-source-hash="${esc(hash)}" data-when="${esc(row.when || "")}">
-    <label class="mg-ck" data-action="cap-pick-area"><input type="checkbox" data-source-hash="${esc(hash)}"${on ? " checked" : ""}${pick} aria-label="통합할 쪽지로 고르기"></label>
-    <button type="button" class="nt-rowbtn"${chosen ? ' aria-current="true"' : ""}><span class="l1">${captureChip(row.status)}<b title="${esc(row.preview || "")}">${esc(row.preview || "")}</b>${fresh}</span>
-    <span class="l2" title="${esc(sub)}">${esc(sub)}</span></button></div>`;
+  const title = String(row.preview || "");
+  return `<tr class="nb-row${on ? " picked" : ""}" data-action="cap-open" data-source-hash="${esc(hash)}" data-when="${esc(row.when || "")}">
+    <td class="nb-c-ck" data-action="cap-pick-area"><label class="mg-ck"><input type="checkbox" data-source-hash="${esc(hash)}"${on ? " checked" : ""}${pick} aria-label="통합할 쪽지로 고르기"></label></td>
+    <td class="nb-c-status" title="${esc(row.status?.label || "")}">${WEB && !row.status?.label ? "—" : captureChip(row.status)}</td>
+    <td class="nb-c-title"><div class="nb-tcell">${merged}<button type="button" class="nb-ttl" aria-haspopup="dialog" title="${esc(title)}">${esc(title)}</button>${fresh}${other}</div></td>
+    ${boardCell("sender", row.sender_name)}${boardCell("org", row.org)}${boardCell("sent", row.sent_text)}${boardCell("to", row.to)}${boardCell("files", row.files_text)}${boardCell("when", row.done_text)}</tr>`;
 }
-function listHtml() {
+function boardHeadHtml() {
+  const cell = ([key, name]) => {
+    const on = S.sort.column === key;
+    return `<th scope="col" class="nb-c-${key}" aria-sort="${on ? (S.sort.descending ? "descending" : "ascending") : "none"}"><button type="button" class="nb-sort" data-action="cap-sort" data-col="${key}">${esc(name)}<span class="nb-so" aria-hidden="true">${on ? (S.sort.descending ? "▼" : "▲") : "⇅"}</span></button></th>`;
+  };
+  return `<thead><tr><th class="nb-c-ck" aria-hidden="true"></th>${BOARD_COLS.map(cell).join("")}</tr></thead>`;
+}
+function bandHtml() {
+  return S.banner ? `<div class="att-band att-${S.banner.kind === "warn" ? "warn" : "muted"}" role="status"><span>${esc(S.banner.text)}</span><span class="att-spacer"></span>
+      <button type="button" class="att-ic-btn" data-action="banner-close" aria-label="안내 닫기">✕</button></div>` : "";
+}
+function boardBodyHtml() {
   const ready = S.caps !== null && !S.capsError;
-  let rows;
+  let rows = "";
+  let say = "";
   if (S.capsError && !S.capsLoading) {
-    rows = '<div class="nt-empty"><b role="status">쪽지 목록을 읽지 못했어요.</b><button type="button" class="btn-tonal nt-read-again" data-action="cap-list-retry">다시 읽기</button></div>';
-  } else if (!ready) rows = '<p class="nt-empty" role="status">기록을 불러오는 중이에요…</p>';
-  else if (!S.caps.length) rows = '<p class="nt-empty">아직 처리한 메시지가 없어요 — Brity 메시지에서 단축키를 눌러 보세요.</p>';
-  else rows = S.caps.map(listRowHtml).join("");
-  // LEFT-MENU-02 (owner 2026-12-09): the list's [더보{기}] held one item and stood next to the title row's, so two ⋮ in a row:
-  // a plain grey [관련 메시지 통합] instead (owner 2026-12-09 「관련 메시지 통합으로 하자」). Off-looking under two picks; a press then says why (HINT-TOAST-01).
-  return `<div class="nt-listhead"><span class="ds"><span class="nt-lt">쪽지 목록</span>${ready ? ` ${S.capsTotal}건` : ""}</span>
-      <button type="button" class="btn-tonal nt-merge" data-action="cap-merge" aria-disabled="true" aria-describedby="nt-merge-hint">관련 메시지 통합</button></div>
-    <div class="nt-selcnt" id="nt-merge-hint" role="status" aria-atomic="true"></div>${
-      ready && S.capsRestore ? `<div class="banner muted cap-restoring" role="status"><span>${esc(NOTE_TEXT.NOTES_RESTORING_LINE)}</span></div>` : ""}
-    <div class="nt-rows">${rows}</div>${ready ? listPagerHtml() : ""}`;
+    say = `<div class="nt-empty"><b role="status">${WEB && S.capsWhy ? esc(S.capsWhy) : "쪽지 목록을 읽지 못했어요."}</b><button type="button" class="btn-tonal nt-read-again" data-action="cap-list-retry">다시 읽기</button></div>`;
+  } else if (!ready) say = '<p class="nt-empty" role="status">기록을 불러오는 중이에요…</p>';
+  else if (!S.caps.length && !S.query) say = `<p class="nt-empty">${WEB && S.capsEmpty ? esc(S.capsEmpty) : "아직 처리한 메시지가 없어요 — Brity 메시지에서 단축키를 눌러 보세요."}</p>`;
+  else rows = S.caps.map(boardRowHtml).join("");
+  // A problem of a request made on the board is said over the board; one made in the popup, in the popup.
+  return `${S.capDetail ? "" : bandHtml()}<div class="nt-selcnt" id="nt-merge-hint" role="status" aria-atomic="true"></div>${
+      ready && S.capsRestore ? `<div class="banner muted cap-restoring" role="status"><span>${esc(NOTE_TEXT.NOTES_RESTORING_LINE)}</span></div>` : ""}${
+      // TABLET-PC-PAGES-02: where a tablet's list comes from (and that it was cut), in the words of the phone's list.
+      WEB && ready ? (S.capsSay || []).map((text) => `<div class="banner muted cap-restoring"><span>${esc(text)}</span></div>`).join("") : ""}
+    <div class="nb-card"><div class="nb-scroll"><table class="nb-table" aria-label="${esc(CAP_NAMES.list)}">${boardHeadHtml()}<tbody>${rows}</tbody></table>${say}</div>${ready ? listPagerHtml() : ""}</div>`;
 }
-function noteBodyHtml() {
-  if (S.capDetail) return captureWindowBodyHtml();
-  if (S.capsError) return "";
-  if (S.caps === null) return '<p class="sub fill-center">메시지를 불러오는 중이에요…</p>';
-  return S.caps.length ? '<p class="sub fill-center">오른쪽 목록에서 쪽지를 골라 주세요.</p>' : "";
+/* NOTE-BOARD-01: the popup of the note a row opened, over the board (dark behind it). Head: the status chip, the note's
+   title, [더보기] and [✕]. Left: the three screens, 메시지 원문 first. Right: that screen, drawn by the renderers the note
+   window had (captureWindowBodyHtml). Closed by [✕], Esc and a press on the dark part. */
+function popupHtml() {
+  const detail = S.capDetail;
+  if (!detail) return "";
+  const d = detail.phase === "ready" ? detail.data : null;
+  const title = d ? String(d.preview || "") : String(detail.title || "");
+  const status = d ? d.status : detail.status;
+  const rows = CAP_TABS.map(([key, name]) => `<button type="button" class="att-menu-row${S.view === key ? " att-on" : ""}" data-action="cap-tab" data-tab="${key}"${S.view === key ? ' aria-current="page"' : ""}>
+      <svg class="att-menu-ic" viewBox="0 0 24 24" aria-hidden="true">${VIEW_ICONS[key]}</svg><span class="att-menu-nm"><span class="att-menu-t">${esc(name)}</span><span class="att-menu-b" aria-hidden="true">${esc(name)}</span></span>${
+      AI_VIEWS.includes(key) ? '<span class="att-ai" title="AI 기능">AI</span>' : ""}</button>`).join("");
+  return `<div class="nt-pop-ov"><section class="nt-pop" role="dialog" aria-modal="true" aria-labelledby="nt-pop-title">
+    <div class="nt-pop-head">${status?.label ? captureChip(status) : ""}<h2 id="nt-pop-title" title="${esc(title)}">${esc(title)}</h2>${moreHtml("title", titleItems())}<button type="button" class="nt-pop-x" data-action="pop-close" aria-label="닫기" title="닫기">✕</button></div>${bandHtml()}
+    <div class="nt-pop-body"><nav class="nt-pmenu" aria-label="${esc(CAP_NAMES.listDetail)}">${rows}</nav><div class="nt-note">${captureWindowBodyHtml()}</div></div></section></div>`;
+}
+// The head row of the board is made once and stays: the search box keeps its letters, its caret and a Korean syllable
+// that is still being typed while the rows under it are drawn again.
+function ensureShell(el) {
+  if (el.querySelector(":scope > .nt-board")) return;
+  el.innerHTML = `<div class="nt-board"><div class="nb-head">${
+      // TABLET-PC-PAGES-02: the board has no left menu, so on a tablet the way back to Home is here.
+      WEB && typeof host.home === "function" ? `<button type="button" class="btn-tonal nb-home" data-action="go-home">${HOME_SVG}홈</button>` : ""}<h2 class="att-title">${esc(CAP_NAMES.list)}</h2><span class="nb-count" role="status"></span><span class="att-spacer"></span>
+      <input type="search" class="nb-search" placeholder="${esc(BOARD_SEARCH)}" aria-label="${esc(BOARD_SEARCH)}" autocomplete="off" spellcheck="false">
+      <button type="button" class="btn-tonal nt-merge" data-action="cap-merge" aria-disabled="true" aria-describedby="nt-merge-hint">관련 메시지 통합${WEB ? PC_TAG : ""}</button></div>
+    <div class="nb-body"></div></div><div class="nt-over"></div>`;
+}
+// Where the keyboard was before a repaint, as a selector of the same control in the new drawing.
+function focusMark(el) {
+  const a = document.activeElement;
+  if (!a || !a.dataset || !a.classList || !el.contains(a)) return "";
+  if (a.classList.contains("att-more")) return `.att-more[data-more="${a.dataset.more}"]`;
+  if (a.classList.contains("nb-sort")) return `.nb-sort[data-col="${a.dataset.col}"]`;
+  if (a.classList.contains("nt-pop-x")) return ".nt-pop-x";
+  const hash = a.closest(".nb-row")?.dataset.sourceHash || "";
+  if (hash && a.classList.contains("nb-ttl")) return `.nb-row[data-source-hash="${hash}"] .nb-ttl`;
+  if (hash && a.type === "checkbox") return `.nb-row[data-source-hash="${hash}"] .mg-ck input`;
+  if (a.dataset.action === "cap-tab") return `.nt-pmenu [data-tab="${a.dataset.tab}"]`;
+  if (a.dataset.action === "cap-page") return `.cap-pages .${a.classList.contains("att-pgt") ? "att-pgt" : "att-pgn"}[data-page="${Number(a.dataset.page)}"]`;
+  return "";
 }
 function paintPane() {
   const el = root();
   if (!el) return;
+  ensureShell(el);
   const note = el.querySelector(".nt-note");
   const noteScroll = note ? note.scrollTop : 0;
-  const mergeFocused = document.activeElement && document.activeElement === el.querySelector(".nt-merge");
-  const focusKey = document.activeElement && el.contains(document.activeElement) ? document.activeElement.dataset?.more : "";
+  const list = el.querySelector(".nb-scroll");
+  const listScroll = list ? list.scrollTop : 0;
+  const mark = focusMark(el);
   S.painted = true;
-  const band = S.banner ? `<div class="att-band att-${S.banner.kind === "warn" ? "warn" : "muted"}" role="status"><span>${esc(S.banner.text)}</span><span class="att-spacer"></span>
-      <button type="button" class="att-ic-btn" data-action="banner-close" aria-label="안내 닫기">✕</button></div>` : "";
-  el.innerHTML = `<div class="att-head nt-head"><h2 class="att-title">${esc(NOTE_VIEWS[S.view] || NOTE_VIEWS.original)}${S.view === "summary" || S.view === "record" ? ' <span class="att-ai" title="AI 기능">AI</span>' : ""}</h2><span class="att-save"></span>${moreHtml("title", titleItems())}</div>${band}
-    <div class="nt-split"><div class="nt-note">${noteBodyHtml()}</div><aside class="nt-list" aria-label="${esc(CAP_NAMES.list)}">${listHtml()}</aside></div>
-    ${mergeDialogHtml()}${captureItemViewHtml()}${S.toast ? `<div class="att-toast nt-toast" role="status"><span>${esc(S.toast)}</span></div>` : ""}`;
+  const ready = S.caps !== null && !S.capsError;
+  el.querySelector(".nb-count").textContent = ready ? `${S.capsTotal}건` : "";
+  el.querySelector(".nb-body").innerHTML = boardBodyHtml();
+  el.querySelector(".nt-over").innerHTML = `${popupHtml()}${mergeDialogHtml()}${captureItemViewHtml()}${S.toast ? `<div class="att-toast nt-toast" role="status"><span>${esc(S.toast)}</span></div>` : ""}`;
+  applyCss(el);
+  // Under the popup the board takes no press and no key.
+  const board = el.querySelector(".nt-board");
+  if (S.capDetail) board.setAttribute("inert", ""); else board.removeAttribute("inert");
   syncMergeButton();
-  if (mergeFocused && !S.mergeAsk && !S.moreOpen && !S.capDetail?.itemView) el.querySelector(".nt-merge")?.focus({ preventScroll: true });
+  const nextList = el.querySelector(".nb-scroll");
+  if (nextList && listScroll) nextList.scrollTop = listScroll;
   const next = el.querySelector(".nt-note");
   if (next && noteScroll) next.scrollTop = noteScroll;
-  if (focusKey) { const again = el.querySelector(`.att-more[data-more="${focusKey}"]`); if (again) again.focus(); }
+  if (mark) { const again = el.querySelector(mark); if (again && again !== document.activeElement) again.focus({ preventScroll: true }); }
   if (S.moreOpen) { const first = el.querySelector(".att-mmenu .att-mi"); if (first) first.focus(); }
   // RIGHT-CLICK-01: a menu at the pointer stays inside the window (left of or above the pointer when it would not fit).
   const atMenu = S.moreOpen && S.moreAt ? el.querySelector(".att-mmenu-at") : null;
@@ -1206,8 +1378,16 @@ async function busyWrap(el, fn) {
 bindActions({
   "link-open": (el) => call("open_url", String(el.dataset.url || "")),
   "banner-close": () => { S.banner = null; render(); },
+  "go-home": () => { if (typeof host.home === "function") host.home(); return false; },
 });
+// NOTE-BOARD-01: a press that began and ended on the dark part beside the popup closes it (a drag that only ends there
+// does not).
+let popupDown = null;
 root().addEventListener("click", (event) => {
+  if (S.capDetail && event.target.classList && event.target.classList.contains("nt-pop-ov")) {
+    if (popupDown === event.target) closePopup();
+    return;
+  }
   const el = event.target.closest("[data-action]");
   if (!el || !root().contains(el)) { if (S.moreOpen) { S.moreOpen = null; render(); } return; }
   const name = el.dataset.action;
@@ -1218,17 +1398,18 @@ root().addEventListener("click", (event) => {
   if (fn) busyWrap(el, fn);
 });
 document.addEventListener("mousedown", (event) => {
+  popupDown = event.target;
   if (S.moreOpen && !(event.target.closest && event.target.closest(".att-mwrap"))) { S.moreOpen = null; render(); }
 }, true);
-/* RIGHT-CLICK-01 (owner 2026-12-10 「네, 구현해」): a right-click on a row of 쪽지 목록 opens that note (as a press does)
-   and the title row's [더보기] at the pointer: the same items, grey reasons and order. */
+/* RIGHT-CLICK-01 (owner 2026-12-10 「네, 구현해」): a right-click on a row of the board opens that note's popup (as a press
+   does) and the popup's [더보기] at the pointer: the same items, grey reasons and order. */
 root().addEventListener("contextmenu", (event) => {
-  const row = event.target.closest && event.target.closest(".nt-row[data-source-hash]");
+  const row = event.target.closest && event.target.closest(".nb-row[data-source-hash]");
   if (!row || !root().contains(row)) return;
   event.preventDefault();
   const hash = String(row.dataset.sourceHash || "");
   if (!hash) return;
-  if (S.capDetail?.sourceHash !== hash) openCaptureDetail(hash, String(row.dataset.when || ""));
+  if (S.capDetail?.sourceHash !== hash) openCaptureDetail(hash, String(row.dataset.when || ""), "original");
   S.moreOpen = "title";
   S.moreAt = { x: event.clientX, y: event.clientY };
   render();
@@ -1241,11 +1422,27 @@ root().addEventListener("keydown", (event) => {
   event.preventDefault();
   busyWrap(block, actions["cap-item-view"]);
 });
-// Esc: the open menu, then the text window ([닫기]), then the 통합 confirm ([취소]). The window itself is not closed by Esc.
+/* NOTE-BOARD-01: the search box. What is typed is looked for in 제목 · 보낸 사람 · 소속 of every note (the bridge does it)
+   a moment after the last key; the list goes to page 1. An emptied box shows every note again. */
+let searchTimer = null;
+root().addEventListener("input", (event) => {
+  const box = event.target;
+  if (!box || !box.classList || !box.classList.contains("nb-search")) return;
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    const text = String(box.value || "").trim().slice(0, 80);
+    if (text === S.query) return;
+    S.query = text;
+    loadCapturePage(1);
+  }, 250);
+});
+// Esc: the open menu, then the text window ([닫기]), then the 통합 confirm ([취소]), then the note's popup. The window itself
+// is not closed by Esc.
 function escape() {
   if (S.moreOpen) { const key = S.moreOpen; S.moreOpen = null; render(); const b = root().querySelector(`.att-more[data-more="${key}"]`); if (b) b.focus(); return true; }
   if (S.capDetail && S.capDetail.itemView) { closeCaptureItemView(); return true; }
   if (S.mergeAsk) { S.mergeAsk = null; render(); return true; }
+  if (S.capDetail) { closePopup(); return true; }
   return false;
 }
 
@@ -1253,20 +1450,24 @@ S.mode = "message";
 S.view = NOTE_VIEWS[S.view] ? S.view : "original";
 if (!(S.capPicks instanceof Set)) S.capPicks = new Set();
 if (S.caps === undefined) S.caps = null;
+// NOTE-BOARD-01: the first scene is 처리한 시각, newest first; the chosen order and the search stay while the window is open.
+if (!S.sort || !BOARD_COLS.some(([key]) => key === S.sort.column)) S.sort = { column: "when", descending: true };
+if (typeof S.query !== "string") S.query = "";
+const viewOf = (where) => (where && NOTE_VIEWS[where.tab] ? where.tab : "original");
 return {
   views: NOTE_VIEWS,
-  // where: { tab, note: { sourceHash, when } }. A note named by Home is shown; otherwise the newest of page 1.
+  // where: { tab, note: { sourceHash, when } }. The window opens on the board; a note named by Home opens its popup.
   start(where) {
-    if (where && NOTE_VIEWS[where.tab]) S.view = where.tab;
     render();
     const note = where && where.note;
-    if (note && note.sourceHash) openCaptureDetail(String(note.sourceHash), String(note.when || ""));
-    return loadCapturePage(1, { keepEmpty: Boolean(note && note.sourceHash) });
+    if (note && note.sourceHash) openCaptureDetail(String(note.sourceHash), String(note.when || ""), viewOf(where));
+    return loadCapturePage(1);
   },
+  // Home names a note: its popup opens (on the named screen, else 메시지 원문). A screen alone changes an open popup only.
   open(where) {
-    if (where && NOTE_VIEWS[where.tab]) setView(where.tab);
     const note = where && where.note;
-    if (note && note.sourceHash) openCaptureDetail(String(note.sourceHash), String(note.when || ""));
+    if (note && note.sourceHash) openCaptureDetail(String(note.sourceHash), String(note.when || ""), viewOf(where));
+    else if (where && NOTE_VIEWS[where.tab] && S.capDetail) setView(where.tab);
   },
   setView,
   current: () => S.view,

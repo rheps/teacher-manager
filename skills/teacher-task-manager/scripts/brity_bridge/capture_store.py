@@ -296,13 +296,14 @@ def _require_readable_captures(state_dir: Path) -> None:
         return
 
 
-def read_board_page(state_dir: Path, page: int = 1, page_size: int = 10) -> dict:
+def read_board_page(state_dir: Path, page: int = 1, page_size: int = 10, hide=None) -> dict:
     """One board row per message, newest first (owner 2026-11-20).
 
     Attempts with the same source hash fold into the newest one. A row without a hash
     (the screen was not read) stays its own row. Nothing in the saved file is rewritten.
     The message keeps the place of its FIRST processing (owner 2026-11-26): a later press on
     the same note updates the row but does not move it to the top.
+    hide(source_hash) -> bool: messages it is true for are left out before the pages are cut; "hidden" counts them.
     """
 
     size = max(1, int(page_size))
@@ -324,7 +325,7 @@ def read_board_page(state_dir: Path, page: int = 1, page_size: int = 10) -> dict
             "first_when": previous["first_when"] if previous
             else str(row.get("original_when") or row.get("when") or ""),
         }
-    ordered = list(groups.values())
+    ordered = [group for key, group in groups.items() if hide is None or key.startswith("#") or not hide(key)]
     total = len(ordered)
     total_pages = (total + size - 1) // size
     current = min(max(1, int(page)), total_pages or 1)
@@ -337,6 +338,7 @@ def read_board_page(state_dir: Path, page: int = 1, page_size: int = 10) -> dict
         "page_size": size,
         "total": total,
         "total_pages": total_pages,
+        "hidden": len(groups) - total,
     }
 
 

@@ -57,6 +57,8 @@ NEVER_REPEAT_REASONS = frozenset({
     # NOTE-AI-KEYS-01 (note_ai_server.py): through the server, the teacher's day count or the admin key's day quota is
     # used up, the PC is signed out, or the server refused the request. Repeating cannot help today.
     "server-daily-limit", "key-daily-limit", "key-refused", "signed-out", "server-refused",
+    # OWN-KEY-CAP-01 (own_key_cap.py): this PC's day count for the teacher's own key is used up, or cannot be read.
+    "own-key-daily-limit", "own-key-count-unread",
 })
 
 
@@ -699,7 +701,7 @@ def daily_limit_message(model: str, detail: str = "") -> str:
 # It is not a key, network or school-firewall problem (owner 2026-11-23).
 OVERLOADED_TEXT = "Google 쪽에 이 모델을 쓰려는 요청이 몰려 받지 못했어요. 키나 인터넷 문제가 아니에요."
 OVERLOADED_NEXT_CAPTURE = (
-    "잠시 뒤 같은 메시지에서 단축키를 다시 누르거나 [기본 설정 → 개인 구독 중인 AI 연결]에서 다른 AI 모델을 골라 주세요."
+    "잠시 뒤 같은 메시지에서 단축키를 다시 누르거나 [기본 설정 → AI 연결]에서 다른 AI 모델을 골라 주세요."
 )
 # Gemini has one model (AI-KEY-04): only the retry is offered.
 OVERLOADED_NEXT_CAPTURE_GEMINI = "잠시 뒤 같은 메시지에서 단축키를 다시 눌러 주세요."
@@ -707,7 +709,7 @@ OVERLOADED_NEXT_CAPTURE_GEMINI = "잠시 뒤 같은 메시지에서 단축키를
 def failure_message(reason: str, provider: str) -> str | None:
     """Plain words for one failure reason; None when the caller's own text applies."""
     label = LABELS.get(provider, "AI")
-    where = "[기본 설정 → 개인 구독 중인 AI 연결]"  # SETUP-WIN-01
+    where = "[기본 설정 → AI 연결]"  # SETUP-WIN-01
     if provider == "gemini":  # AI-KEY-04: one Gemini model, so no "choose another model"
         gemini = {
             # The free path draws no key, model or effort row any more (A4), so these name no screen step (C11).
